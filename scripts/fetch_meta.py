@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Fetch tarkov.dev (pvp-season) data and build data/tarkov-meta.json for eft-hq.
+
+Reuses the patterns of ~/workspace/custom-skills/tarkov_data/tarkov.py:
+extensionless endpoints under https://json.tarkov.dev/pvp-season, a UA header
+(the API 403s default agents), and *_en localization maps for display names.
+On any failure, writes an empty meta so the hub runs on season_overrides.json
+alone, and exits non-zero with the reason on stderr.
+"""
+import json, os, sys, time, urllib.request
+
+BASE = "https://json.tarkov.dev/pvp-season"
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 muse-eft-hq/1.0"}
+OUT = os.path.join(os.path.dirname(__file__), "..", "data", "tarkov-meta.json")
+
+
+def fetch(name, required=True):
+    req = urllib.request.Request(f"{BASE}/{name}", headers=UA)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.load(r)["data"]
+    except Exception as e:
+        if required:
+            raise
+        print(f"warn: {name} unavailable ({e})", file=sys.stderr)
+        return {}
+
+
+def main():
+    try:
+        tasks = fetch("tasks")["tasks"]
+        tasks_en = fetch("tasks_en", required=False)
+        traders = fetch("traders")
+        traders_en = fetch("traders_en", required=False)
+        maps = fetch("maps")["maps"]
+        maps_en = fetch("maps_en", required=False)
+        items = fetch("items")["items"]
+        items_en = fetch("items_en", required=False)
+        crafts_raw = fetch("crafts")
+        hideout = fetch("hideout")
+        hideout_en = fetch("hideout_en", required=False)
+    except Exception as e:
+        json.dump({"version": 1, "fetched_utc": None, "quests": {}, "items": {}, "crafts": [],
+                   "fetch_error": str(e)}, open(OUT, "w"))
+        print(f"meta fetch FAILED: {e}", file=sys.stderr)
+        return 1
+
+    def item_name(iid):
+        it = items.get(iid)
+        if not it:
+            return None
+        return items_en.get(it.get("name"), it.get("normalizedName") or iid)
+
+    def trader_name(tid):
+        t = traders.get(tid)
+        return traders_en.get(t.get("name"), t.get("normalizedName")) if t else None
+
+    def map_name(mid):
+        m = maps.get(mid)
+        return maps_en.get(m.get("name"), m.get("name")) if m else None
+
+    quests = {}
+    for qid, t in tasks.items():
+        objectives, fir_items = [], []
+        for o in t.get("objectives", []):
+            desc = tasks_en.get(o.get("description", ""), "")
+            otype = o.get("type", "")
+            its = o.get("items") or ([o["item"]] if o.get("item") else [])
+            names = [item_name(x) for x in its if item_name(x)]
+            if otype in ("findItem", "giveItem") and names:
+                line = f"{'Find' if otype == 'findItem' else 'Hand over'} {' or '.join(names)} x{o.get('count') or 1}"
+                if o.get("foundInRaid"):
+                    line += " (FiR)"
+                if o.get("foundInRaid") and len(its) == 1:
+                    fir_items.append({"item": its[0], "name": names[0], "count": o.get("count") or 1})
+            elif desc:
+                line = desc
+            elif names:
+                line = f"{otype}: {', '.join(names)}"
+            else:
+                line = otype
+            if line:
+                objectives.append(line[:110])
+        keys = []
+        for nk in t.get("neededKeys") or []:
+            for k in (nk.get("keys") or []) if isinstance(nk, dict) else []:
+                kid = k.get("id") if isinstance(k, dict) else k
+                if kid in items:
+                    keys.append(item_name(kid))
+        quests[qid] = {
+            "name": tasks_en.get(t.get("name"), t.get("normalizedName") or qid),
+            "trader": trader_name(t.get("trader")),
+            "map": map_name(t.get("map")) if t.get("map") else None,
+            "wiki": t.get("wikiLink"),
+            "min_level": t.get("minPlayerLevel"),
+            "objectives": objectives[:6],
+            "fir_items": fir_items,
+            "keys": sorted(set(keys)),
+            "requires": [r.get("task") for r in t.get("taskRequirements") or [] if r.get("task")],
+        }
+
+    station_name = {sid: hideout_en.get(s.get("name"), s.get("normalizedName"))
+                    for sid, s in hideout.items()}
+    crafts = []
+    for c in crafts_raw:
+        prod = c.get("productItem") or {}
+        if not prod.get("item"):
+            rewards = c.get("rewardItems") or []
+            prod = rewards[0] if rewards else {}
+        pid = prod.get("item")
+        if not pid or pid not in items:
+            continue
+        reqs = [{"item": r["item"], "name": item_name(r["item"]), "count": r.get("count") or 1}
+                for r in c.get("requiredItems", [])
+                if r.get("item") in items and not (r.get("attributes") or {}).get("tool")]
+        crafts.append({"station": station_name.get(c.get("station"), c.get("station")),
+                       "level": c.get("level"), "product": pid,
+                       "product_name": item_name(pid), "product_count": prod.get("count") or 1,
+                       "requires": reqs})
+
+    meta = {"version": 1,
+            "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "quests": quests,
+            "items": {iid: item_name(iid) for iid in items},
+            "traders": {tid: trader_name(tid) for tid in traders},
+            "crafts": crafts}
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    json.dump(meta, open(OUT, "w"))
+    print(f"tarkov-meta.json: {len(quests)} quests, {len(meta['items'])} items, {len(crafts)} crafts")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
