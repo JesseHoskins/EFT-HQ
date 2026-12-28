@@ -19,8 +19,12 @@
     </div>
 
     <div class="tb-search" role="search">
-      <input id="item-check" type="search" autocomplete="off" spellcheck="false"
-        placeholder="Check item (found-in-raid keep or sell)…">
+      <div class="tb-search-wrap">
+        <input id="item-check" type="search" autocomplete="off" spellcheck="false"
+          role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="item-results"
+          placeholder="Check item (found-in-raid keep or sell)…">
+        <div id="item-results" class="item-results hidden" role="listbox" aria-label="Matching items"></div>
+      </div>
       <span id="item-verdict" class="verdict" aria-live="polite"></span>
     </div>
 
@@ -70,8 +74,9 @@
           </div>
           <div id="task-list" class="task-list"></div>
         </div>
-        <div id="tasks-unidentified"></div>
         <div id="tasks-dailies"></div>
+        <div id="tasks-unidentified"></div>
+        <div id="tasks-completed"></div>
       </div>
     </section>
 

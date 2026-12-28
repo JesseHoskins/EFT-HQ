@@ -126,6 +126,9 @@ let unidOpen = false;
 let dailiesOpen = false;
 let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
+let searchOpen = false;
+let searchActiveIdx = -1;
+let searchLastMatches = [];
 let errorTimer = null;
 const expandedOppKeys = new Set();
 const packedItems = new Set();
@@ -171,6 +174,12 @@ function isUnmappedSeasonal(q) {
 
 function isTurnInQuest(q) {
   return !!(q && (q.tstate === "turnin" || q.tstate === "turn_in"));
+}
+
+function isReadyToTurnIn(q) {
+  if (!q || !isLiveQuest(q) || isUnidentifiedQuest(q)) return false;
+  if (typeof q.ready_to_turn_in === "boolean") return q.ready_to_turn_in || isTurnInQuest(q);
+  return isTurnInQuest(q) || (q.pct != null && Number(q.pct) >= 100);
 }
 
 function hasLeverageScore(q) {
@@ -247,8 +256,8 @@ function fmtLocalDateTime(iso) {
 }
 
 function fmtDur(s) {
-  if (s == null || Number.isNaN(Number(s))) return "";
-  const sec = Math.max(0, Math.round(Number(s)));
+  if (s == null || !Number.isFinite(Number(s)) || Number(s) < 0) return "—";
+  const sec = Math.round(Number(s));
   return `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s`;
 }
 
@@ -389,6 +398,8 @@ function compareLeverage(a, b) {
   const hb = hasLeverageScore(b);
   if (ha && hb) {
     if (b.leverage !== a.leverage) return b.leverage - a.leverage;
+    const ua = unlockWeight(a), ub = unlockWeight(b);
+    if (ua !== ub) return ub - ua;
     return questDisplayName(a).localeCompare(questDisplayName(b));
   }
   if (ha !== hb) return ha ? -1 : 1;
@@ -517,67 +528,151 @@ function computeMaps() {
   });
 }
 
-// ---------- Item check (client-side only) ----------
-function collectItemCheckRows() {
-  const rows = [];
-  const seen = new Set();
-  for (const r of S?.radar || []) {
-    const key = `${r.item || r.name}|${r.quest}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    rows.push({
-      item: r.item || "",
-      name: r.name || r.item || "",
-      count: Number(r.count) > 0 ? Number(r.count) : 1,
-      quest: r.quest || "",
-      ahead: !!r.ahead,
-      craft: r.craft || null,
-    });
+// ---------- Item search dropdown (uses S.item_index from backend) ----------
+function resolveItemIndexIcon(id, icon) {
+  if (icon === undefined || icon === null) {
+    return S?.item_icon_base ? `${S.item_icon_base}${id}-icon.webp` : "";
   }
-  for (const q of S?.quests || []) {
-    if (!isLiveQuest(q)) continue;
-    const qname = questDisplayName(q);
-    for (const f of q.fir_items || []) {
-      const key = `${f.item || f.name}|${qname}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      rows.push({
-        item: f.item || "",
-        name: f.name || f.item || "",
-        count: Number(f.count) > 0 ? Number(f.count) : 1,
-        quest: qname,
-        ahead: false,
-        blocked: isBlockedQuest(q),
-        craft: null,
-      });
-    }
-  }
-  return rows;
+  return icon ? String(icon) : "";
 }
 
-function renderItemVerdict() {
+function parseItemIndexEntry(entry) {
+  if (!Array.isArray(entry) || entry.length < 2) return null;
+  const id = String(entry[0] ?? "");
+  const name = String(entry[1] ?? "");
+  const iconRaw = entry.length >= 3 ? entry[2] : undefined;
+  const needsRaw = entry.length >= 4 && Array.isArray(entry[3]) ? entry[3] : [];
+  const needs = needsRaw
+    .map((n) => ({
+      quest: String(n?.quest || ""),
+      count: Number(n?.count) > 0 ? Number(n.count) : 1,
+      ahead: !!n?.ahead,
+      blocked: !!n?.blocked,
+    }))
+    .filter((n) => n.quest);
+  return {
+    id,
+    name,
+    icon: resolveItemIndexIcon(id, iconRaw),
+    needs,
+  };
+}
+
+function formatItemVerdictText(item) {
+  if (!item.needs.length) return "Safe to sell";
+  const parts = item.needs.map((n) => `${n.count} for ${n.quest}`);
+  return `Keep ${parts.join(", ")}`;
+}
+
+function searchItemIndex(query) {
+  const q = query.trim().toLowerCase();
+  if (!q || !Array.isArray(S?.item_index)) return [];
+  const hits = [];
+  for (const raw of S.item_index) {
+    const item = parseItemIndexEntry(raw);
+    if (!item) continue;
+    const nameLow = item.name.toLowerCase();
+    const idLow = item.id.toLowerCase();
+    if (!nameLow.includes(q) && !idLow.includes(q)) continue;
+    const rank = nameLow === q ? 0 : (nameLow.startsWith(q) ? 1 : (idLow === q ? 2 : 3));
+    hits.push({ item, rank });
+  }
+  hits.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    const an = a.item.needs.length > 0 ? 0 : 1;
+    const bn = b.item.needs.length > 0 ? 0 : 1;
+    if (an !== bn) return an - bn;
+    return a.item.name.localeCompare(b.item.name);
+  });
+  return hits.slice(0, 8).map((h) => h.item);
+}
+
+function closeItemResults() {
+  searchOpen = false;
+  searchActiveIdx = -1;
+  const list = $("#item-results");
+  const input = $("#item-check");
+  if (list) list.classList.add("hidden");
+  if (input) input.setAttribute("aria-expanded", "false");
+}
+
+function renderItemResultIcon(url) {
+  const safe = safeUrl(url);
+  if (!safe) {
+    return `<span class="item-result-icon" aria-hidden="true"><span class="item-result-fallback"></span></span>`;
+  }
+  return `<span class="item-result-icon" aria-hidden="true"><img class="item-result-img" src="${esc(safe)}" alt="" loading="lazy" decoding="async"><span class="item-result-fallback hidden"></span></span>`;
+}
+
+function renderItemVerdict(options = {}) {
   const input = $("#item-check");
   const out = $("#item-verdict");
+  const list = $("#item-results");
   if (!input || !out) return;
-  const query = input.value.trim().toLowerCase();
+  const query = input.value.trim();
   if (!query || !S) {
     out.textContent = "";
     out.className = "verdict";
+    searchLastMatches = [];
+    closeItemResults();
+    if (list) list.innerHTML = "";
     return;
   }
-  const matches = collectItemCheckRows().filter(
-    (r) => r.name.toLowerCase().includes(query) || String(r.item).toLowerCase().includes(query)
-  );
+
+  const matches = searchItemIndex(query);
+  searchLastMatches = matches;
+  if (searchActiveIdx >= matches.length) searchActiveIdx = -1;
+
   if (!matches.length) {
-    out.textContent = "Safe to sell";
-    out.className = "verdict sell";
+    out.textContent = "No matching item";
+    out.className = "verdict none";
+  } else {
+    const top = matches[0];
+    const vText = formatItemVerdictText(top);
+    out.textContent = `${top.name} — ${vText}`;
+    out.className = `verdict ${top.needs.length ? "keep" : "sell"}`;
+  }
+
+  if (!list) return;
+  if (options.open === true) searchOpen = true;
+  if (options.open === false) searchOpen = false;
+
+  if (!searchOpen) {
+    list.classList.add("hidden");
+    input.setAttribute("aria-expanded", "false");
     return;
   }
-  const total = matches.reduce((acc, r) => acc + r.count, 0);
-  const quests = [...new Set(matches.map((r) => r.quest).filter(Boolean))];
-  const shown = quests.length > 2 ? `${quests.slice(0, 2).join(", ")} and ${quests.length - 2} more` : quests.join(", ");
-  out.textContent = `Keep ${total} for ${shown}`;
-  out.className = "verdict keep";
+
+  input.setAttribute("aria-expanded", "true");
+  list.classList.remove("hidden");
+
+  if (!matches.length) {
+    list.innerHTML = `<div class="item-result-empty" role="option" aria-selected="false">No matching item</div>`;
+    return;
+  }
+
+  list.innerHTML = matches.map((item, idx) => {
+    const isKeep = item.needs.length > 0;
+    const vText = formatItemVerdictText(item);
+    const activeCls = idx === searchActiveIdx ? " active" : "";
+    return `<div class="item-result-row${activeCls}" role="option" aria-selected="${idx === searchActiveIdx ? "true" : "false"}" data-item-idx="${idx}">
+      ${renderItemResultIcon(item.icon)}
+      <span class="item-result-name">${esc(item.name)}</span>
+      <span class="item-result-verdict ${isKeep ? "keep" : "sell"}">${esc(vText)}</span>
+    </div>`;
+  }).join("");
+
+  list.querySelectorAll("[data-item-idx]").forEach((row) => {
+    row.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const idx = Number(row.dataset.itemIdx);
+      const picked = searchLastMatches[idx];
+      if (!picked) return;
+      input.value = picked.name;
+      searchActiveIdx = -1;
+      renderItemVerdict({ open: false });
+    });
+  });
 }
 
 // ---------- API ----------
@@ -737,15 +832,16 @@ function renderRepToggleBar() {
       ].filter(Boolean).join(" ");
       const disabled = pendingRepTraders.has(trader) ? "disabled" : "";
       const resetHtml = hasOverride
-        ? `<button type="button" class="rep-reset" data-rep-reset="${esc(trader)}" title="Reset ${esc(trader)} to auto default" aria-label="Reset ${esc(trader)} to auto default" ${disabled}>×</button>`
+        ? `<button type="button" class="rep-reset" data-rep-reset="${esc(trader)}" title="Reset to auto" aria-label="Reset ${esc(trader)} to auto" ${disabled}>↺</button>`
         : "";
+      const modeTag = hasOverride ? "manual" : "auto";
       return `<span class="${cls}">
         <button type="button" class="rep-toggle-btn" data-rep-trader="${esc(trader)}" aria-pressed="${isOn ? "true" : "false"}" title="${esc(tipParts.join(" — "))}" ${disabled}>
           ${isOn ? `<span class="rep-check" aria-hidden="true">✓</span>` : ""}
           ${renderTraderDot(trader)}
           <span class="rep-trader-name">${esc(trader)}</span>
           ${hint ? `<span class="rep-ll num">${esc(hint)}</span>` : ""}
-          ${isJaeger && !hasOverride ? `<span class="rep-auto-tag">Jaeger</span>` : (isAuto && !hasOverride ? `<span class="rep-auto-tag">auto</span>` : "")}
+          <span class="rep-mode-tag">${modeTag}</span>
         </button>
         ${resetHtml}
       </span>`;
@@ -777,7 +873,7 @@ function renderRepToggleBar() {
 function renderPreRaidStrip() {
   const el = $("#pre-raid-strip");
   if (!el) return;
-  const turnIns = (S?.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && isTurnInQuest(q));
+  const turnIns = (S?.quests || []).filter((q) => isReadyToTurnIn(q));
   if (!turnIns.length) {
     el.classList.add("hidden");
     el.innerHTML = "";
@@ -786,14 +882,15 @@ function renderPreRaidStrip() {
   const sorted = [...turnIns].sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   el.classList.remove("hidden");
   el.innerHTML = `<div class="pre-raid-inner">
-    <span class="pre-raid-label">Pre-raid turn-in (<span class="num">${sorted.length}</span>)</span>
+    <span class="pre-raid-label">Turn in before raid (<span class="num">${sorted.length}</span>)</span>
     <div class="pre-raid-items">${sorted.map((q) => {
       const trader = q.trader || "";
       const name = questDisplayName(q);
       const disabled = pendingKeys.has(q.key) ? "disabled" : "";
       return `<span class="turnin-chip">
-        ${trader ? renderTraderDot(trader) : ""}
+        ${trader ? renderTraderBadge(trader) : ""}
         <span class="turnin-name">${esc(name)}</span>
+        <span class="turnin-status">Ready to hand in</span>
         ${q.map ? `<span class="turnin-map">${esc(q.map)}</span>` : ""}
         <button type="button" class="turnin-done-btn" data-turnin-done="${esc(q.key)}" ${disabled} title="Mark completed">Turned in</button>
       </span>`;
@@ -812,7 +909,9 @@ function renderHealthChip() {
   if (!el) return;
   const h = S?.health || {};
   const parseErrors = Number(h.parse_errors || 0);
-  const unidCount = unidentifiedQuests().length;
+  const unidCount = Array.isArray(h.unknown_template_ids)
+    ? h.unknown_template_ids.length
+    : unidentifiedQuests().length;
   const lastEv = h.last_event_utc ? fmtAgo(h.last_event_utc) : "";
   const dotCls = parseErrors > 0 ? "bad" : unidCount > 0 ? "warn" : "ok";
   const parts = [];
@@ -877,6 +976,7 @@ function renderUnidentifiedSection(idPrefix) {
     const tb = b.started_utc || "";
     return tb.localeCompare(ta) || shortQuestId(a).localeCompare(shortQuestId(b));
   });
+  const hintHtml = `<div class="unid-hint">Named once identified in-game — these light up automatically once mapped.</div>`;
   const rowsHtml = unidOpen
     ? `<div class="unid-body">${sorted.map((q) => {
         const sid = shortQuestId(q);
@@ -896,6 +996,7 @@ function renderUnidentifiedSection(idPrefix) {
       <span>Unmapped seasonal — needs mapping (<span class="num">${sorted.length}</span>)</span>
       <span>${unidOpen ? "Hide ▾" : "Show ▸"}</span>
     </button>
+    ${hintHtml}
     ${rowsHtml}
   </div>`;
 }
@@ -903,8 +1004,11 @@ function renderUnidentifiedSection(idPrefix) {
 function renderDailiesSection() {
   const dailies = S?.dailies || [];
   if (!dailies.length) return "";
+  const allDone = dailies.every((d) => String(d.status || "").toLowerCase() === "completed");
   const rowsHtml = dailiesOpen
-    ? `<div class="daily-body">${dailies.map((d) => {
+    ? (allDone
+      ? `<div class="daily-all-done">All dailies done</div>`
+      : `<div class="daily-body">${dailies.map((d) => {
         const trader = d.trader || "Unknown";
         const label = `Daily — ${trader}`;
         const labelHtml = trader !== "Unknown"
@@ -925,8 +1029,8 @@ function renderDailiesSection() {
           <span class="daily-status ${statusCls}">${esc(status)}</span>
           <span class="daily-rewards">${rewards}</span>
         </div>`;
-      }).join("")}</div>`
-    : "";
+      }).join("")}</div>`)
+    : (allDone ? `<div class="daily-all-done">All dailies done</div>` : "");
   return `<div class="panel band daily-band ${dailiesOpen ? "open" : ""}">
     <button type="button" class="bg-toggle" id="dailies-toggle" aria-expanded="${dailiesOpen ? "true" : "false"}">
       <span>Daily / Operational (<span class="num">${dailies.length}</span>)</span>
@@ -966,7 +1070,9 @@ function renderPlayerCluster() {
   if (latest) {
     const bits = [];
     if (latest.map && latest.map !== "Unknown") bits.push(esc(latest.map));
-    if (latest.duration_s != null) bits.push(`<span class="num">${esc(fmtDur(latest.duration_s))}</span>`);
+    if (latest.duration_s != null && Number.isFinite(Number(latest.duration_s)) && Number(latest.duration_s) >= 0) {
+      bits.push(`<span class="num">${esc(fmtDur(latest.duration_s))}</span>`);
+    }
     const ago = fmtAgo(latest.start_utc);
     if (ago) bits.push(`<span class="num">${esc(ago)}</span>`);
     if (bits.length) {
@@ -1180,7 +1286,7 @@ function renderHighLeverageRow(q) {
     ? `<span class="hl-leverage" title="Leverage score"><span class="hl-lev-label">LEV</span><span class="hl-lev-val num">${esc(fmtLeverage(q))}</span></span>`
     : (isUnmappedSeasonal(q) ? `<span class="unmapped-tag">Unmapped seasonal</span>` : "");
   const unlocksMeta = u > 0 && !/Opens \d+ quest/i.test(whyText)
-    ? `<span class="hl-unlocks-meta">downstream <span class="num">+${u}</span></span>`
+    ? `<span class="hl-unlocks-meta">unlocks <span class="num">+${u}</span> ${u === 1 ? "quest" : "quests"}</span>`
     : "";
 
   const noteHtml = isEditing
@@ -1236,7 +1342,14 @@ function renderOpportunisticRow(q) {
   const flags = [];
   if (isPassive) flags.push(`<span class="passive-tag">Passive</span>`);
   if (q.time_gated === true) flags.push(`<span class="timer-tag">starts a timer</span>`);
-  if (hasLeverageScore(q)) flags.push(`<span class="opp-lev num">${esc(fmtLeverage(q))}</span>`);
+  if (hasLeverageScore(q)) {
+    if (q.leverage === 0) {
+      const reason = q.is_seasonal ? "Seasonal hand-in" : "No leverage path yet";
+      flags.push(`<span class="opp-reason-tag">${esc(reason)}</span>`);
+    } else {
+      flags.push(`<span class="opp-lev num">${esc(fmtLeverage(q))}</span>`);
+    }
+  }
   if (isMs) flags.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
   if (u > 0) flags.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
   if (keys.length) flags.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
@@ -1323,7 +1436,7 @@ function renderRaidBrief(mapEntry) {
       </div>
       <div class="stage-stats">
         <span><span class="num">${mapEntry.runnable.length}</span> ${mapEntry.runnable.length === 1 ? "quest ready" : "quests ready"}</span>
-        ${mapEntry.unlock_sum > 0 ? `<span class="muted">downstream <span class="num">+${mapEntry.unlock_sum}</span></span>` : ""}
+        ${mapEntry.unlock_sum > 0 ? `<span class="muted">unlocks <span class="num">+${mapEntry.unlock_sum}</span> ${mapEntry.unlock_sum === 1 ? "quest" : "quests"}</span>` : ""}
         ${softBlocked.length ? `<span class="alert"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
         ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
       </div>
@@ -1335,7 +1448,7 @@ function renderRaidBrief(mapEntry) {
   const hlHtml = `<div class="panel band hl-band">
     <div class="band-head">
       <span>High-leverage targets (<span class="num">${leverage.length}</span>)</span>
-      <span class="band-sub">Top 3 · ranked purely by Leverage score</span>
+      <span class="band-sub">Top 3 · ranked by Leverage, then unlocks</span>
     </div>
     ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
@@ -1476,18 +1589,7 @@ function wireDispatchEvents() {
   });
 }
 
-// ---------- Tasks view ----------
-function renderTasks() {
-  const allQs = S.quests || [];
-  const qs = allQs.filter((q) => !isUnidentifiedQuest(q));
-  const unids = allQs.filter(isUnidentifiedQuest);
-  const metaEl = $("#tasks-meta");
-  if (metaEl) {
-    const doneCount = qs.filter((q) => q.state === "completed").length;
-    const unidSuffix = unids.length ? ` · <span class="num">${unids.length}</span> unidentified` : "";
-    metaEl.innerHTML = `<span class="num">${qs.length}</span> mapped · <span class="num">${doneCount}</span> completed${unidSuffix}`;
-  }
-  $("#task-list").innerHTML = qs.map((q) => {
+function renderTaskRow(q) {
     const pct = q.pct == null ? null : q.pct;
     const wikiUrl = safeUrl(q.wiki);
     const displayName = questDisplayName(q);
@@ -1532,19 +1634,21 @@ function renderTasks() {
       ${q.objectives?.[0] ? `<div class="task-obj">${esc(q.objectives[0])}</div>` : ""}
       ${q.note ? `<div class="task-note">${esc(q.note)}</div>` : ""}
     </div>`;
-  }).join("") || `<div class="empty-msg">No mapped quests yet — run a digest.</div>`;
+}
 
-  const unidWrap = $("#tasks-unidentified");
-  if (unidWrap) {
-    unidWrap.innerHTML = renderUnidentifiedSection("tasks");
-    unidWrap.querySelectorAll('[data-unid-toggle="tasks"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        unidOpen = !unidOpen;
-        renderDispatch();
-        renderTasks();
-      });
-    });
+// ---------- Tasks view ----------
+function renderTasks() {
+  const allQs = S.quests || [];
+  const qs = allQs.filter((q) => !isUnidentifiedQuest(q));
+  const activeQs = qs.filter((q) => q.state !== "completed");
+  const completedQs = qs.filter((q) => q.state === "completed");
+  const unids = allQs.filter(isUnidentifiedQuest);
+  const metaEl = $("#tasks-meta");
+  if (metaEl) {
+    const unidSuffix = unids.length ? ` · <span class="num">${unids.length}</span> unidentified` : "";
+    metaEl.innerHTML = `<span class="num">${activeQs.length}</span> active · <span class="num">${completedQs.length}</span> completed${unidSuffix}`;
   }
+  $("#task-list").innerHTML = activeQs.map(renderTaskRow).join("") || `<div class="empty-msg">No active mapped quests.</div>`;
 
   const dailyWrap = $("#tasks-dailies");
   if (dailyWrap) {
@@ -1558,7 +1662,29 @@ function renderTasks() {
     }
   }
 
-  document.querySelectorAll("#task-list [data-state-toggle]").forEach((btn) => {
+  const unidWrap = $("#tasks-unidentified");
+  if (unidWrap) {
+    unidWrap.innerHTML = renderUnidentifiedSection("tasks");
+    unidWrap.querySelectorAll('[data-unid-toggle="tasks"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        unidOpen = !unidOpen;
+        renderDispatch();
+        renderTasks();
+      });
+    });
+  }
+
+  const completedWrap = $("#tasks-completed");
+  if (completedWrap) {
+    completedWrap.innerHTML = completedQs.length
+      ? `<div class="tasks-completed-wrap"><div class="panel subview-panel tasks-completed-panel">
+          <div class="subview-bar"><span>Completed (<span class="num">${completedQs.length}</span>)</span></div>
+          <div class="task-list">${completedQs.map(renderTaskRow).join("")}</div>
+        </div></div>`
+      : "";
+  }
+
+  document.querySelectorAll("#view-tasks [data-state-toggle]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const key = btn.dataset.stateToggle;
@@ -1566,13 +1692,13 @@ function renderTasks() {
       renderTasks();
     });
   });
-  document.querySelectorAll("#task-list [data-ts]").forEach((btn) => {
+  document.querySelectorAll("#view-tasks [data-ts]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       setQuestTstate(btn.dataset.key, btn.dataset.ts);
     });
   });
-  document.querySelectorAll("#task-list [data-act]").forEach((el) => {
+  document.querySelectorAll("#view-tasks [data-act]").forEach((el) => {
     const act = el.dataset.act;
     const key = el.dataset.key;
     if (act === "done") {
@@ -1599,34 +1725,37 @@ function renderSession() {
 
   const raids = (S.raids || []).map((r) => `<tr>
     <td>${esc(r.map || "Unknown")}</td>
-    <td>${r.side && r.side !== "Unknown" ? esc(r.side) : "—"}</td>
     <td class="num">${esc(fmtTs(r.start_utc))}</td>
     <td class="num">${esc(fmtDur(r.duration_s))}</td>
   </tr>`).join("");
 
-  const sigs = (S.signals || []).map((s) => `<div class="${s.type === "insurance.failed" ? "sig-failed" : "sig-ok"}">${esc(s.type)}${s.item ? " — " + esc(s.item) : ""} <span class="faint num">${esc(fmtTs(s.ts_utc))}</span></div>`).join("");
+  const rawSigs = Array.isArray(S.signals) ? S.signals : [];
+  const sigsHtml = rawSigs.length
+    ? `<div class="panel session-section">
+        <h2>Flea and insurance signals</h2>
+        ${rawSigs.map((s) => `<div class="${s.type === "insurance.failed" ? "sig-failed" : "sig-ok"}">${esc(s.type)}${s.item ? " — " + esc(s.item) : ""} <span class="faint num">${esc(fmtTs(s.ts_utc))}</span></div>`).join("")}
+      </div>`
+    : "";
 
-  const unidCount = unidentifiedQuests().length;
+  const unidCount = Array.isArray(h.unknown_template_ids)
+    ? h.unknown_template_ids.length
+    : unidentifiedQuests().length;
   const parseErrors = Number(h.parse_errors || 0);
-  const byKind = h.parse_errors_by_kind || {};
-  const kindEntries = Object.entries(byKind).filter(([, n]) => Number(n) > 0);
+  const raidsParsed = h.raids_parsed != null ? Number(h.raids_parsed) : (S.raids || []).length;
 
   $("#session-body").innerHTML = `<div class="session-stack">
     <div class="panel session-strip">${stripItems.join("")}</div>
     <div class="panel session-section">
       <h2>Recent raids</h2>
-      ${raids ? `<table><thead><tr><th>Map</th><th>Side</th><th>Start</th><th>Duration</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
+      ${raids ? `<table><thead><tr><th>Map</th><th>Start</th><th>Duration</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
     </div>
-    <div class="panel session-section">
-      <h2>Flea and insurance signals</h2>
-      ${sigs || `<div class="empty-msg" style="padding:0">No flea or insurance signals yet.</div>`}
-    </div>
+    ${sigsHtml}
     <div class="panel session-section">
       <h2>Parser health</h2>
-      ${h.game_version ? `<div class="health-line">Game version: <b class="num">${esc(h.game_version)}</b></div>` : ""}
-      <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b>${kindEntries.length ? ` (${kindEntries.map(([k, n]) => `${esc(k)} <span class="num">${esc(n)}</span>`).join(", ")})` : ""}</div>
-      ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : ""}
+      ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : `<div class="health-line">Last event: <b class="num">—</b></div>`}
+      <div class="health-line">Raids parsed: <b class="num">${esc(raidsParsed)}</b></div>
       <div class="health-line ${unidCount > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unidCount}</b></div>
+      <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b></div>
     </div>
   </div>`;
 }
@@ -1638,13 +1767,21 @@ document.addEventListener("click", (e) => {
     if (activeView === "dispatch") renderDispatch();
     else if (activeView === "tasks") renderTasks();
   }
+  if (searchOpen && !e.target.closest(".tb-search-wrap")) {
+    closeItemResults();
+  }
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && openStateKey) {
-    openStateKey = null;
-    if (activeView === "dispatch") renderDispatch();
-    else if (activeView === "tasks") renderTasks();
+  if (e.key === "Escape") {
+    if (searchOpen) {
+      closeItemResults();
+    }
+    if (openStateKey) {
+      openStateKey = null;
+      if (activeView === "dispatch") renderDispatch();
+      else if (activeView === "tasks") renderTasks();
+    }
   }
 });
 
@@ -1666,7 +1803,40 @@ document.querySelectorAll(".lens-group button").forEach((b) => {
   });
 });
 
-$("#item-check").addEventListener("input", renderItemVerdict);
+const itemCheckEl = $("#item-check");
+itemCheckEl.addEventListener("input", () => {
+  searchActiveIdx = -1;
+  renderItemVerdict({ open: itemCheckEl.value.trim().length > 0 });
+});
+itemCheckEl.addEventListener("focus", () => {
+  if (itemCheckEl.value.trim().length > 0 && S) {
+    renderItemVerdict({ open: true });
+  }
+});
+itemCheckEl.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeItemResults();
+    return;
+  }
+  if (!searchOpen || !searchLastMatches.length) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    searchActiveIdx = (searchActiveIdx + 1) % searchLastMatches.length;
+    renderItemVerdict({ open: true });
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    searchActiveIdx = (searchActiveIdx - 1 + searchLastMatches.length) % searchLastMatches.length;
+    renderItemVerdict({ open: true });
+  } else if (e.key === "Enter" && searchActiveIdx >= 0) {
+    e.preventDefault();
+    const picked = searchLastMatches[searchActiveIdx];
+    if (picked) {
+      itemCheckEl.value = picked.name;
+      searchActiveIdx = -1;
+      renderItemVerdict({ open: false });
+    }
+  }
+});
 
 $("#refresh").addEventListener("click", async () => {
   const btn = $("#refresh");
@@ -1690,6 +1860,10 @@ document.addEventListener("error", (e) => {
   if (!(img instanceof HTMLImageElement)) return;
   if (img.classList.contains("item-icon")) {
     img.remove();
+  } else if (img.classList.contains("item-result-img")) {
+    img.remove();
+    const fb = e.target.parentElement?.querySelector(".item-result-fallback");
+    if (fb) fb.classList.remove("hidden");
   } else if (img.classList.contains("hl-portrait")) {
     img.remove();
     const fb = e.target.parentElement?.querySelector(".hl-portrait-fallback");
