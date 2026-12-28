@@ -110,9 +110,7 @@ try {
     if (-not $asset) { throw 'asset not found' }
 
     $remoteSha = $null
-    if ($release.target_commitish -and $release.target_commitish -match '^[0-9a-fA-F]{7,40}$') {
-        $remoteSha = $release.target_commitish.ToLowerInvariant()
-    } elseif ($release.tag_name) {
+    if ($release.tag_name) {
         try {
             $escapedTag = [Uri]::EscapeDataString($release.tag_name)
             $commit = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/commits/$escapedTag" -Headers $headers -TimeoutSec 5
@@ -120,10 +118,14 @@ try {
                 $remoteSha = $commit.sha.ToLowerInvariant()
             }
         } catch {
-            # Fall back to timestamp comparison if commit lookup fails
+            # Fall back to target_commitish if commit lookup fails
         }
     }
+    if (-not $remoteSha -and $release.target_commitish -and $release.target_commitish -match '^[0-9a-fA-F]{7,40}$') {
+        $remoteSha = $release.target_commitish.ToLowerInvariant()
+    }
 
+    $assetDate = ConvertTo-UtcOffset $asset.updated_at
     $remoteDate = $null
     foreach ($cand in @($asset.updated_at, $release.published_at)) {
         $u = ConvertTo-UtcOffset $cand
@@ -135,7 +137,11 @@ try {
     $isNewer = $false
     if ($localSha -and $remoteSha) {
         if ($remoteSha.StartsWith($localSha, 'OrdinalIgnoreCase') -or $localSha.StartsWith($remoteSha, 'OrdinalIgnoreCase')) {
-            $isNewer = $false
+            if ($localDate -and $assetDate -and (($assetDate - $localDate).TotalSeconds -gt 60)) {
+                $isNewer = $true
+            } else {
+                $isNewer = $false
+            }
         } elseif ($localDate -and $remoteDate) {
             $isNewer = ($remoteDate -gt $localDate)
         } else {
@@ -147,7 +153,12 @@ try {
         $isNewer = $true
     }
 
+    $localShort = if ($localSha) { $localSha.Substring(0, [Math]::Min(7, $localSha.Length)) } else { $null }
+    $remoteShort = if ($remoteSha) { $remoteSha.Substring(0, [Math]::Min(7, $remoteSha.Length)) } elseif ($release.tag_name) { $release.tag_name } else { 'latest' }
+
     if (-not $isNewer) {
+        $curLabel = if ($remoteShort) { $remoteShort } elseif ($localShort) { $localShort } else { 'latest' }
+        Write-Host "update check: current ($curLabel)"
         exit 0
     }
 
@@ -156,14 +167,19 @@ try {
             $fs = [IO.File]::Open($exePath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
             $fs.Close()
         } catch [System.IO.IOException] {
+            Write-Host "update check skipped: exe in use"
             exit 20
         } catch [System.UnauthorizedAccessException] {
+            Write-Host "update check skipped: exe in use"
             exit 20
         }
     }
 
-    $label = if ($remoteSha) { $remoteSha.Substring(0, [Math]::Min(7, $remoteSha.Length)) } elseif ($release.tag_name) { $release.tag_name } else { 'latest' }
-    Write-Host "updating eft-hq to $label..."
+    if ($localShort) {
+        Write-Host "update check: updating $localShort -> $remoteShort"
+    } else {
+        Write-Host "update check: updating to $remoteShort"
+    }
 
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("eft-hq-update-" + [Guid]::NewGuid().ToString('N'))
     $zipPath = Join-Path $tmpDir $assetName
@@ -187,8 +203,10 @@ try {
         try {
             Copy-Item -LiteralPath $exeFound.FullName -Destination $exePath -Force
         } catch [System.IO.IOException] {
+            Write-Host "update check skipped: exe in use"
             exit 20
         } catch [System.UnauthorizedAccessException] {
+            Write-Host "update check skipped: exe in use"
             exit 20
         }
 
@@ -231,6 +249,8 @@ try {
         }
     }
 } catch {
-    Write-Host 'update check skipped'
+    $reason = $_.Exception.Message -replace '[\r\n]+', ' '
+    if ($reason.Length -gt 80) { $reason = $reason.Substring(0, 80) }
+    Write-Host "update check skipped: $reason"
     exit 0
 }
