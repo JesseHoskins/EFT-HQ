@@ -1,6 +1,6 @@
 "use strict";
 
-/* EFT HQ — v1.2 client
+/* EFT HQ — v1.3 client
  * Snapshot schema contract: GET /api/snapshot, POST /api/refresh, PATCH /api/manual.
  * All dynamic text/attributes escaped via esc(); URLs validated via safeUrl().
  */
@@ -130,6 +130,7 @@ let errorTimer = null;
 const expandedOppKeys = new Set();
 const packedItems = new Set();
 const pendingKeys = new Set();
+const pendingRepTraders = new Set();
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -161,7 +162,23 @@ function slugify(name) {
 }
 
 function isUnidentifiedQuest(q) {
-  return !!(q && (q.unidentified || HEX24_RE.test(String(q.name || ""))));
+  return !!(q && (q.unmapped_seasonal === true || q.unidentified || HEX24_RE.test(String(q.name || ""))));
+}
+
+function isUnmappedSeasonal(q) {
+  return !!(q && (q.unmapped_seasonal === true || isUnidentifiedQuest(q)));
+}
+
+function isTurnInQuest(q) {
+  return !!(q && (q.tstate === "turnin" || q.tstate === "turn_in"));
+}
+
+function hasLeverageScore(q) {
+  return q && typeof q.leverage === "number" && Number.isFinite(q.leverage) && !isUnmappedSeasonal(q);
+}
+
+function fmtLeverage(q) {
+  return hasLeverageScore(q) ? q.leverage.toFixed(1) : "—";
 }
 
 function questDisplayName(q) {
@@ -279,7 +296,27 @@ function isLiveQuest(q) {
 }
 
 function isBlockedQuest(q) {
-  return q.tstate === "blocked";
+  return q.tstate === "blocked" || q.blocked_kind === "hard" || q.blocked_kind === "soft";
+}
+
+function blockedKindOf(q) {
+  if (q.blocked_kind === "soft") return "soft";
+  if (q.blocked_kind === "hard") return "hard";
+  if (q.tstate === "blocked") return "hard";
+  return null;
+}
+
+function blockedReasonText(q) {
+  const kind = blockedKindOf(q);
+  if (kind === "soft") {
+    const keys = Array.isArray(q.blocked_keys) && q.blocked_keys.length
+      ? q.blocked_keys
+      : (Array.isArray(q.keys) ? q.keys : []);
+    return keys.length
+      ? `Needs ${keys.join(", ")} — check squad`
+      : "Needs key — check squad";
+  }
+  return q.note ? q.note : "Blocked (level / prereq)";
 }
 
 function isRunnableQuest(q) {
@@ -325,7 +362,9 @@ function detectMarkers(q) {
 
 function isPassiveQuest(q) {
   if (!isRunnableQuest(q)) return false;
-  if (q.tstate === "almost" || q.tstate === "turnin") return false;
+  if (isTurnInQuest(q)) return false;
+  if (typeof q.passive === "boolean") return q.passive;
+  if (q.tstate === "almost") return false;
   if (q.note && q.note.trim()) return false;
   if (unlockWeight(q) > 0) return false;
   if (matchesLens(q)) return false;
@@ -340,17 +379,25 @@ function isPassiveQuest(q) {
 }
 
 function tstatePriority(ts) {
-  if (ts === "turnin") return 0;
+  if (ts === "turnin" || ts === "turn_in") return 0;
   if (ts === "almost") return 1;
   return 2;
 }
 
 function compareLeverage(a, b) {
+  const ha = hasLeverageScore(a);
+  const hb = hasLeverageScore(b);
+  if (ha && hb) {
+    if (b.leverage !== a.leverage) return b.leverage - a.leverage;
+    return questDisplayName(a).localeCompare(questDisplayName(b));
+  }
+  if (ha !== hb) return ha ? -1 : 1;
+
   const ma = matchesLens(a) ? 0 : 1;
   const mb = matchesLens(b) ? 0 : 1;
   if (ma !== mb) return ma - mb;
 
-  const sig = (q) => (unlockWeight(q) > 0 || q.tstate === "almost" || q.tstate === "turnin" || !!(q.note && q.note.trim())) ? 0 : 1;
+  const sig = (q) => (unlockWeight(q) > 0 || q.tstate === "almost" || isTurnInQuest(q) || !!(q.note && q.note.trim())) ? 0 : 1;
   const sa = sig(a), sb = sig(b);
   if (sa !== sb) return sa - sb;
 
@@ -368,9 +415,13 @@ function compareLeverage(a, b) {
 }
 
 function compareOpportunistic(a, b) {
-  const ma = matchesLens(a) ? 0 : 1;
-  const mb = matchesLens(b) ? 0 : 1;
-  if (ma !== mb) return ma - mb;
+  const pa = isPassiveQuest(a) ? 1 : 0;
+  const pb = isPassiveQuest(b) ? 1 : 0;
+  if (pa !== pb) return pa - pb;
+  const ha = hasLeverageScore(a);
+  const hb = hasLeverageScore(b);
+  if (ha && hb && b.leverage !== a.leverage) return b.leverage - a.leverage;
+  if (ha !== hb) return ha ? -1 : 1;
   const ua = unlockWeight(a), ub = unlockWeight(b);
   if (ua !== ub) return ub - ua;
   const ta = tstatePriority(a.tstate), tb = tstatePriority(b.tstate);
@@ -602,18 +653,156 @@ function setQuestTstate(key, nextState) {
   );
 }
 
+async function patchNeedRep(trader, nextVal) {
+  if (!trader || pendingRepTraders.has(trader)) return;
+  pendingRepTraders.add(trader);
+  const entry = (S?.rep_toggles || []).find((t) => t.trader === trader);
+  const prevNeed = entry ? entry.need_rep : undefined;
+  const prevOverride = entry ? entry.override : undefined;
+  if (entry) {
+    entry.override = nextVal;
+    entry.need_rep = nextVal === null ? !!entry.auto_default : !!nextVal;
+    renderRepToggleBar();
+  }
+  try {
+    const nextSnap = await fetchSnapshot("/api/manual", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ need_rep: { [trader]: nextVal } }),
+    });
+    S = nextSnap;
+    showError("");
+    render();
+  } catch (err) {
+    if (entry) {
+      entry.need_rep = prevNeed;
+      entry.override = prevOverride;
+    }
+    showError(`Rep toggle failed: ${err.message}`);
+    render();
+  } finally {
+    pendingRepTraders.delete(trader);
+  }
+}
+
 // ---------- Rendering ----------
 function render() {
   if (!S) return;
   renderTopBar();
   renderHealthChip();
+  renderRepToggleBar();
   renderGlobalWatchFor();
+  renderPreRaidStrip();
   renderItemVerdict();
   renderDispatch();
   renderPlayerCluster();
   renderTasks();
   renderSession();
   renderFooter();
+}
+
+function renderRepToggleBar() {
+  const el = $("#rep-toggle-bar");
+  if (!el) return;
+  const toggles = Array.isArray(S?.rep_toggles) ? S.rep_toggles : [];
+  if (!toggles.length) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `<div class="rep-bar-inner">
+    <span class="rep-bar-label">Need Rep</span>
+    <div class="rep-bar-items">${toggles.map((t) => {
+      const trader = String(t.trader || "");
+      const isOn = !!t.need_rep;
+      const isAuto = !!t.auto_default;
+      const hasOverride = t.override !== null && t.override !== undefined;
+      const isJaeger = trader === "Jaeger";
+      const llParts = [];
+      if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
+      if (t.next_level != null) llParts.push(`L${t.next_level}`);
+      const hint = llParts.join(" · ");
+      const tipParts = [
+        `${trader}: ${isOn ? "Need Rep ON" : "Need Rep OFF"}`,
+        isJaeger ? "Always ON by default (Jaeger)" : isAuto ? "Auto ON (within 3 levels)" : "Auto OFF",
+      ];
+      if (hasOverride) tipParts.push("Manual override (Shift+click or × to reset)");
+      const cls = [
+        "rep-chip",
+        isOn ? "on" : "",
+        isAuto ? "is-auto" : "",
+        isJaeger ? "is-jaeger" : "",
+        hasOverride ? "is-override" : "",
+      ].filter(Boolean).join(" ");
+      const disabled = pendingRepTraders.has(trader) ? "disabled" : "";
+      const resetHtml = hasOverride
+        ? `<button type="button" class="rep-reset" data-rep-reset="${esc(trader)}" title="Reset ${esc(trader)} to auto default" aria-label="Reset ${esc(trader)} to auto default" ${disabled}>×</button>`
+        : "";
+      return `<span class="${cls}">
+        <button type="button" class="rep-toggle-btn" data-rep-trader="${esc(trader)}" aria-pressed="${isOn ? "true" : "false"}" title="${esc(tipParts.join(" — "))}" ${disabled}>
+          ${renderTraderDot(trader)}
+          <span class="rep-trader-name">${esc(trader)}</span>
+          ${hint ? `<span class="rep-ll num">${esc(hint)}</span>` : ""}
+          ${isJaeger && !hasOverride ? `<span class="rep-auto-tag">Jaeger</span>` : (isAuto && !hasOverride ? `<span class="rep-auto-tag">auto</span>` : "")}
+        </button>
+        ${resetHtml}
+      </span>`;
+    }).join("")}</div>
+  </div>`;
+
+  el.querySelectorAll("[data-rep-trader]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      const trader = btn.dataset.repTrader;
+      if (e.shiftKey) {
+        patchNeedRep(trader, null);
+        return;
+      }
+      const entry = (S?.rep_toggles || []).find((x) => x.trader === trader);
+      const nextVal = entry ? !entry.need_rep : true;
+      patchNeedRep(trader, nextVal);
+    });
+  });
+
+  el.querySelectorAll("[data-rep-reset]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      patchNeedRep(btn.dataset.repReset, null);
+    });
+  });
+}
+
+function renderPreRaidStrip() {
+  const el = $("#pre-raid-strip");
+  if (!el) return;
+  const turnIns = (S?.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && isTurnInQuest(q));
+  if (!turnIns.length) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  const sorted = [...turnIns].sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
+  el.classList.remove("hidden");
+  el.innerHTML = `<div class="pre-raid-inner">
+    <span class="pre-raid-label">Pre-raid turn-in (<span class="num">${sorted.length}</span>)</span>
+    <div class="pre-raid-items">${sorted.map((q) => {
+      const trader = q.trader || "";
+      const name = questDisplayName(q);
+      const disabled = pendingKeys.has(q.key) ? "disabled" : "";
+      return `<span class="turnin-chip">
+        ${trader ? renderTraderDot(trader) : ""}
+        <span class="turnin-name">${esc(name)}</span>
+        ${q.map ? `<span class="turnin-map">${esc(q.map)}</span>` : ""}
+        <button type="button" class="turnin-done-btn" data-turnin-done="${esc(q.key)}" ${disabled} title="Mark completed">Turned in</button>
+      </span>`;
+    }).join("")}</div>
+  </div>`;
+
+  el.querySelectorAll("[data-turnin-done]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      patchManual(btn.dataset.turninDone, { done: true });
+    });
+  });
 }
 
 function renderHealthChip() {
@@ -693,13 +882,16 @@ function renderUnidentifiedSection(idPrefix) {
         return `<div class="unid-row">
           <span class="unid-trader">${q.trader ? renderTraderBadge(q.trader) : `<span class="faint">Unknown trader</span>`}</span>
           <span class="unid-picked">${esc(picked)}</span>
-          <span class="unid-sid num">${esc(sid)}</span>
+          <span class="unid-tags">
+            <span class="unmapped-tag">Unmapped seasonal</span>
+            <span class="unid-sid num">${esc(sid)}</span>
+          </span>
         </div>`;
       }).join("")}</div>`
     : "";
   return `<div class="panel band unid-band ${unidOpen ? "open" : ""}">
     <button type="button" class="bg-toggle" data-unid-toggle="${esc(idPrefix)}" aria-expanded="${unidOpen ? "true" : "false"}">
-      <span>Unidentified — needs mapping (<span class="num">${sorted.length}</span>)</span>
+      <span>Unmapped seasonal — needs mapping (<span class="num">${sorted.length}</span>)</span>
       <span>${unidOpen ? "Hide ▾" : "Show ▸"}</span>
     </button>
     ${rowsHtml}
@@ -964,7 +1156,6 @@ function renderPackStrip(mapEntry) {
 function renderHighLeverageRow(q) {
   const isMs = matchesLens(q);
   const msType = questMilestone(q);
-  const chain = buildUnlockChain(q);
   const wikiUrl = safeUrl(q.wiki);
   const objs = q.objectives || [];
   const keys = q.keys || [];
@@ -972,6 +1163,9 @@ function renderHighLeverageRow(q) {
   const firs = q.fir_items || [];
   const isEditing = editingNoteKey === q.key;
   const displayName = questDisplayName(q);
+  const hasLev = hasLeverageScore(q);
+  const u = unlockWeight(q);
+  const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
 
   const prepParts = [];
   if (keys.length) prepParts.push(`<span class="prep-alert">Key needed: ${keys.map(esc).join(", ")}</span>`);
@@ -979,6 +1173,13 @@ function renderHighLeverageRow(q) {
   if (firs.length) prepParts.push(`<span class="prep-muted">Found-in-raid: ${firs.map((f) => `${esc(f.name)} ×<span class="num">${Number(f.count) > 0 ? Number(f.count) : 1}</span>`).join(", ")}</span>`);
 
   const msLabel = msType ? `<span class="ms-tag ${isMs ? "" : "quiet"}">${msType === "kappa" ? "Kappa" : "Lightkeeper"}</span>` : "";
+  const timerTag = q.time_gated === true ? `<span class="timer-tag">starts a timer</span>` : "";
+  const levBadge = hasLev
+    ? `<span class="hl-leverage" title="Leverage score"><span class="hl-lev-label">LEV</span><span class="hl-lev-val num">${esc(fmtLeverage(q))}</span></span>`
+    : (isUnmappedSeasonal(q) ? `<span class="unmapped-tag">Unmapped seasonal</span>` : "");
+  const unlocksMeta = u > 0 && !/Opens \d+ quest/i.test(whyText)
+    ? `<span class="hl-unlocks-meta">downstream <span class="num">+${u}</span></span>`
+    : "";
 
   const noteHtml = isEditing
     ? `<form class="note-editor" data-note-form="${esc(q.key)}">
@@ -990,15 +1191,18 @@ function renderHighLeverageRow(q) {
       ? `<div class="hl-note-line"><span class="hl-note-label">Note</span><span class="hl-note-text">${esc(q.note)}</span><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">Edit</button></div>`
       : `<div class="hl-note-line empty-note"><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">+ Add note</button></div>`;
 
-  return `<article class="hl-row ${isMs ? "is-milestone" : ""}">
+  return `<article class="hl-row ${isMs || hasLev ? "is-leverage" : ""} ${isMs ? "is-milestone" : ""}">
     <div class="hl-top">
       <div class="hl-title-wrap">
         ${q.trader ? renderTraderPortrait(q.trader) : ""}
         <div class="hl-title-text">
           <div class="hl-title-line">
+            ${levBadge}
             <span class="hl-name">${esc(displayName)}</span>
+            ${timerTag}
             ${msLabel}
             ${q.pct != null ? `<span class="hl-pct num">${esc(q.pct)}%</span>` : ""}
+            ${unlocksMeta}
             ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
           </div>
           ${q.trader ? `<div class="hl-trader-name">${esc(q.trader)}</div>` : ""}
@@ -1006,7 +1210,7 @@ function renderHighLeverageRow(q) {
       </div>
       ${renderSegmentedState(q)}
     </div>
-    ${chain ? `<div class="hl-chain">${esc(chain)}</div>` : ""}
+    ${whyText ? `<div class="hl-why">${esc(whyText)}</div>` : ""}
     ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : ""}
     ${prepParts.length ? `<div class="hl-prep">${prepParts.join("")}</div>` : ""}
     ${noteHtml}
@@ -1015,20 +1219,24 @@ function renderHighLeverageRow(q) {
 
 function renderOpportunisticRow(q) {
   const isMs = matchesLens(q);
+  const isPassive = isPassiveQuest(q);
   const isExp = expandedOppKeys.has(q.key);
   const objs = q.objectives || [];
-  const shortObj = objs[0] || "";
+  const shortObj = q.why || objs[0] || "";
   const u = unlockWeight(q);
   const keys = q.keys || [];
   const markers = detectMarkers(q);
   const firs = q.fir_items || [];
   const displayName = questDisplayName(q);
   const wikiUrl = safeUrl(q.wiki);
-  const chain = buildUnlockChain(q);
+  const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
 
   const flags = [];
+  if (isPassive) flags.push(`<span class="passive-tag">Passive</span>`);
+  if (q.time_gated === true) flags.push(`<span class="timer-tag">starts a timer</span>`);
+  if (hasLeverageScore(q)) flags.push(`<span class="opp-lev num">${esc(fmtLeverage(q))}</span>`);
   if (isMs) flags.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
-  if (u > 0) flags.push(`<span class="flag-amber">unlocks <span class="num">+${u}</span></span>`);
+  if (u > 0) flags.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
   if (keys.length) flags.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
   if (markers.length) flags.push(`<span class="flag-alert"><span class="num">${markers.length}</span> ${markers.length === 1 ? "marker" : "markers"}</span>`);
   if (firs.length) flags.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
@@ -1038,7 +1246,7 @@ function renderOpportunisticRow(q) {
 
   const detailHtml = isExp
     ? `<div class="opp-detail">
-        ${chain ? `<div class="hl-chain">${esc(chain)}</div>` : ""}
+        ${whyText ? `<div class="hl-why">${esc(whyText)}</div>` : ""}
         ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="empty-msg" style="padding:4px 0">No objective details listed.</div>`}
         ${keys.length || markers.length || firs.length ? `<div class="hl-prep">
           ${keys.length ? `<span class="prep-alert">Key needed: ${keys.map(esc).join(", ")}</span>` : ""}
@@ -1054,7 +1262,7 @@ function renderOpportunisticRow(q) {
       </div>`
     : "";
 
-  return `<div class="opp-item ${isMs ? "is-milestone" : ""} ${isExp ? "expanded" : ""}">
+  return `<div class="opp-item ${isMs ? "is-milestone" : ""} ${isPassive ? "is-passive" : ""} ${isExp ? "expanded" : ""}">
     <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
       <span class="opp-name-wrap">
         ${traderDot}
@@ -1068,28 +1276,34 @@ function renderOpportunisticRow(q) {
   </div>`;
 }
 
-function renderBackgroundRow(q, kind) {
+function renderBackgroundRow(q) {
   const displayName = questDisplayName(q);
-  const reason = kind === "blocked"
-    ? (q.note ? q.note : "Blocked")
-    : (q.objectives?.[0] || "Kill or loot in passing");
-  return `<div class="bg-row ${kind === "blocked" ? "is-blocked" : ""}">
+  const kind = blockedKindOf(q) || "hard";
+  const isSoft = kind === "soft";
+  const reason = blockedReasonText(q);
+  const badgeHtml = isSoft
+    ? `<span class="blocked-soft-tag">Soft · Needs key</span>`
+    : `<span class="flag-alert">Hard-blocked</span>`;
+  return `<div class="bg-row ${isSoft ? "is-soft-blocked" : "is-blocked"}">
     <span class="bg-name">${esc(displayName)}</span>
     <span class="bg-reason">${esc(reason)}</span>
-    <span class="opp-flags">${kind === "blocked" ? `<span class="flag-alert">Blocked</span>` : `<span class="flag-muted">Passive</span>`}</span>
+    <span class="opp-flags">${badgeHtml}</span>
     ${renderCompactStatePicker(q)}
   </div>`;
 }
 
 function renderRaidBrief(mapEntry) {
-  const activeRun = mapEntry.runnable.filter((q) => !isPassiveQuest(q));
-  const passiveRun = mapEntry.runnable.filter((q) => isPassiveQuest(q));
+  const runnableNoTurnIn = mapEntry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q));
+  const activeRun = runnableNoTurnIn.filter((q) => !isPassiveQuest(q));
+  const passiveRun = runnableNoTurnIn.filter((q) => isPassiveQuest(q));
   const sortedActive = [...activeRun].sort(compareLeverage);
   const leverage = sortedActive.slice(0, 3);
   const leverageKeys = new Set(leverage.map((q) => q.key));
-  const opportunistic = activeRun.filter((q) => !leverageKeys.has(q.key)).sort(compareOpportunistic);
-  const blocked = [...mapEntry.blocked].sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
-  const bgTotal = blocked.length + passiveRun.length;
+  const opportunistic = runnableNoTurnIn.filter((q) => !leverageKeys.has(q.key)).sort(compareOpportunistic);
+  const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
+  const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
+  const blocked = [...softBlocked, ...hardBlocked];
+  const bgTotal = blocked.length;
 
   const ago = fmtAgo(mapEntry.last_raid_utc);
   const art = MAP_ART[mapEntry.map];
@@ -1107,8 +1321,9 @@ function renderRaidBrief(mapEntry) {
       </div>
       <div class="stage-stats">
         <span><span class="num">${mapEntry.runnable.length}</span> ${mapEntry.runnable.length === 1 ? "quest ready" : "quests ready"}</span>
-        ${mapEntry.unlock_sum > 0 ? `<span class="amber">unlocks <span class="num">+${mapEntry.unlock_sum}</span></span>` : `<span><span class="num">0</span> unlocks</span>`}
-        ${blocked.length ? `<span class="alert"><span class="num">${blocked.length}</span> blocked</span>` : ""}
+        ${mapEntry.unlock_sum > 0 ? `<span class="muted">downstream <span class="num">+${mapEntry.unlock_sum}</span></span>` : ""}
+        ${softBlocked.length ? `<span class="amber"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
+        ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
       </div>
     </div>
   </div>`;
@@ -1118,32 +1333,35 @@ function renderRaidBrief(mapEntry) {
   const hlHtml = `<div class="panel band">
     <div class="band-head">
       <span>High-leverage targets (<span class="num">${leverage.length}</span>)</span>
-      <span class="band-sub">Ranked by milestone, unlocks, and readiness</span>
+      <span class="band-sub">Ranked purely by Leverage score</span>
     </div>
     ${leverage.length ? leverage.map(renderHighLeverageRow).join("") : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
 
+  const oppSub = passiveRun.length
+    ? `Click a row to expand · includes <span class="num">${passiveRun.length}</span> passive`
+    : "Click a row to expand full details";
   const oppHtml = `<div class="panel band">
     <div class="band-head">
       <span>Opportunistic (<span class="num">${opportunistic.length}</span>)</span>
-      <span class="band-sub">Click a row to expand full details</span>
+      <span class="band-sub">${oppSub}</span>
     </div>
     ${opportunistic.length ? opportunistic.map(renderOpportunisticRow).join("") : `<div class="empty-msg">Nothing opportunistic on this map.</div>`}
   </div>`;
 
   const bgSummary = [];
-  if (blocked.length) bgSummary.push(`<span class="num">${blocked.length}</span> blocked`);
-  if (passiveRun.length) bgSummary.push(`<span class="num">${passiveRun.length}</span> passive`);
+  if (softBlocked.length) bgSummary.push(`<span class="num">${softBlocked.length}</span> needs key`);
+  if (hardBlocked.length) bgSummary.push(`<span class="num">${hardBlocked.length}</span> hard-blocked`);
 
   const bgHtml = `<div class="panel band bg-band ${bgOpen ? "open" : ""}">
     <button type="button" class="bg-toggle" id="bg-toggle" aria-expanded="${bgOpen ? "true" : "false"}">
-      <span>Background &amp; blocked${bgTotal ? ` (${bgSummary.join(" · ")})` : ""}</span>
+      <span>Blocked${bgTotal ? ` (${bgSummary.join(" · ")})` : ""}</span>
       <span>${bgOpen ? "Hide ▾" : "Show ▸"}</span>
     </button>
     ${bgOpen ? (bgTotal
       ? `<div class="bg-body">
-          ${blocked.map((q) => renderBackgroundRow(q, "blocked")).join("")}
-          ${passiveRun.map((q) => renderBackgroundRow(q, "passive")).join("")}
+          ${softBlocked.map(renderBackgroundRow).join("")}
+          ${hardBlocked.map(renderBackgroundRow).join("")}
         </div>`
       : `<div class="empty-msg">Nothing blocked</div>`) : ""}
   </div>`;
@@ -1271,13 +1489,35 @@ function renderTasks() {
     const pct = q.pct == null ? null : q.pct;
     const wikiUrl = safeUrl(q.wiki);
     const displayName = questDisplayName(q);
-    const cls = ["task-row", q.state === "completed" ? "done" : "", q.tstate === "blocked" ? "is-blocked" : ""].filter(Boolean).join(" ");
+    const blkKind = blockedKindOf(q);
+    const isPassive = q.state !== "completed" && isPassiveQuest(q);
+    const isUnmapped = isUnmappedSeasonal(q);
+    const cls = [
+      "task-row",
+      q.state === "completed" ? "done" : "",
+      blkKind === "hard" ? "is-blocked" : "",
+      blkKind === "soft" ? "is-soft-blocked" : "",
+    ].filter(Boolean).join(" ");
+    const tags = [];
+    if (isUnmapped) tags.push(`<span class="unmapped-tag">Unmapped seasonal</span>`);
+    if (q.time_gated === true) tags.push(`<span class="timer-tag">starts a timer</span>`);
+    if (isPassive) tags.push(`<span class="passive-tag">Passive</span>`);
+    if (q.state !== "completed" && blkKind === "soft") {
+      tags.push(`<span class="blocked-soft-tag">${esc(blockedReasonText(q))}</span>`);
+    } else if (q.state !== "completed" && blkKind === "hard") {
+      tags.push(`<span class="flag-alert">Hard-blocked</span>`);
+    }
+    const levHtml = q.state !== "completed" && hasLeverageScore(q)
+      ? `<span class="opp-lev num" title="Leverage">${esc(fmtLeverage(q))}</span>`
+      : "";
     return `<div class="${cls}">
       <div class="task-top">
         <span class="task-title">
+          ${levHtml}
           <span class="task-name">${esc(displayName)}</span>
           ${renderTraderBadge(q.trader)}
           ${q.map ? `<span class="faint">${esc(q.map)}</span>` : ""}
+          ${tags.join("")}
         </span>
         <span class="task-controls">
           ${q.state !== "completed" ? renderCompactStatePicker(q) : ""}
@@ -1286,6 +1526,7 @@ function renderTasks() {
           ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
         </span>
       </div>
+      ${q.why && q.state !== "completed" ? `<div class="task-why">${esc(q.why)}</div>` : ""}
       ${q.objectives?.[0] ? `<div class="task-obj">${esc(q.objectives[0])}</div>` : ""}
       ${q.note ? `<div class="task-note">${esc(q.note)}</div>` : ""}
     </div>`;
