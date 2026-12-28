@@ -255,16 +255,16 @@ fn is_valid_version(s: &str) -> bool {
 
 fn file_kind(name: &str) -> Option<&'static str> {
     let low = name.to_ascii_lowercase();
-    if low.starts_with("backend") {
-        return None; // backend_* is NEVER opened
+    if low.contains("backend") {
+        return None; // backend logs are NEVER opened
     }
-    if low.starts_with("push-notifications") {
+    if low.contains("push-notifications") {
         Some("notifications")
-    } else if low.starts_with("application") {
-        Some("application")
-    } else if low.starts_with("network-connection") {
+    } else if low.contains("network-connection") {
         Some("network")
-    } else if low.starts_with("output") {
+    } else if low.contains("application") {
+        Some("application")
+    } else if low.contains("output") {
         Some("output")
     } else {
         None

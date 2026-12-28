@@ -343,6 +343,79 @@ fn high2_backend_notifications_never_opened() {
 }
 
 #[test]
+fn prefixed_real_filenames_extract_events_and_skip_backend() {
+    let root = tmpdir("prefixed");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    let prefix = "2026.12.27_11-13-52_1.4.0.0.49581";
+    let session = logs.join(format!("log_{}", prefix));
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&data).unwrap();
+
+    let canary = "CANARY_PREFIXED_BACKEND_SECRET_991";
+    // Prefixed backend files (including mixed-case and backend-notifications) must NEVER be opened.
+    let backend = format!(
+        "2026-12-27 11:14:00.000|1.4.0.0.49581|Info|backend|wss://lobby.example.com/?token={}\n\
+         2026-12-27 11:14:01.000|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived\n\
+         {{\"message\":{{\"uid\":\"5935c25fb3acc3127c3d8cd9\",\"type\":10,\"dt\":1766852041,\"templateId\":\"eeeeeeeeeeeeeeeeeeeeeeee desc {}\"}}}}\n",
+        canary, canary
+    );
+    fs::write(session.join(format!("{} backend_000.log", prefix)), &backend).unwrap();
+    fs::write(session.join(format!("{} backend-notifications_000.log", prefix)), &backend).unwrap();
+    fs::write(session.join(format!("{} BACKEND_001.log", prefix)), &backend).unwrap();
+
+    let pn = r#"2026-12-27 11:15:00.000|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+  "message": {
+    "_id": "bbbbbbbbbbbbbbbbbbbbbbbb",
+    "uid": "5935c25fb3acc3127c3d8cd9",
+    "type": 10,
+    "dt": 1766852100,
+    "text": "quest started",
+    "templateId": "111111111111111111111111 description"
+  }
+}
+"#;
+    fs::write(session.join(format!("{} push-notifications_000.log", prefix)), pn).unwrap();
+
+    let app = "2026-12-27 11:16:00.000|1.4.0.0.49581|Info|application|Session mode: PvpSeason\n\
+               2026-12-27 11:17:00.000|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Location: bigmap, shortId: PREF1'\n\
+               2026-12-27 11:18:00.000|1.4.0.0.49581|Info|application|GameStarted:1.0 real:2.0\n";
+    fs::write(session.join(format!("{} application_000.log", prefix)), app).unwrap();
+
+    let net = "2026-12-27 11:18:05.000|1.4.0.0.49581|Info|network-connection|Connected to server\n\
+               2026-12-27 11:25:00.000|1.4.0.0.49581|Info|network-connection|Disconnected from server\n";
+    fs::write(session.join(format!("{} network-connection_000.log", prefix)), net).unwrap();
+
+    let out = "2026-12-27 11:24:00.000|1.4.0.0.49581|Info|output|backend|WebSocketSharp - binary message received: type=Notification, trackingId=ffffffffffffffffffffffff, payloadType=userMatchOver, payloadLength=10\n";
+    fs::write(session.join(format!("{} output_000.log", prefix)), out).unwrap();
+
+    let report = run_digest(&cfg(&logs, &data)).unwrap();
+    assert_eq!(report.parse_errors, 0);
+
+    let evs = events(&data);
+    assert_eq!(count_kind(&evs, "quest.started"), 1);
+    assert!(evs.iter().any(|e| e["type"] == "quest.started"
+        && e["data"]["quest"] == "111111111111111111111111"));
+    assert_eq!(count_kind(&evs, "session.mode"), 1);
+    assert!(evs.iter().any(|e| e["type"] == "raid.started"
+        && e["data"]["map"] == "Customs"));
+    assert_eq!(count_kind(&evs, "net.connect"), 1);
+    assert_eq!(count_kind(&evs, "net.disconnect"), 1);
+    assert_eq!(count_kind(&evs, "raid.match_over"), 1);
+    assert!(!evs.iter().any(|e| e["data"]["quest"] == "eeeeeeeeeeeeeeeeeeeeeeee"));
+
+    for f in ["events.ndjson", "snapshot.json", "cursor.json"] {
+        let raw = fs::read_to_string(data.join(f)).unwrap();
+        assert!(!raw.contains(canary), "canary leaked into {}", f);
+        assert!(!raw.contains("lobby.example.com"), "backend host leaked into {}", f);
+        assert!(!raw.contains("eeeeeeeeeeeeeeeeeeeeeeee"), "backend quest id leaked into {}", f);
+    }
+}
+
+#[test]
 fn high3_malformed_json_block_does_not_stall_notifications() {
     let valid_rec = "2099-01-04 10:05:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n\
                      {\"message\":{\"uid\":\"5935c25fb3acc3127c3d8cd9\",\"type\":10,\"dt\":4102445100,\"templateId\":\"222222222222222222222222 desc\"}}\n";
