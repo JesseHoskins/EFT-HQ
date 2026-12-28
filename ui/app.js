@@ -1,6 +1,6 @@
 "use strict";
 
-/* EFT HQ — v1.1 client
+/* EFT HQ — v1.2 client
  * Snapshot schema contract: GET /api/snapshot, POST /api/refresh, PATCH /api/manual.
  * All dynamic text/attributes escaped via esc(); URLs validated via safeUrl().
  */
@@ -74,6 +74,36 @@ const TRADER_META = {
   "Ref": { init: "RE", color: "#756679" },
 };
 
+// Bundled local trader portraits (High-Leverage cards only).
+const TRADER_PORTRAITS = {
+  "Prapor": "/assets/traders/prapor.webp",
+  "Therapist": "/assets/traders/therapist.webp",
+  "Fence": "/assets/traders/fence.webp",
+  "Skier": "/assets/traders/skier.webp",
+  "Peacekeeper": "/assets/traders/peacekeeper.webp",
+  "Mechanic": "/assets/traders/mechanic.webp",
+  "Ragman": "/assets/traders/ragman.webp",
+  "Jaeger": "/assets/traders/jaeger.webp",
+  "Lightkeeper": "/assets/traders/lightkeeper.webp",
+};
+
+// Bundled local map art (Any / Unknown intentionally has NO image).
+const MAP_ART = {
+  "Customs": { src: "/assets/maps/customs.webp", night: false },
+  "Woods": { src: "/assets/maps/woods.webp", night: false },
+  "Interchange": { src: "/assets/maps/interchange.webp", night: false },
+  "Streets of Tarkov": { src: "/assets/maps/streets-of-tarkov.webp", night: false },
+  "Shoreline": { src: "/assets/maps/shoreline.webp", night: false },
+  "Factory": { src: "/assets/maps/factory.webp", night: false },
+  "Night Factory": { src: "/assets/maps/factory.webp", night: true },
+  "Reserve": { src: "/assets/maps/reserve.webp", night: false },
+  "Lighthouse": { src: "/assets/maps/lighthouse.webp", night: false },
+  "Ground Zero": { src: "/assets/maps/ground-zero.webp", night: false },
+  "The Lab": { src: "/assets/maps/the-lab.webp", night: false },
+  "The Labyrinth": { src: "/assets/maps/the-labyrinth.webp", night: false },
+  "Terminal": { src: "/assets/maps/terminal.webp", night: false },
+};
+
 const MARKER_PATTERNS = [
   { re: /\bms\s?-?2000(?:\s+marker)?\b/i, label: "MS2000 Marker" },
   { re: /\bwi-?fi\s+camera\b/i, label: "Wi-Fi Camera" },
@@ -92,6 +122,8 @@ let activeView = "dispatch";
 let selectedMap = null;
 let lens = "all";
 let bgOpen = false;
+let unidOpen = false;
+let dailiesOpen = false;
 let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
 let errorTimer = null;
@@ -145,6 +177,41 @@ function renderTraderBadge(trader) {
   if (!trader) return "";
   const t = TRADER_META[trader] || { init: String(trader).slice(0, 2).toUpperCase(), color: "#5f6672" };
   return `<span class="trader-badge"><span class="trader-dot" style="--trader-bg:${t.color}" aria-hidden="true">${esc(t.init)}</span><span>${esc(trader)}</span></span>`;
+}
+
+function renderTraderDot(trader) {
+  if (!trader) return "";
+  const t = TRADER_META[trader] || { init: String(trader).slice(0, 2).toUpperCase(), color: "#5f6672" };
+  return `<span class="trader-dot" style="--trader-bg:${t.color}" aria-hidden="true">${esc(t.init)}</span>`;
+}
+
+function renderTraderPortrait(trader) {
+  if (!trader) return "";
+  const src = TRADER_PORTRAITS[trader];
+  if (!src) return renderTraderDot(trader);
+  const t = TRADER_META[trader] || { init: String(trader).slice(0, 2).toUpperCase(), color: "#5f6672" };
+  return `<span class="hl-portrait-wrap" title="${esc(trader)}">
+    <img class="hl-portrait" src="${esc(src)}" alt="${esc(trader)}" loading="lazy">
+    <span class="trader-dot hl-portrait-fallback hidden" style="--trader-bg:${t.color}" aria-hidden="true">${esc(t.init)}</span>
+  </span>`;
+}
+
+function renderItemIcon(url) {
+  const safe = safeUrl(url);
+  if (!safe) return "";
+  return `<img class="item-icon" src="${esc(safe)}" alt="" loading="lazy" decoding="async">`;
+}
+
+function fmtLocalDateTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return fmtTs(iso);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 function fmtDur(s) {
@@ -337,11 +404,17 @@ function lastRaidByMap() {
   return out;
 }
 
+function unidentifiedQuests() {
+  return (S?.quests || []).filter(isUnidentifiedQuest);
+}
+
 function computeMaps() {
   const recency = lastRaidByMap();
   const byMap = new Map();
   for (const q of S?.quests || []) {
     if (!isLiveQuest(q)) continue;
+    // Quarantined unidentified quests are excluded from all map counts/summaries.
+    if (isUnidentifiedQuest(q)) continue;
     const m = questMapName(q);
     if (!byMap.has(m)) {
       byMap.set(m, {
@@ -518,12 +591,132 @@ function setQuestTstate(key, nextState) {
 function render() {
   if (!S) return;
   renderTopBar();
+  renderHealthChip();
+  renderGlobalWatchFor();
   renderItemVerdict();
   renderDispatch();
   renderPlayerCluster();
   renderTasks();
   renderSession();
   renderFooter();
+}
+
+function renderHealthChip() {
+  const el = $("#health-chip");
+  if (!el) return;
+  const h = S?.health || {};
+  const parseErrors = Number(h.parse_errors || 0);
+  const unidCount = unidentifiedQuests().length;
+  const lastEv = h.last_event_utc ? fmtAgo(h.last_event_utc) : "";
+  const dotCls = parseErrors > 0 ? "bad" : unidCount > 0 ? "warn" : "ok";
+  const parts = [];
+  if (parseErrors > 0) {
+    parts.push(`<span class="hc-item hc-bad"><span class="num">${parseErrors}</span> ${parseErrors === 1 ? "error" : "errors"}</span>`);
+  }
+  if (unidCount > 0) {
+    parts.push(`<span class="hc-item hc-warn"><span class="num">${unidCount}</span> unid</span>`);
+  }
+  if (lastEv) {
+    parts.push(`<span class="hc-item hc-muted" title="${esc(fmtTs(h.last_event_utc))}">last <span class="num">${esc(lastEv)}</span></span>`);
+  }
+  el.innerHTML = `<span class="hc-dot ${dotCls}" aria-hidden="true"></span>${parts.join('<span class="hc-sep" aria-hidden="true">·</span>')}`;
+}
+
+function renderGlobalWatchFor() {
+  const el = $("#watch-for-global");
+  if (!el) return;
+  const firMap = new Map();
+  for (const q of S?.quests || []) {
+    if (q.state !== "active" || isUnidentifiedQuest(q)) continue;
+    const qname = questDisplayName(q);
+    for (const f of q.fir_items || []) {
+      const id = f.item || f.name;
+      if (!id) continue;
+      if (!firMap.has(id)) {
+        const iconUrl = f.icon || (S.item_icons && (S.item_icons[f.name] || S.item_icons[f.item])) || "";
+        firMap.set(id, { name: f.name || f.item, count: 0, quests: new Set(), icon: iconUrl });
+      }
+      const entry = firMap.get(id);
+      entry.count += Number(f.count) > 0 ? Number(f.count) : 1;
+      if (!entry.icon && f.icon) entry.icon = f.icon;
+      entry.quests.add(qname);
+    }
+  }
+  const items = [...firMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+  if (!items.length) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `<div class="watch-strip-inner">
+    <span class="watch-strip-label">Watch for</span>
+    <div class="watch-strip-items">${items.map((w) => {
+      const qnames = [...w.quests].sort().join(", ");
+      return `<span class="watch-chip" title="${esc(qnames)}">
+        ${renderItemIcon(w.icon)}
+        <span class="watch-name">${esc(w.name)}</span>
+        <span class="watch-qty num">×${w.count}</span>
+        <span class="watch-quests">${esc(qnames)}</span>
+      </span>`;
+    }).join("")}</div>
+  </div>`;
+}
+
+function renderUnidentifiedSection(idPrefix) {
+  const unids = unidentifiedQuests();
+  if (!unids.length) return "";
+  const sorted = [...unids].sort((a, b) => {
+    const ta = a.started_utc || "";
+    const tb = b.started_utc || "";
+    return tb.localeCompare(ta) || String(a.short_id || a.name).localeCompare(String(b.short_id || b.name));
+  });
+  const rowsHtml = unidOpen
+    ? `<div class="unid-body">${sorted.map((q) => {
+        const sid = q.short_id || String(q.id || q.name).slice(0, 6);
+        const picked = q.started_utc ? `picked up ${fmtLocalDateTime(q.started_utc)}` : "pickup time unknown";
+        return `<div class="unid-row">
+          <span class="unid-trader">${q.trader ? renderTraderBadge(q.trader) : `<span class="faint">Unknown trader</span>`}</span>
+          <span class="unid-picked">${esc(picked)}</span>
+          <span class="unid-sid num">${esc(sid)}</span>
+        </div>`;
+      }).join("")}</div>`
+    : "";
+  return `<div class="panel band unid-band ${unidOpen ? "open" : ""}">
+    <button type="button" class="bg-toggle" data-unid-toggle="${esc(idPrefix)}" aria-expanded="${unidOpen ? "true" : "false"}">
+      <span>Unidentified — needs mapping (<span class="num">${sorted.length}</span>)</span>
+      <span>${unidOpen ? "Hide ▾" : "Show ▸"}</span>
+    </button>
+    ${rowsHtml}
+  </div>`;
+}
+
+function renderDailiesSection() {
+  const dailies = S?.dailies || [];
+  if (!dailies.length) return "";
+  const rowsHtml = dailiesOpen
+    ? `<div class="daily-body">${dailies.map((d) => {
+        const accepted = d.started_utc ? fmtLocalDateTime(d.started_utc) : "—";
+        const status = String(d.status || "active");
+        const statusCls = status === "completed" ? "daily-done" : status === "failed" ? "daily-failed" : "daily-active";
+        const rewards = Array.isArray(d.rewards) && d.rewards.length
+          ? d.rewards.map(esc).join(", ")
+          : `<span class="faint">No item rewards</span>`;
+        return `<div class="daily-row">
+          <span class="daily-trader">${d.trader && d.trader !== "Unknown" ? renderTraderBadge(d.trader) : `<span class="faint">${esc(d.trader || "Unknown")}</span>`}</span>
+          <span class="daily-time num">${esc(accepted)}</span>
+          <span class="daily-status ${statusCls}">${esc(status)}</span>
+          <span class="daily-rewards">${rewards}</span>
+        </div>`;
+      }).join("")}</div>`
+    : "";
+  return `<div class="panel band daily-band ${dailiesOpen ? "open" : ""}">
+    <button type="button" class="bg-toggle" id="dailies-toggle" aria-expanded="${dailiesOpen ? "true" : "false"}">
+      <span>Daily / Operational (<span class="num">${dailies.length}</span>)</span>
+      <span>${dailiesOpen ? "Hide ▾" : "Show ▸"}</span>
+    </button>
+    ${rowsHtml}
+  </div>`;
 }
 
 function renderTopBar() {
@@ -547,7 +740,7 @@ function renderPlayerCluster() {
   const latest = (S.raids || [])[0];
   const parseErrors = Number(h.parse_errors || 0);
   const byKind = h.parse_errors_by_kind || {};
-  const unknownCount = (h.unknown_template_ids || []).length;
+  const unknownCount = unidentifiedQuests().length;
 
   const lvHtml = lv != null && lv > 0 ? `<span class="player-level">Level <span class="num">${esc(lv)}</span></span>` : `<span class="player-level muted">Player</span>`;
   const modeHtml = mode ? `<span class="player-mode">${esc(mode)}</span>` : "";
@@ -588,8 +781,8 @@ function renderPlayerCluster() {
 
 function renderFooter() {
   const h = S.health || {};
-  const runTotal = (S.quests || []).filter(isRunnableQuest).length;
-  const blkTotal = (S.quests || []).filter((q) => isLiveQuest(q) && isBlockedQuest(q)).length;
+  const runTotal = (S.quests || []).filter((q) => isRunnableQuest(q) && !isUnidentifiedQuest(q)).length;
+  const blkTotal = (S.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && isBlockedQuest(q)).length;
   const left = [];
   if (S.level?.value > 0) left.push(`Level <span class="num">${esc(S.level.value)}</span>`);
   if (S.mode) left.push(esc(S.mode));
@@ -649,6 +842,10 @@ function renderDispatch() {
   mapListEl.innerHTML = maps.map((m) => {
     const isOn = m.map === selectedMap;
     const ago = fmtAgo(m.last_raid_utc);
+    const art = MAP_ART[m.map];
+    const thumbHtml = art
+      ? `<span class="map-thumb ${art.night ? "is-night" : ""}" style="background-image:url('${esc(art.src)}')" aria-hidden="true"></span>`
+      : `<span class="map-thumb map-thumb-neutral" aria-hidden="true"></span>`;
     const frict = [];
     if (m.milestoneCount > 0 && lens !== "all") {
       frict.push(`<span class="frict-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"} <span class="num">${m.milestoneCount}</span></span>`);
@@ -659,25 +856,27 @@ function renderDispatch() {
     if (m.markerCount > 0) {
       frict.push(`<span class="frict-alert"><span class="num">${m.markerCount}</span> ${m.markerCount === 1 ? "marker" : "markers"}</span>`);
     }
-    if (m.firCount > 0) {
-      frict.push(`<span><span class="num">${m.firCount}</span> found-in-raid</span>`);
-    }
     if (m.blocked.length > 0) {
       frict.push(`<span class="faint"><span class="num">${m.blocked.length}</span> blocked</span>`);
     }
     const cls = ["map-row", isOn ? "on" : "", m.runnable.length === 0 ? "empty" : "", m.milestoneCount > 0 && lens !== "all" ? "has-milestone" : ""].filter(Boolean).join(" ");
-    const unlkHtml = m.unlock_sum > 0 ? `<span class="map-unlk hi">unlocks <span class="num">+${m.unlock_sum}</span></span>` : "";
+    const unlkHtml = m.unlock_sum > 0
+      ? `<span class="map-unlk hi"><span class="num">+${m.unlock_sum}</span> ${m.unlock_sum === 1 ? "unlock" : "unlocks"}</span>`
+      : `<span class="map-unlk"><span class="num">0</span> unlocks</span>`;
     return `<button type="button" class="${cls}" style="${mapAccentStyle(m.map)}" data-map="${esc(m.map)}">
-      <div class="map-line1">
-        <span class="map-name">${esc(m.map)}</span>
-        <span class="map-counts">
-          <span class="map-ready"><span class="num">${m.runnable.length}</span></span>
-          ${unlkHtml}
-        </span>
-      </div>
-      <div class="map-line2">
-        <span class="map-frict">${frict.join(" · ") || `<span class="faint">${m.runnable.length === 1 ? "1 quest ready" : `${m.runnable.length} quests ready`}</span>`}</span>
-        ${ago ? `<span class="map-recency num">${esc(ago)}</span>` : ""}
+      ${thumbHtml}
+      <div class="map-row-body">
+        <div class="map-line1">
+          <span class="map-name">${esc(m.map)}</span>
+          <span class="map-counts">
+            <span class="map-ready"><span class="num">${m.runnable.length}</span> ready</span>
+            ${unlkHtml}
+          </span>
+        </div>
+        <div class="map-line2">
+          <span class="map-frict">${frict.join(" · ") || `<span class="faint">${m.runnable.length === 1 ? "1 quest ready" : `${m.runnable.length} quests ready`}</span>`}</span>
+          ${ago ? `<span class="map-recency num">${esc(ago)}</span>` : ""}
+        </div>
       </div>
     </button>`;
   }).join("");
@@ -691,7 +890,7 @@ function renderPackStrip(mapEntry) {
   const qs = mapEntry.runnable;
   const keyMap = new Map();
   const markerMap = new Map();
-  const firMap = new Map();
+  const icons = S?.item_icons || {};
 
   for (const q of qs) {
     for (const k of q.keys || []) {
@@ -703,13 +902,6 @@ function renderPackStrip(mapEntry) {
       if (!markerMap.has(mk)) markerMap.set(mk, []);
       markerMap.get(mk).push(questDisplayName(q));
     }
-    for (const f of q.fir_items || []) {
-      const id = f.item || f.name;
-      if (!firMap.has(id)) {
-        firMap.set(id, { name: f.name || f.item, count: 0 });
-      }
-      firMap.get(id).count += Number(f.count) > 0 ? Number(f.count) : 1;
-    }
   }
 
   const packChips = [];
@@ -718,6 +910,7 @@ function renderPackStrip(mapEntry) {
     const checked = packedItems.has(pid);
     packChips.push(`<label class="pack-chip kind-key ${checked ? "checked" : ""}">
       <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
+      ${renderItemIcon(icons[k])}
       <span class="kind-tag">Key needed:</span>
       <span>${esc(k)}</span>
     </label>`);
@@ -727,39 +920,21 @@ function renderPackStrip(mapEntry) {
     const checked = packedItems.has(pid);
     packChips.push(`<label class="pack-chip kind-marker ${checked ? "checked" : ""}">
       <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
+      ${renderItemIcon(icons[mk])}
       <span class="kind-tag">Marker:</span>
       <span>${esc(mk)}</span>
-    </label>`);
-  }
-  const watchItems = [...firMap.values()].sort((a, b) => a.name.localeCompare(b.name));
-  for (const w of watchItems) {
-    const pid = `${mapEntry.map}|fir|${w.name}`;
-    const checked = packedItems.has(pid);
-    packChips.push(`<label class="pack-chip kind-fir ${checked ? "checked" : ""}">
-      <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
-      <span>${esc(w.name)}</span>
-      <span class="qty num">×${w.count}</span>
-      <span class="kind-tag">found-in-raid</span>
     </label>`);
   }
 
   const packHtml = packChips.length
     ? packChips.join("")
-    : `<span class="faint">Nothing required to pack for this map.</span>`;
-
-  const watchRow = watchItems.length
-    ? `<div class="pack-row">
-        <div class="pack-label">Watch for</div>
-        <div class="watch-list">${watchItems.map((w) => `<span class="watch-item">${esc(w.name)} <span class="qty num">×${w.count}</span></span>`).join("")}</div>
-      </div>`
-    : "";
+    : `<span class="faint">Nothing to bring</span>`;
 
   return `<div class="panel pack-strip">
     <div class="pack-row">
       <div class="pack-label ${keyMap.size || markerMap.size ? "alert" : ""}">Bring into raid</div>
       <div class="pack-items">${packHtml}</div>
     </div>
-    ${watchRow}
   </div>`;
 }
 
@@ -795,11 +970,16 @@ function renderHighLeverageRow(q) {
   return `<article class="hl-row ${isMs ? "is-milestone" : ""}">
     <div class="hl-top">
       <div class="hl-title-wrap">
-        <span class="hl-name">${esc(displayName)}</span>
-        ${msLabel}
-        ${renderTraderBadge(q.trader)}
-        ${q.pct != null ? `<span class="hl-pct num">${esc(q.pct)}%</span>` : ""}
-        ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
+        ${q.trader ? renderTraderPortrait(q.trader) : ""}
+        <div class="hl-title-text">
+          <div class="hl-title-line">
+            <span class="hl-name">${esc(displayName)}</span>
+            ${msLabel}
+            ${q.pct != null ? `<span class="hl-pct num">${esc(q.pct)}%</span>` : ""}
+            ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
+          </div>
+          ${q.trader ? `<div class="hl-trader-name">${esc(q.trader)}</div>` : ""}
+        </div>
       </div>
       ${renderSegmentedState(q)}
     </div>
@@ -831,12 +1011,7 @@ function renderOpportunisticRow(q) {
   if (firs.length) flags.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
   if (q.note) flags.push(`<span class="flag-muted">Note</span>`);
 
-  const traderDot = q.trader
-    ? (() => {
-        const t = TRADER_META[q.trader] || { init: String(q.trader).slice(0, 2).toUpperCase(), color: "#5f6672" };
-        return `<span class="trader-dot" style="--trader-bg:${t.color}" aria-hidden="true">${esc(t.init)}</span>`;
-      })()
-    : "";
+  const traderDot = renderTraderDot(q.trader);
 
   const detailHtml = isExp
     ? `<div class="opp-detail">
@@ -894,15 +1069,24 @@ function renderRaidBrief(mapEntry) {
   const bgTotal = blocked.length + passiveRun.length;
 
   const ago = fmtAgo(mapEntry.last_raid_utc);
-  const headHtml = `<div class="panel stage-head" style="${mapAccentStyle(mapEntry.map)}">
-    <div class="stage-title">
-      <h1>${esc(mapEntry.map)}</h1>
-      ${ago ? `<span class="stage-ago">Last raid <span class="num">${esc(ago)}</span></span>` : ""}
-    </div>
-    <div class="stage-stats">
-      <span><span class="num">${mapEntry.runnable.length}</span> ${mapEntry.runnable.length === 1 ? "quest ready" : "quests ready"}</span>
-      ${mapEntry.unlock_sum > 0 ? `<span class="amber">unlocks <span class="num">+${mapEntry.unlock_sum}</span></span>` : ""}
-      ${blocked.length ? `<span class="alert"><span class="num">${blocked.length}</span> blocked</span>` : ""}
+  const art = MAP_ART[mapEntry.map];
+  const bannerStyle = art
+    ? `${mapAccentStyle(mapEntry.map)};--map-banner-img:url('${esc(art.src)}')`
+    : mapAccentStyle(mapEntry.map);
+  const bannerCls = art
+    ? `panel stage-head has-art${art.night ? " is-night" : ""}`
+    : "panel stage-head stage-head-neutral";
+  const headHtml = `<div class="${bannerCls}" style="${bannerStyle}">
+    <div class="stage-head-content">
+      <div class="stage-title">
+        <h1>${esc(mapEntry.map)}</h1>
+        ${ago ? `<span class="stage-ago">Last raid <span class="num">${esc(ago)}</span></span>` : ""}
+      </div>
+      <div class="stage-stats">
+        <span><span class="num">${mapEntry.runnable.length}</span> ${mapEntry.runnable.length === 1 ? "quest ready" : "quests ready"}</span>
+        ${mapEntry.unlock_sum > 0 ? `<span class="amber">unlocks <span class="num">+${mapEntry.unlock_sum}</span></span>` : `<span><span class="num">0</span> unlocks</span>`}
+        ${blocked.length ? `<span class="alert"><span class="num">${blocked.length}</span> blocked</span>` : ""}
+      </div>
     </div>
   </div>`;
 
@@ -941,7 +1125,7 @@ function renderRaidBrief(mapEntry) {
       : `<div class="empty-msg">Nothing blocked</div>`) : ""}
   </div>`;
 
-  return `${headHtml}${packHtml}${hlHtml}${oppHtml}${bgHtml}`;
+  return `${headHtml}${packHtml}${hlHtml}${oppHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
 }
 
 function wireDispatchEvents() {
@@ -1039,27 +1223,36 @@ function wireDispatchEvents() {
       renderDispatch();
     });
   }
+
+  document.querySelectorAll('#raid-brief [data-unid-toggle="dispatch"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      unidOpen = !unidOpen;
+      renderDispatch();
+      renderTasks();
+    });
+  });
 }
 
 // ---------- Tasks view ----------
 function renderTasks() {
-  const qs = S.quests || [];
+  const allQs = S.quests || [];
+  const qs = allQs.filter((q) => !isUnidentifiedQuest(q));
+  const unids = allQs.filter(isUnidentifiedQuest);
   const metaEl = $("#tasks-meta");
   if (metaEl) {
     const doneCount = qs.filter((q) => q.state === "completed").length;
-    metaEl.innerHTML = `<span class="num">${qs.length}</span> total · <span class="num">${doneCount}</span> completed`;
+    const unidSuffix = unids.length ? ` · <span class="num">${unids.length}</span> unidentified` : "";
+    metaEl.innerHTML = `<span class="num">${qs.length}</span> mapped · <span class="num">${doneCount}</span> completed${unidSuffix}`;
   }
   $("#task-list").innerHTML = qs.map((q) => {
     const pct = q.pct == null ? null : q.pct;
     const wikiUrl = safeUrl(q.wiki);
-    const unid = isUnidentifiedQuest(q);
     const displayName = questDisplayName(q);
     const cls = ["task-row", q.state === "completed" ? "done" : "", q.tstate === "blocked" ? "is-blocked" : ""].filter(Boolean).join(" ");
     return `<div class="${cls}">
       <div class="task-top">
         <span class="task-title">
           <span class="task-name">${esc(displayName)}</span>
-          ${unid ? `<span class="task-hex">${esc(q.id || q.name)}</span>` : ""}
           ${renderTraderBadge(q.trader)}
           ${q.map ? `<span class="faint">${esc(q.map)}</span>` : ""}
         </span>
@@ -1073,7 +1266,31 @@ function renderTasks() {
       ${q.objectives?.[0] ? `<div class="task-obj">${esc(q.objectives[0])}</div>` : ""}
       ${q.note ? `<div class="task-note">${esc(q.note)}</div>` : ""}
     </div>`;
-  }).join("") || `<div class="empty-msg">No quests yet — run a digest.</div>`;
+  }).join("") || `<div class="empty-msg">No mapped quests yet — run a digest.</div>`;
+
+  const unidWrap = $("#tasks-unidentified");
+  if (unidWrap) {
+    unidWrap.innerHTML = renderUnidentifiedSection("tasks");
+    unidWrap.querySelectorAll('[data-unid-toggle="tasks"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        unidOpen = !unidOpen;
+        renderDispatch();
+        renderTasks();
+      });
+    });
+  }
+
+  const dailyWrap = $("#tasks-dailies");
+  if (dailyWrap) {
+    dailyWrap.innerHTML = renderDailiesSection();
+    const dailyBtn = $("#dailies-toggle");
+    if (dailyBtn) {
+      dailyBtn.addEventListener("click", () => {
+        dailiesOpen = !dailiesOpen;
+        renderTasks();
+      });
+    }
+  }
 
   document.querySelectorAll("#task-list [data-state-toggle]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -1103,9 +1320,9 @@ function renderTasks() {
 // ---------- Session view ----------
 function renderSession() {
   const h = S.health || {};
-  const runnable = (S.quests || []).filter(isRunnableQuest).length;
-  const blocked = (S.quests || []).filter((q) => isLiveQuest(q) && isBlockedQuest(q)).length;
-  const completed = (S.quests || []).filter((q) => q.state === "completed").length;
+  const runnable = (S.quests || []).filter((q) => isRunnableQuest(q) && !isUnidentifiedQuest(q)).length;
+  const blocked = (S.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && isBlockedQuest(q)).length;
+  const completed = (S.quests || []).filter((q) => q.state === "completed" && !isUnidentifiedQuest(q)).length;
 
   const stripItems = [];
   if (S.level?.value > 0) stripItems.push(`<span><span class="k">Level</span><span class="num">${esc(S.level.value)}</span></span>`);
@@ -1116,15 +1333,14 @@ function renderSession() {
 
   const raids = (S.raids || []).map((r) => `<tr>
     <td>${esc(r.map || "Unknown")}</td>
-    <td>${r.side && r.side !== "Unknown" ? esc(r.side) : ""}</td>
+    <td>${r.side && r.side !== "Unknown" ? esc(r.side) : "—"}</td>
     <td class="num">${esc(fmtTs(r.start_utc))}</td>
     <td class="num">${esc(fmtDur(r.duration_s))}</td>
-    <td>${r.outcome ? esc(r.outcome) : ""}</td>
   </tr>`).join("");
 
   const sigs = (S.signals || []).map((s) => `<div class="${s.type === "insurance.failed" ? "sig-failed" : "sig-ok"}">${esc(s.type)}${s.item ? " — " + esc(s.item) : ""} <span class="faint num">${esc(fmtTs(s.ts_utc))}</span></div>`).join("");
 
-  const unknown = h.unknown_template_ids || [];
+  const unidCount = unidentifiedQuests().length;
   const parseErrors = Number(h.parse_errors || 0);
   const byKind = h.parse_errors_by_kind || {};
   const kindEntries = Object.entries(byKind).filter(([, n]) => Number(n) > 0);
@@ -1133,7 +1349,7 @@ function renderSession() {
     <div class="panel session-strip">${stripItems.join("")}</div>
     <div class="panel session-section">
       <h2>Recent raids</h2>
-      ${raids ? `<table><thead><tr><th>Map</th><th>Side</th><th>Start</th><th>Duration</th><th>Outcome</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
+      ${raids ? `<table><thead><tr><th>Map</th><th>Side</th><th>Start</th><th>Duration</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
     </div>
     <div class="panel session-section">
       <h2>Flea and insurance signals</h2>
@@ -1144,7 +1360,7 @@ function renderSession() {
       ${h.game_version ? `<div class="health-line">Game version: <b class="num">${esc(h.game_version)}</b></div>` : ""}
       <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b>${kindEntries.length ? ` (${kindEntries.map(([k, n]) => `${esc(k)} <span class="num">${esc(n)}</span>`).join(", ")})` : ""}</div>
       ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : ""}
-      <div class="health-line ${unknown.length > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unknown.length}</b></div>
+      <div class="health-line ${unidCount > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unidCount}</b></div>
     </div>
   </div>`;
 }
@@ -1201,5 +1417,18 @@ $("#refresh").addEventListener("click", async () => {
     btn.textContent = "Refresh";
   }
 });
+
+// Hide broken item icons cleanly; fall back to medallion if a trader portrait fails.
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement)) return;
+  if (img.classList.contains("item-icon")) {
+    img.remove();
+  } else if (img.classList.contains("hl-portrait")) {
+    img.remove();
+    const fb = e.target.parentElement?.querySelector(".hl-portrait-fallback");
+    if (fb) fb.classList.remove("hidden");
+  }
+}, true);
 
 load();

@@ -83,7 +83,11 @@ def main():
             else:
                 line = otype
             if line:
-                objectives.append(line[:110])
+                # Never slice objective text mid-word (fixes Dandies clipping bug).
+                if len(line) > 240:
+                    cut = line[:240].rsplit(" ", 1)[0]
+                    line = (cut if cut else line[:240]) + "…"
+                objectives.append(line)
         keys = []
         for nk in t.get("neededKeys") or []:
             for k in (nk.get("keys") or []) if isinstance(nk, dict) else []:
@@ -142,10 +146,17 @@ def main():
                        "product_name": item_name(pid), "product_count": prod.get("count") or 1,
                        "requires": reqs})
 
+    item_icons = {}
+    for iid, it in items.items():
+        icon = it.get("iconLink") or it.get("gridImageLink")
+        if icon:
+            item_icons[iid] = icon
+
     meta = {"version": 1,
             "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "quests": quests,
             "items": {iid: item_name(iid) for iid in items},
+            "item_icons": item_icons,
             "traders": {tid: trader_name(tid) for tid in traders},
             "crafts": crafts}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

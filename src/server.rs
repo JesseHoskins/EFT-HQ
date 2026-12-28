@@ -18,6 +18,44 @@ const INDEX: &str = include_str!("../ui/index.html");
 const CSS: &str = include_str!("../ui/style.css");
 const JS: &str = include_str!("../ui/app.js");
 
+fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    let bytes: &'static [u8] = match path {
+        // Trader portraits (official wiki, bundled locally)
+        "/assets/traders/prapor.webp" => include_bytes!("../ui/assets/traders/prapor.webp"),
+        "/assets/traders/therapist.webp" => include_bytes!("../ui/assets/traders/therapist.webp"),
+        "/assets/traders/fence.webp" => include_bytes!("../ui/assets/traders/fence.webp"),
+        "/assets/traders/skier.webp" => include_bytes!("../ui/assets/traders/skier.webp"),
+        "/assets/traders/peacekeeper.webp" => include_bytes!("../ui/assets/traders/peacekeeper.webp"),
+        "/assets/traders/mechanic.webp" => include_bytes!("../ui/assets/traders/mechanic.webp"),
+        "/assets/traders/ragman.webp" => include_bytes!("../ui/assets/traders/ragman.webp"),
+        "/assets/traders/jaeger.webp" => include_bytes!("../ui/assets/traders/jaeger.webp"),
+        "/assets/traders/lightkeeper.webp" => include_bytes!("../ui/assets/traders/lightkeeper.webp"),
+        // Map art (official wiki, bundled locally)
+        "/assets/maps/customs.webp" => include_bytes!("../ui/assets/maps/customs.webp"),
+        "/assets/maps/factory.webp" => include_bytes!("../ui/assets/maps/factory.webp"),
+        "/assets/maps/ground-zero.webp" => include_bytes!("../ui/assets/maps/ground-zero.webp"),
+        "/assets/maps/interchange.webp" => include_bytes!("../ui/assets/maps/interchange.webp"),
+        "/assets/maps/lighthouse.webp" => include_bytes!("../ui/assets/maps/lighthouse.webp"),
+        "/assets/maps/reserve.webp" => include_bytes!("../ui/assets/maps/reserve.webp"),
+        "/assets/maps/shoreline.webp" => include_bytes!("../ui/assets/maps/shoreline.webp"),
+        "/assets/maps/streets-of-tarkov.webp" => include_bytes!("../ui/assets/maps/streets-of-tarkov.webp"),
+        "/assets/maps/terminal.webp" => include_bytes!("../ui/assets/maps/terminal.webp"),
+        "/assets/maps/the-lab.webp" => include_bytes!("../ui/assets/maps/the-lab.webp"),
+        "/assets/maps/the-labyrinth.webp" => include_bytes!("../ui/assets/maps/the-labyrinth.webp"),
+        "/assets/maps/woods.webp" => include_bytes!("../ui/assets/maps/woods.webp"),
+        _ => return None,
+    };
+    Some(("image/webp", bytes))
+}
+
+fn binary_response(status: u16, ct: &str, body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
+    let cache = Header::from_bytes(&b"Cache-Control"[..], &b"public, max-age=86400"[..]).unwrap();
+    Response::from_data(body.to_vec())
+        .with_header(header(ct))
+        .with_header(cache)
+        .with_status_code(status)
+}
+
 fn header(ct: &str) -> Header {
     Header::from_bytes(&b"Content-Type"[..], ct.as_bytes()).unwrap()
 }
@@ -161,6 +199,10 @@ pub fn serve(cfg: Config) -> Result<(), String> {
                 }
             }
             (Method::Get, "/favicon.ico") => text_response(404, "text/plain", ""),
+            (Method::Get, p) if p.starts_with("/assets/") => match embedded_asset(p) {
+                Some((ct, bytes)) => binary_response(200, ct, bytes),
+                None => json_response(404, &json!({ "error": "not found" })),
+            },
             _ => json_response(404, &json!({ "error": "not found" })),
         };
         let _ = req.respond(resp);

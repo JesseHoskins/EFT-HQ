@@ -298,6 +298,24 @@ fn server_api_end_to_end() {
     // Refresh runs a digest and returns a snapshot.
     let (status, _) = http(port, "POST", "/api/refresh", None);
     assert_eq!(status, 200);
+
+    // Bundled local trader portrait and map art are served.
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(b"GET /assets/traders/prapor.webp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).unwrap();
+    let head = String::from_utf8_lossy(&buf[..buf.len().min(200)]);
+    assert!(head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200"), "unexpected asset status: {}", head);
+    assert!(head.to_ascii_lowercase().contains("image/webp"));
+
+    let mut s2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s2.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s2.write_all(b"GET /assets/maps/customs.webp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut buf2 = Vec::new();
+    s2.read_to_end(&mut buf2).unwrap();
+    let head2 = String::from_utf8_lossy(&buf2[..buf2.len().min(200)]);
+    assert!(head2.starts_with("HTTP/1.1 200") || head2.starts_with("HTTP/1.0 200"), "unexpected map asset status: {}", head2);
 }
 
 // ---------- REVIEW.md regression tests ----------
@@ -1296,4 +1314,55 @@ fn v12_dailies_parser_and_snapshot_resolve_rewards_and_exclude_from_quests() {
     assert_eq!(dailies[0]["finished_utc"], eft_hq::timeutil::iso(4107637200));
     assert_eq!(dailies[1]["status"], "completed");
     assert_eq!(dailies[1]["rewards"], json!(["Roubles", "Gold skull ring"]));
+}
+
+#[test]
+fn v12_item_icons_emitted_for_fir_and_keys() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v12-icons");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 1,
+        "quests": {
+            "aaaaaaaaaaaaaaaaaaaaaaaa": {
+                "name": "Icon Test",
+                "map": "Customs",
+                "keys": ["Machinery key"],
+                "fir_items": [
+                    {"item": "111111111111111111111111", "name": "Gas analyzer", "count": 2}
+                ],
+                "requires": []
+            }
+        },
+        "items": {
+            "111111111111111111111111": "Gas analyzer",
+            "222222222222222222222222": "Machinery key",
+            "333333333333333333333333": "Unreferenced item"
+        },
+        "item_icons": {
+            "111111111111111111111111": "https://assets.tarkov.dev/gas-icon.webp",
+            "222222222222222222222222": "https://assets.tarkov.dev/key-icon.webp",
+            "333333333333333333333333": "https://assets.tarkov.dev/unused-icon.webp"
+        },
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "aaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let q = &snap["quests"][0];
+    assert_eq!(q["fir_items"][0]["icon"], "https://assets.tarkov.dev/gas-icon.webp");
+    assert_eq!(snap["item_icons"]["Gas analyzer"], "https://assets.tarkov.dev/gas-icon.webp");
+    assert_eq!(snap["item_icons"]["Machinery key"], "https://assets.tarkov.dev/key-icon.webp");
+    assert!(snap["item_icons"].get("Unreferenced item").is_none());
 }

@@ -25,6 +25,7 @@
     </div>
 
     <div class="tb-right">
+      <div id="health-chip" class="health-chip" aria-label="Parser health"></div>
       <div class="lens-group" role="group" aria-label="Milestone lens">
         <button type="button" data-lens="all" class="on">All</button>
         <button type="button" data-lens="kappa">Kappa</button>
@@ -35,6 +36,7 @@
   </header>
 
   <div id="err-bar" class="err-bar hidden" role="alert"></div>
+  <section id="watch-for-global" class="watch-strip hidden" aria-label="Global Watch For"></section>
 
   <main class="main">
     <section id="view-dispatch" class="view on">
@@ -58,7 +60,7 @@
     </section>
 
     <section id="view-tasks" class="view">
-      <div class="subview-wrap">
+      <div class="subview-wrap tasks-stack">
         <div class="panel subview-panel">
           <div class="subview-bar">
             <span>Tasks</span>
@@ -66,6 +68,8 @@
           </div>
           <div id="task-list" class="task-list"></div>
         </div>
+        <div id="tasks-unidentified"></div>
+        <div id="tasks-dailies"></div>
       </div>
     </section>
 

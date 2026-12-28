@@ -943,7 +943,16 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                     "fir_items".into(),
                     json!(dedup
                         .into_iter()
-                        .map(|(item, name, count)| json!({"item": item, "name": name, "count": count}))
+                        .map(|(item, name, count)| {
+                            let mut fo = Map::new();
+                            fo.insert("item".into(), json!(item));
+                            fo.insert("name".into(), json!(name));
+                            fo.insert("count".into(), json!(count));
+                            if let Some(icon) = meta.item_icon(item).or_else(|| meta.item_icon_by_name(name)) {
+                                fo.insert("icon".into(), json!(icon));
+                            }
+                            Value::Object(fo)
+                        })
                         .collect::<Vec<_>>()),
                 );
             }
@@ -1104,6 +1113,44 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         })
         .collect();
 
+    // Collect compact item icon map ONLY for referenced Watch For / Bring items.
+    let mut item_icons_map: BTreeMap<String, String> = BTreeMap::new();
+    for q in &quest_list {
+        if q.get("state").and_then(|v| v.as_str()) != Some("active") {
+            continue;
+        }
+        if let Some(keys) = q.get("keys").and_then(|v| v.as_array()) {
+            for kv in keys {
+                if let Some(kn) = kv.as_str() {
+                    if let Some(icon) = meta.item_icon_by_name(kn) {
+                        item_icons_map.entry(kn.to_string()).or_insert_with(|| icon.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(firs) = q.get("fir_items").and_then(|v| v.as_array()) {
+            for fv in firs {
+                if let (Some(fnm), Some(icon)) = (
+                    fv.get("name").and_then(|v| v.as_str()),
+                    fv.get("icon").and_then(|v| v.as_str()),
+                ) {
+                    item_icons_map.entry(fnm.to_string()).or_insert_with(|| icon.to_string());
+                }
+            }
+        }
+    }
+    // Common bring-into-raid marker item icons (if present in items meta).
+    for (label, meta_name) in [
+        ("MS2000 Marker", "MS2000 Marker"),
+        ("Wi-Fi Camera", "WI-FI Camera"),
+        ("Signal Jammer", "Signal Jammer"),
+        ("Multitool", "Leatherman Multitool"),
+    ] {
+        if let Some(icon) = meta.item_icon_by_name(meta_name) {
+            item_icons_map.entry(label.to_string()).or_insert_with(|| icon.to_string());
+        }
+    }
+
     // Keep Radar: FiR needs of active quests + one step ahead.
     let active_ids: HashSet<String> = quest_list
         .iter()
@@ -1116,10 +1163,18 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         for f in &qm.fir_items {
             if radar_seen.insert((f.item.clone(), quest_name.to_string())) {
                 let craft = meta.craft_for(&f.item).map(|c| json!({"station": c.station, "level": c.level}));
-                radar.push(json!({
-                    "item": f.item, "name": f.name, "count": f.count, "fir": true,
-                    "quest": quest_name, "ahead": ahead, "craft": craft
-                }));
+                let mut ro = Map::new();
+                ro.insert("item".into(), json!(f.item));
+                ro.insert("name".into(), json!(f.name));
+                ro.insert("count".into(), json!(f.count));
+                ro.insert("fir".into(), json!(true));
+                ro.insert("quest".into(), json!(quest_name));
+                ro.insert("ahead".into(), json!(ahead));
+                ro.insert("craft".into(), craft.unwrap_or(Value::Null));
+                if let Some(icon) = meta.item_icon(&f.item).or_else(|| meta.item_icon_by_name(&f.name)) {
+                    ro.insert("icon".into(), json!(icon));
+                }
+                radar.push(Value::Object(ro));
             }
         }
     };
@@ -1251,6 +1306,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         "raids": raids,
         "signals": signals,
         "radar": radar,
+        "item_icons": item_icons_map,
         "health": {
             "game_version": cursor.game_version,
             "parse_errors": cursor.parse_errors,
