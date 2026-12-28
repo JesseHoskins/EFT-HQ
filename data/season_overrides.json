@@ -96,11 +96,49 @@
     },
     "decapitate-the-hydra": {
       "map": null,
+      "min_level": 15,
       "name": "Decapitate the Hydra",
       "next": null,
+      "note": "Seasonal case gate (Lv15): UNTAR Ammo Case.",
       "objectives": [
         "Eliminate any 3 bosses"
       ],
+      "trader": "Peacekeeper"
+    },
+    "radio-silence": {
+      "map": null,
+      "min_level": 20,
+      "name": "Radio Silence",
+      "next": null,
+      "note": "Seasonal case gate (Lv20): UNTAR Medicine Case.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "crisis-of-confidence": {
+      "map": null,
+      "min_level": 25,
+      "name": "Crisis of Confidence",
+      "next": null,
+      "note": "Seasonal case gate (Lv25): UNTAR Ballistic Plate Case.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "field-tribunal": {
+      "map": null,
+      "min_level": 30,
+      "name": "Field Tribunal",
+      "next": null,
+      "note": "Seasonal case gate (Lv30): UNTAR Magazine Case.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "damage-control": {
+      "map": null,
+      "min_level": 30,
+      "name": "Damage Control",
+      "next": null,
+      "note": "Seasonal case gate (Lv30): UNTAR Magazine Case.",
+      "objectives": [],
       "trader": "Peacekeeper"
     },
     "lay-the-cable": {

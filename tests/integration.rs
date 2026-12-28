@@ -1436,3 +1436,494 @@ fn v121_daily_reward_backfill_upgrades_sealed_v11_state() {
     assert_eq!(r3.new_events, 0);
     assert_eq!(fs::read(data.join("events.ndjson")).unwrap(), evs_after);
 }
+
+// ---------- v1.3 goal-driven discounted pull model tests ----------
+
+#[test]
+fn v13_archetype_ordering_rep_on_and_rep_off() {
+    use eft_hq::meta::Meta;
+    use eft_hq::scoring::Anchors;
+    use eft_hq::state::{build_snapshot_with_anchors, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v13-archetypes");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    // At L=16, gamma=0.65:
+    //   Trader Rep Mover (d=0, Jaeger >=+0.02, gate met at L9 -> H=1.15):
+    //     rep-on:  80 * 1.15 = 92.0  ("Crosses Jaeger LL3 threshold" — wait next_ll=3 @ L17 -> let's use trader LL2 met!)
+    //     Wait: with default pvp-season thresholds at L=16, Prapor LL3 is L21 (auto off), Jaeger LL3 is L17 (auto on).
+    //     To test gate-met H=1.15 directly, provide a trader LL2 threshold at L9 (rep 0.6) in trader_levels.
+    //   Direct Ammo Unlock (d=0, 5.56 M855A1, V=85, no gate -> H=1.0): 85.0
+    //   Seasonal Case (Lv15) (d=1 -> decapitate-the-hydra, V=100, H=1.15): 74.8
+    //   Seasonal Case (Lv20) (d=1 -> radio-silence, V=95, H=0.85): 52.5
+    //   Med Case (2 steps) (d=2 -> Medicine case, V=95, H=1.0): 40.1
+    //   Fan-Out (5 downstream Kappa quests, L=16 phase=0.15, V_eff=3.0): ~2.0
+    let meta_json = json!({
+        "version": 2,
+        "quests": {
+            "a00000000000000000000001": {
+                "name": "Trader Rep Mover",
+                "trader": "Jaeger",
+                "map": "Woods",
+                "objectives": ["Mark the camp on Woods"],
+                "rep_rewards": [{"trader": "Jaeger", "standing": 0.05}],
+                "requires": []
+            },
+            "a00000000000000000000002": {
+                "name": "Direct Ammo Unlock",
+                "trader": "Peacekeeper",
+                "map": "Shoreline",
+                "objectives": ["Locate the radio tower on Shoreline"],
+                "offer_unlocks": [{"item": "54527ac44bdc2d36668b4567", "name": "5.56x45mm M855A1", "trader": "Peacekeeper", "level": 3}],
+                "requires": []
+            },
+            "a00000000000000000000003": {
+                "name": "Seasonal Case Lv15 Chain",
+                "trader": "Peacekeeper",
+                "map": "Woods",
+                "objectives": ["Obtain the intel on Woods"],
+                "next": "decapitate-the-hydra",
+                "requires": []
+            },
+            "a00000000000000000000004": {
+                "name": "Seasonal Case Lv20 Chain",
+                "trader": "Peacekeeper",
+                "map": "Interchange",
+                "objectives": ["Stash the cable on Interchange"],
+                "next": "radio-silence",
+                "requires": []
+            },
+            "a00000000000000000000005": {
+                "name": "Med Case 2 Steps",
+                "trader": "Therapist",
+                "map": "Customs",
+                "objectives": ["Visit dorms on Customs"],
+                "requires": []
+            },
+            "a00000000000000000000006": {
+                "name": "Med Case Step 1",
+                "trader": "Therapist",
+                "map": "Customs",
+                "objectives": ["Locate ambulance on Customs"],
+                "requires": ["a00000000000000000000005"]
+            },
+            "a00000000000000000000007": {
+                "name": "Med Case Giver",
+                "trader": "Therapist",
+                "map": "Customs",
+                "objectives": ["Extract from Customs"],
+                "item_rewards": [{"item": "5aafbcd986f7745e590fff23", "name": "Medicine case", "count": 1}],
+                "requires": ["a00000000000000000000006"]
+            },
+            "a00000000000000000000008": {
+                "name": "Fan-Out Root",
+                "trader": "Skier",
+                "map": "Customs",
+                "objectives": ["Mark the fuel truck on Customs"],
+                "requires": []
+            },
+            "a00000000000000000000011": { "name": "Fan 1", "kappa_required": true, "requires": ["a00000000000000000000008"] },
+            "a00000000000000000000012": { "name": "Fan 2", "kappa_required": true, "requires": ["a00000000000000000000008"] },
+            "a00000000000000000000013": { "name": "Fan 3", "kappa_required": true, "requires": ["a00000000000000000000008"] },
+            "a00000000000000000000014": { "name": "Fan 4", "kappa_required": true, "requires": ["a00000000000000000000008"] },
+            "a00000000000000000000015": { "name": "Fan 5", "kappa_required": true, "requires": ["a00000000000000000000008"] }
+        },
+        "items": {},
+        "traders": {
+            "5c0647fdd443bc2504c2d371": "Jaeger"
+        },
+        "trader_levels": {
+            "5c0647fdd443bc2504c2d371": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 9, "min_rep": 0.6}
+            ]
+        },
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("data/season_overrides.json"),
+        data.join("season_overrides.json"),
+    )
+    .unwrap();
+    let meta = Meta::load(&data);
+    let anchors = Anchors::embedded_default();
+
+    let mut manual = Manual::default();
+    manual.level = Some(16);
+    for id in [
+        "a00000000000000000000001",
+        "a00000000000000000000002",
+        "a00000000000000000000003",
+        "a00000000000000000000004",
+        "a00000000000000000000005",
+        "a00000000000000000000008",
+    ] {
+        manual.quests.insert(
+            id.into(),
+            ManualQuest { state: Some("active".into()), ..Default::default() },
+        );
+    }
+
+    // Rep ON (Jaeger auto-ON default)
+    let snap_on = build_snapshot_with_anchors(&[], &manual, &meta, &Cursor::default(), &anchors);
+    let qs_on = snap_on["quests"].as_array().unwrap();
+    let ordered_names_on: Vec<&str> = qs_on
+        .iter()
+        .map(|q| q["name"].as_str().unwrap())
+        .collect();
+    let lev_of = |qs: &[Value], nm: &str| -> f64 {
+        qs.iter().find(|q| q["name"] == nm).unwrap()["leverage"].as_f64().unwrap()
+    };
+    assert_eq!(
+        ordered_names_on,
+        vec![
+            "Trader Rep Mover",
+            "Direct Ammo Unlock",
+            "Seasonal Case Lv15 Chain",
+            "Seasonal Case Lv20 Chain",
+            "Med Case 2 Steps",
+            "Fan-Out Root",
+        ],
+        "unexpected rep-on ordering: {:?}",
+        qs_on
+            .iter()
+            .map(|q| (q["name"].as_str(), q["leverage"].as_f64(), q["why"].as_str()))
+            .collect::<Vec<_>>()
+    );
+    assert!((lev_of(qs_on, "Trader Rep Mover") - 92.0).abs() < 0.2);
+    assert!((lev_of(qs_on, "Direct Ammo Unlock") - 85.0).abs() < 0.2);
+    assert!((lev_of(qs_on, "Seasonal Case Lv15 Chain") - 74.8).abs() < 0.2);
+    assert!((lev_of(qs_on, "Seasonal Case Lv20 Chain") - 52.5).abs() < 0.2);
+    assert!((lev_of(qs_on, "Med Case 2 Steps") - 40.1).abs() < 0.2);
+    assert!(lev_of(qs_on, "Fan-Out Root") < 10.0);
+
+    // Check why lines
+    let why_of = |qs: &[Value], nm: &str| -> String {
+        qs.iter().find(|q| q["name"] == nm).unwrap()["why"].as_str().unwrap().to_string()
+    };
+    assert_eq!(why_of(qs_on, "Trader Rep Mover"), "Crosses Jaeger LL2 threshold");
+    assert_eq!(why_of(qs_on, "Direct Ammo Unlock"), "Directly unlocks 5.56 M855A1");
+    assert_eq!(why_of(qs_on, "Seasonal Case Lv15 Chain"), "1 step -> UNTAR Ammo Case");
+    assert_eq!(why_of(qs_on, "Seasonal Case Lv20 Chain"), "1 step -> UNTAR Medicine Case");
+    assert_eq!(why_of(qs_on, "Med Case 2 Steps"), "2 steps -> Medicine Case");
+    assert_eq!(qs_on.iter().find(|q| q["name"] == "Fan-Out Root").unwrap()["unlocks"], 5);
+
+    // Rep OFF: Trader Rep Mover MUST drop BELOW Direct Ammo Unlock.
+    manual.need_rep.insert("Jaeger".to_string(), false);
+    let snap_off = build_snapshot_with_anchors(&[], &manual, &meta, &Cursor::default(), &anchors);
+    let qs_off = snap_off["quests"].as_array().unwrap();
+    assert!(
+        lev_of(qs_off, "Trader Rep Mover") < lev_of(qs_off, "Direct Ammo Unlock"),
+        "rep-off should drop Trader Rep Mover ({}) below Direct Ammo Unlock ({})",
+        lev_of(qs_off, "Trader Rep Mover"),
+        lev_of(qs_off, "Direct Ammo Unlock")
+    );
+    assert!((lev_of(qs_off, "Trader Rep Mover") - 17.3).abs() < 0.2);
+    assert_eq!(why_of(qs_off, "Trader Rep Mover"), "Near Jaeger LL2 threshold");
+}
+
+#[test]
+fn v13_time_gated_unmapped_seasonal_and_blocked_split() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::scoring::Anchors;
+    use eft_hq::state::{build_snapshot_with_anchors, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v13-flags");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 2,
+        "quests": {
+            "b00000000000000000000001": {
+                "name": "Timed Op",
+                "map": "Customs",
+                "objectives": ["Mark the vehicle on Customs"],
+                "requires": []
+            },
+            "b00000000000000000000002": {
+                "name": "Key Gated",
+                "map": "Customs",
+                "keys": ["Dorm room 206 key"],
+                "objectives": ["Obtain the water in dorms 206 on Customs"],
+                "requires": []
+            },
+            "b00000000000000000000003": {
+                "name": "Level Gated",
+                "map": "Reserve",
+                "min_level": 30,
+                "objectives": ["Visit command bunker on Reserve"],
+                "requires": []
+            },
+            "b00000000000000000000004": {
+                "name": "No Anchor Fan",
+                "map": "Woods",
+                "objectives": ["Mark the crate on Woods"],
+                "requires": []
+            },
+            "b00000000000000000000005": {
+                "name": "Plain Child",
+                "requires": ["b00000000000000000000004"]
+            }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let mut anchors = Anchors::embedded_default();
+    anchors.time_gated.insert("timed-op".to_string());
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    manual.level = Some(16);
+    manual.quests.insert(
+        "b00000000000000000000001".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "b00000000000000000000002".into(),
+        ManualQuest { state: Some("active".into()), tstate: Some("blocked".into()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "b00000000000000000000003".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "b00000000000000000000004".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    // Unmapped seasonal quest from logs (6b* not in meta/overrides)
+    let events = vec![Event {
+        id: "unm1".into(),
+        v: 1,
+        ts: 1700000000,
+        kind: "quest.started".into(),
+        session: Some("S1".into()),
+        data: json!({"quest": "6b9999999999999999999999", "trader": "5935c25fb3acc3127c3d8cd9"}),
+    }];
+
+    let snap = build_snapshot_with_anchors(&events, &manual, &meta, &Cursor::default(), &anchors);
+    let qs = snap["quests"].as_array().unwrap();
+
+    // time_gated adds +12 and sets flag
+    let timed = qs.iter().find(|q| q["name"] == "Timed Op").unwrap();
+    assert_eq!(timed["time_gated"], true);
+    assert_eq!(timed["leverage"], 12.0);
+
+    // soft vs hard blocked
+    let soft = qs.iter().find(|q| q["name"] == "Key Gated").unwrap();
+    assert_eq!(soft["blocked_kind"], "soft");
+    assert_eq!(soft["blocked_keys"], json!(["Dorm room 206 key"]));
+
+    let hard = qs.iter().find(|q| q["name"] == "Level Gated").unwrap();
+    assert_eq!(hard["blocked_kind"], "hard");
+
+    // no anchor fallback text
+    let fan = qs.iter().find(|q| q["name"] == "No Anchor Fan").unwrap();
+    assert_eq!(fan["why"], "Opens 1 quest (no nearby breakpoint)");
+    assert_eq!(fan["unlocks"], 1);
+
+    // unmapped seasonal excluded from leverage ranking (null, sorted after ranked active quests)
+    let unmapped = qs.iter().find(|q| q["id"] == "6b9999999999999999999999").unwrap();
+    assert_eq!(unmapped["unmapped_seasonal"], true);
+    assert!(unmapped["leverage"].is_null());
+    assert_eq!(qs.last().unwrap()["id"], "6b9999999999999999999999");
+}
+
+#[test]
+fn v13_patch_manual_need_rep_persistence_and_reset() {
+    let root = tmpdir("v13-need-rep-server");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    copy_dir(&fixture_logs(), &logs);
+    fs::create_dir_all(&data).unwrap();
+    seed_data(&data);
+
+    let port = 47993u16;
+    let child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = KillOnDrop(child);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let initial_body = loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/snapshot", None)) {
+            Ok((200, b)) => break b,
+            _ => {
+                assert!(Instant::now() < deadline, "server did not come up");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    };
+    let snap0: Value = serde_json::from_str(&initial_body).unwrap();
+    let toggle_for = |s: &Value, trader: &str| -> Value {
+        s["rep_toggles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["trader"] == trader)
+            .unwrap()
+            .clone()
+    };
+    // At L16: Jaeger auto ON (always on + L17), Prapor auto OFF (L21).
+    assert_eq!(toggle_for(&snap0, "Jaeger")["auto_default"], true);
+    assert_eq!(toggle_for(&snap0, "Jaeger")["need_rep"], true);
+    assert_eq!(toggle_for(&snap0, "Prapor")["auto_default"], false);
+    assert_eq!(toggle_for(&snap0, "Prapor")["need_rep"], false);
+
+    // Toggle Jaeger OFF and Prapor ON without passing `key`.
+    let (status, body) = http(
+        port,
+        "PATCH",
+        "/api/manual",
+        Some(r#"{"need_rep":{"Jaeger":false,"Prapor":true}}"#),
+    );
+    assert_eq!(status, 200);
+    let snap1: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(toggle_for(&snap1, "Jaeger")["need_rep"], false);
+    assert_eq!(toggle_for(&snap1, "Jaeger")["override"], false);
+    assert_eq!(toggle_for(&snap1, "Prapor")["need_rep"], true);
+    assert_eq!(toggle_for(&snap1, "Prapor")["override"], true);
+
+    // Persisted in manual.json
+    let reloaded = eft_hq::state::load_manual(&data);
+    assert_eq!(reloaded.need_rep.get("Jaeger"), Some(&false));
+    assert_eq!(reloaded.need_rep.get("Prapor"), Some(&true));
+
+    // Invalid payload rejected
+    let (status, _) = http(port, "PATCH", "/api/manual", Some(r#"{"need_rep":{"Jaeger":"yes"}}"#));
+    assert_eq!(status, 400);
+
+    // Reset Jaeger to auto_default via null
+    let (status, body) = http(port, "PATCH", "/api/manual", Some(r#"{"need_rep":{"Jaeger":null}}"#));
+    assert_eq!(status, 200);
+    let snap2: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(toggle_for(&snap2, "Jaeger")["need_rep"], true);
+    assert!(toggle_for(&snap2, "Jaeger")["override"].is_null());
+}
+
+#[test]
+fn v13_dedupe_seed_slug_into_hex_log_quest() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v13-dedupe");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 2,
+        "quests": {
+            "5967733e86f774602332fc84": {
+                "name": "Shortage",
+                "trader": "Therapist",
+                "requires": []
+            }
+        },
+        "items": {},
+        "traders": {
+            "54cb57776803fa99248b456e": "Therapist",
+            "5ac3b934156ae10c4430e83c": "Ragman",
+            "5935c25fb3acc3127c3d8cd9": "Peacekeeper"
+        },
+        "crafts": []
+    });
+    let overrides_json = json!({
+        "daily_templates": [],
+        "quests": {
+            "6b2a19f833ebb1d9dee77c29": {
+                "name": "Shortage [WINTER DROPS 2027]",
+                "trader": "Ragman",
+                "objectives": ["Hand over 7 backpacks"]
+            },
+            "6b13eec0a832ab56bd9466c3": {
+                "name": "Rerouting…",
+                "trader": "Peacekeeper",
+                "map": "Woods"
+            }
+        },
+        "traders": {}
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::write(data.join("season_overrides.json"), serde_json::to_vec(&overrides_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let ev = |id: &str, ts: i64, kind: &str, data: Value| Event {
+        id: id.into(),
+        v: 1,
+        ts,
+        kind: kind.into(),
+        session: Some("S1".into()),
+        data,
+    };
+    let events = vec![
+        ev("e1", 1798327886, "quest.finished", json!({"quest": "5967733e86f774602332fc84", "trader": "54cb57776803fa99248b456e"})),
+        ev("e2", 1798396668, "quest.started", json!({"quest": "6b2a19f833ebb1d9dee77c29", "trader": "5ac3b934156ae10c4430e83c"})),
+        ev("e3", 1798431886, "quest.started", json!({"quest": "6b13eec0a832ab56bd9466c3", "trader": "5935c25fb3acc3127c3d8cd9"})),
+    ];
+
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "shortage".into(),
+        ManualQuest {
+            name: Some("Shortage".into()),
+            state: Some("active".into()),
+            pct: Some(71),
+            source: Some("seed".into()),
+            updated_utc: Some("2026-12-28T15:00:00Z".into()),
+            ..Default::default()
+        },
+    );
+    manual.quests.insert(
+        "rerouting".into(),
+        ManualQuest {
+            name: Some("Rerouting...".into()),
+            state: Some("completed".into()),
+            pct: Some(42),
+            note: Some("Intel in SUV".into()),
+            source: Some("seed".into()),
+            updated_utc: Some("2026-12-28T15:00:00Z".into()),
+            ..Default::default()
+        },
+    );
+
+    let snap = build_snapshot(&events, &manual, &meta, &Cursor::default());
+    let qs = snap["quests"].as_array().unwrap();
+    // Exactly 3 hex quests — no standalone slug duplicates!
+    assert_eq!(qs.len(), 3, "unexpected quest list: {:?}", qs);
+
+    // Therapist Shortage absorbed seed slug; log completed state wins over newer seed active.
+    let th_short = qs.iter().find(|q| q["key"] == "5967733e86f774602332fc84").unwrap();
+    assert_eq!(th_short["state"], "completed");
+    assert_eq!(th_short["source"], "log");
+    assert_eq!(th_short["pct"], 100);
+
+    // Ragman Shortage [WINTER DROPS 2027] was NOT merged with plain Shortage.
+    let rg_short = qs.iter().find(|q| q["key"] == "6b2a19f833ebb1d9dee77c29").unwrap();
+    assert_eq!(rg_short["state"], "active");
+    assert!(rg_short["pct"].is_null());
+
+    // Rerouting absorbed seed slug (… vs ...); log active state wins, seed note + pct kept.
+    let rr = qs.iter().find(|q| q["key"] == "6b13eec0a832ab56bd9466c3").unwrap();
+    assert_eq!(rr["state"], "active");
+    assert_eq!(rr["source"], "log");
+    assert_eq!(rr["pct"], 42);
+    assert_eq!(rr["note"], "Intel in SUV");
+}

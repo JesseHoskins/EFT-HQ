@@ -11,6 +11,7 @@ const MAX_MANUAL_KEY_LEN: usize = 128;
 const MAX_MANUAL_NOTE_LEN: usize = 1000;
 
 use crate::meta::Meta;
+use crate::scoring::Anchors;
 use crate::state::{self, Config};
 use crate::timeutil;
 
@@ -76,8 +77,9 @@ fn rebuild_snapshot(cfg: &Config) -> Value {
     let events = state::load_events(&cfg.data_dir);
     let manual = state::load_manual(&cfg.data_dir);
     let meta = Meta::load(&cfg.data_dir);
+    let anchors = Anchors::load(&cfg.data_dir);
     let cursor = state::load_cursor(&cfg.data_dir);
-    let snap = state::build_snapshot(&events, &manual, &meta, &cursor);
+    let snap = state::build_snapshot_with_anchors(&events, &manual, &meta, &cursor, &anchors);
     let _ = state::write_snapshot(&cfg.data_dir, &snap);
     snap
 }
@@ -92,21 +94,45 @@ fn current_snapshot(cfg: &Config) -> Value {
 }
 
 fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
-    let key = body
+    let has_need_rep = body.get("need_rep").is_some();
+    let key_opt = body
         .get("key")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("missing key")?;
-    if key.len() > MAX_MANUAL_KEY_LEN {
-        return Err("key too long".to_string());
+        .filter(|s| !s.is_empty());
+    if key_opt.is_none() && !has_need_rep {
+        return Err("missing key".to_string());
     }
-    let key = key.to_string();
+    if let Some(k) = key_opt {
+        if k.len() > MAX_MANUAL_KEY_LEN {
+            return Err("key too long".to_string());
+        }
+    }
     if let Some(n) = body.get("note").and_then(|v| v.as_str()) {
         if n.len() > MAX_MANUAL_NOTE_LEN {
             return Err("note too long".to_string());
         }
     }
+    let need_rep_updates: Vec<(String, Option<bool>)> = match body.get("need_rep") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => {
+            let mut out = Vec::with_capacity(map.len());
+            for (trader, val) in map {
+                let t = trader.trim();
+                if t.is_empty() || t.len() > 64 {
+                    return Err("invalid trader in need_rep".to_string());
+                }
+                let parsed = match val {
+                    Value::Bool(b) => Some(*b),
+                    Value::Null => None,
+                    _ => return Err("invalid need_rep value".to_string()),
+                };
+                out.push((t.to_string(), parsed));
+            }
+            out
+        }
+        Some(_) => return Err("invalid need_rep".to_string()),
+    };
     let tstate_update: Option<Option<String>> = match body.get("tstate") {
         None => None,
         Some(Value::Null) => Some(None),
@@ -126,8 +152,23 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
     if let Some(w) = warn {
         eprintln!("warn: {}", w);
     }
-    let now = timeutil::iso(timeutil::now());
-    {
+    for (trader, val) in need_rep_updates {
+        // Normalize case against existing key if present.
+        if let Some(existing_key) = manual
+            .need_rep
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&trader))
+            .cloned()
+        {
+            manual.need_rep.remove(&existing_key);
+        }
+        if let Some(b) = val {
+            manual.need_rep.insert(trader, b);
+        }
+    }
+    if let Some(key) = key_opt {
+        let key = key.to_string();
+        let now = timeutil::iso(timeutil::now());
         let e = manual.quests.entry(key.clone()).or_default();
         if let Some(d) = body.get("delta").and_then(|v| v.as_i64()) {
             let cur = e.pct.unwrap_or(0);

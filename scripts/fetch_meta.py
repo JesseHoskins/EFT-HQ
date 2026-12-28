@@ -63,6 +63,15 @@ def main():
         m = maps.get(mid)
         return maps_en.get(m.get("name"), m.get("name")) if m else None
 
+    station_name = {sid: hideout_en.get(s.get("name"), s.get("normalizedName"))
+                    for sid, s in hideout.items()}
+
+    CURRENCY_IDS = {
+        "5449016a4bdc2d6f028b456f",  # Roubles
+        "5696686a4bdc2da3298b456a",  # Dollars
+        "569668774bdc2da2298b4568",  # Euros
+    }
+
     def build_quest(qid, t, t_en, src_label):
         objectives, fir_items = [], []
         for o in t.get("objectives", []):
@@ -94,16 +103,62 @@ def main():
                 kid = k.get("id") if isinstance(k, dict) else k
                 if kid in items:
                     keys.append(item_name(kid))
+        fr = t.get("finishRewards") or {}
+        rep_rewards = []
+        for ts in fr.get("traderStanding") or []:
+            tr = trader_name(ts.get("trader"))
+            st = ts.get("standing")
+            if tr and isinstance(st, (int, float)) and st != 0:
+                rep_rewards.append({"trader": tr, "standing": round(float(st), 4)})
+        item_rewards = []
+        for ir in fr.get("items") or []:
+            iid = ir.get("item")
+            if not iid or iid in CURRENCY_IDS or iid not in items:
+                continue
+            item_rewards.append({
+                "item": iid,
+                "name": item_name(iid),
+                "count": ir.get("count") or 1,
+            })
+        offer_unlocks = []
+        for ou in fr.get("offerUnlock") or []:
+            iid = ou.get("item")
+            if not iid or iid not in items:
+                continue
+            offer_unlocks.append({
+                "item": iid,
+                "name": item_name(iid),
+                "trader": trader_name(ou.get("trader")),
+                "level": ou.get("level"),
+            })
+        craft_unlocks = []
+        for cu in fr.get("craftUnlock") or []:
+            iid = cu.get("item")
+            if not iid or iid not in items:
+                continue
+            craft_unlocks.append({
+                "item": iid,
+                "name": item_name(iid),
+                "station": station_name.get(cu.get("station"), cu.get("station")),
+                "level": cu.get("level"),
+            })
         return {
             "name": t_en.get(t.get("name"), t.get("normalizedName") or qid),
             "trader": trader_name(t.get("trader")),
             "map": map_name(t.get("map")) if t.get("map") else None,
             "wiki": t.get("wikiLink"),
             "min_level": t.get("minPlayerLevel"),
+            "experience": t.get("experience") or 0,
+            "kappa_required": bool(t.get("kappaRequired")),
+            "lightkeeper_required": bool(t.get("lightkeeperRequired")),
             "objectives": objectives[:6],
             "fir_items": fir_items,
             "keys": sorted(set(keys)),
             "requires": [r.get("task") for r in t.get("taskRequirements") or [] if r.get("task")],
+            "rep_rewards": rep_rewards,
+            "item_rewards": item_rewards,
+            "offer_unlocks": offer_unlocks,
+            "craft_unlocks": craft_unlocks,
             "source": src_label,
         }
 
@@ -126,9 +181,6 @@ def main():
                 count += 1
         if count:
             merged_extra[mode] = count
-
-    station_name = {sid: hideout_en.get(s.get("name"), s.get("normalizedName"))
-                    for sid, s in hideout.items()}
     crafts = []
     for c in crafts_raw:
         prod = c.get("productItem") or {}
@@ -152,12 +204,29 @@ def main():
         if icon:
             item_icons[iid] = icon
 
-    meta = {"version": 1,
+    trader_levels = {}
+    for tid, t in traders.items():
+        lvls = []
+        for l in t.get("levels") or []:
+            lv = l.get("level")
+            if not isinstance(lv, int):
+                continue
+            lvls.append({
+                "level": lv,
+                "min_level": int(l.get("requiredPlayerLevel") or 0),
+                "min_rep": float(l.get("requiredReputation") or 0.0),
+            })
+        lvls.sort(key=lambda x: x["level"])
+        if lvls:
+            trader_levels[tid] = lvls
+
+    meta = {"version": 2,
             "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "quests": quests,
             "items": {iid: item_name(iid) for iid in items},
             "item_icons": item_icons,
             "traders": {tid: trader_name(tid) for tid in traders},
+            "trader_levels": trader_levels,
             "crafts": crafts}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:

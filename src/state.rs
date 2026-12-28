@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::meta::Meta;
 use crate::parser::{self, Event, PendingRaid};
+use crate::scoring::{self, Anchors};
 use crate::timeutil;
 
 #[derive(Clone, Default)]
@@ -317,6 +318,8 @@ pub struct Manual {
     #[serde(default)]
     pub level_updated_utc: Option<String>,
     #[serde(default)]
+    pub need_rep: BTreeMap<String, bool>,
+    #[serde(default)]
     pub quests: BTreeMap<String, ManualQuest>,
     #[serde(default)]
     pub notes: Vec<Value>,
@@ -332,6 +335,23 @@ pub fn load_manual(data_dir: &Path) -> Manual {
 
 pub fn save_manual(data_dir: &Path, m: &Manual) -> std::io::Result<()> {
     atomic_write(&data_dir.join("manual.json"), &serde_json::to_vec_pretty(m).unwrap())
+}
+
+pub fn normalize_quest_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_space = false;
+    for c in name.chars() {
+        if c.is_alphanumeric() || c == '[' || c == ']' {
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
+            last_space = false;
+        } else if !last_space && !out.is_empty() {
+            out.push(' ');
+            last_space = true;
+        }
+    }
+    out.trim_end().to_string()
 }
 
 pub fn slugify(name: &str) -> String {
@@ -596,7 +616,8 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     if let Some(w) = manual_warn {
         report.warnings.push(w);
     }
-    let snap = build_snapshot(&events, &manual, &meta, &cursor);
+    let anchors = Anchors::load(&cfg.data_dir);
+    let snap = build_snapshot_with_anchors(&events, &manual, &meta, &cursor, &anchors);
     write_snapshot(&cfg.data_dir, &snap).map_err(|e| e.to_string())?;
     Ok(report)
 }
@@ -793,6 +814,16 @@ pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<Strin
 }
 
 pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &Cursor) -> Value {
+    build_snapshot_with_anchors(events, manual, meta, cursor, &Anchors::embedded_default())
+}
+
+pub fn build_snapshot_with_anchors(
+    events: &[Event],
+    manual: &Manual,
+    meta: &Meta,
+    cursor: &Cursor,
+    anchors: &Anchors,
+) -> Value {
     let unlock_graph = compute_unlock_graph(meta);
 
     // Log-derived quest states (daily-template events are kept separate).
@@ -943,13 +974,37 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         })
         .collect();
 
-    // Merge manual entries: keyed by quest id, or by name slug resolved via meta.
+    // Merge manual entries: keyed by quest id, by name slug resolved via meta,
+    // or by normalized quest name matching a hex-keyed log quest.
     #[derive(Default)]
     struct Merged {
         id: Option<String>,
         slug_key: Option<String>,
         log: Option<(String, i64, Option<String>)>,
         manual: Option<ManualQuest>,
+        absorbed_from_slug: bool,
+    }
+    let mut log_by_norm_name: HashMap<String, String> = HashMap::new();
+    let mut ambiguous_norm_names: HashSet<String> = HashSet::new();
+    for qid in acc.keys() {
+        if !parser::is_24hex(qid) {
+            continue;
+        }
+        if let Some(qm) = meta.resolve_quest(Some(qid.as_str()), qid.as_str()) {
+            if !qm.name.is_empty() {
+                let norm = normalize_quest_name(&qm.name);
+                if !norm.is_empty() && !ambiguous_norm_names.contains(&norm) {
+                    if let Some(prev) = log_by_norm_name.get(&norm) {
+                        if prev != qid {
+                            log_by_norm_name.remove(&norm);
+                            ambiguous_norm_names.insert(norm);
+                        }
+                    } else {
+                        log_by_norm_name.insert(norm, qid.clone());
+                    }
+                }
+            }
+        }
     }
     let mut quests: BTreeMap<String, Merged> = BTreeMap::new();
     for (qid, a) in &acc {
@@ -957,18 +1012,39 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         quests.get_mut(qid).unwrap().id = Some(qid.clone());
     }
     for (key, mq) in &manual.quests {
+        let mut absorbed_from_slug = false;
         let target = if parser::is_24hex(key) {
             key.clone()
         } else if let Some(id) = meta.id_for_slug(key) {
+            absorbed_from_slug = acc.contains_key(&id);
             id
         } else {
-            key.clone()
+            let norm_hit = mq
+                .name
+                .as_deref()
+                .map(normalize_quest_name)
+                .and_then(|n| log_by_norm_name.get(&n).cloned())
+                .or_else(|| {
+                    meta.resolve_quest(None, key)
+                        .filter(|qm| !qm.name.is_empty())
+                        .map(|qm| normalize_quest_name(&qm.name))
+                        .and_then(|n| log_by_norm_name.get(&n).cloned())
+                });
+            if let Some(id) = norm_hit {
+                absorbed_from_slug = true;
+                id
+            } else {
+                key.clone()
+            }
         };
         let e = quests.entry(target.clone()).or_default();
         if parser::is_24hex(&target) {
             e.id = Some(target);
         } else {
             e.slug_key = Some(target);
+        }
+        if absorbed_from_slug {
+            e.absorbed_from_slug = true;
         }
         e.manual = Some(mq.clone());
     }
@@ -979,12 +1055,21 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         let qmeta_ref = qmeta.as_ref();
         let manual_ts = m.manual.as_ref().and_then(|q| q.updated_utc.as_deref()).and_then(timeutil::parse_iso).unwrap_or(0);
         let log_ts = m.log.as_ref().map(|x| x.1).unwrap_or(0);
-        // Merge rule: a log "finished" beats any older manual %; otherwise the
-        // newer of (manual update, last log event) wins (except note/tstate-only
-        // patches do not flip a log-completed or log-failed quest back to active).
+        // Merge rule: when a non-hex seed/slug manual entry merges into a hex-keyed
+        // log quest, log state ALWAYS wins and manual `pct` is kept only if the log
+        // quest lacks a completed percentage. Otherwise, a log "finished" beats any
+        // older manual %; and the newer of (manual update, last log event) wins
+        // (except note/tstate-only patches do not flip a log-completed/failed quest).
         let (state, pct, source, updated): (String, Option<i64>, &str, i64) =
             if let Some((ls, lts, _)) = &m.log {
-                if ls == "completed" && *lts >= manual_ts {
+                if m.absorbed_from_slug {
+                    let log_pct = if ls == "completed" {
+                        Some(100)
+                    } else {
+                        m.manual.as_ref().and_then(|mq| mq.pct)
+                    };
+                    (ls.clone(), log_pct, "log", *lts)
+                } else if ls == "completed" && *lts >= manual_ts {
                     ("completed".to_string(), Some(100), "log", *lts)
                 } else if let Some(mq) = &m.manual {
                     if manual_ts >= *lts {
@@ -1051,6 +1136,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         q.insert("name".into(), json!(name));
         if unidentified {
             q.insert("unidentified".into(), json!(true));
+            q.insert("unmapped_seasonal".into(), json!(true));
             let short = &name[..name.len().min(6)];
             q.insert("short_id".into(), json!(short));
             if let Some(st_ts) = acc.get(key).and_then(|a| a.first_started_ts) {
@@ -1125,15 +1211,170 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         }
         quest_list.push(Value::Object(q));
     }
+
+    // Player level (used by rep toggles, horizon H(gate, L), and hard level gates).
+    let level = match (manual.level, level_log) {
+        (Some(ml), Some(ll)) if ll > ml => (ll, "log"),
+        (Some(ml), _) => (ml, "manual"),
+        (None, Some(ll)) => (ll, "log"),
+        _ => (0, "none"),
+    };
+    let player_level = level.0;
+
+    // v1.3 Goal-Driven Discounted Pull Scoring pass.
+    let rep_toggles = scoring::compute_rep_toggles(player_level, &manual.need_rep, meta, anchors);
+    let forward_graph = scoring::build_forward_graph(meta);
+    let mut quest_states: HashMap<String, String> = HashMap::new();
+    let mut completed_keys: HashSet<String> = HashSet::new();
+    for q in &quest_list {
+        let st = q.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(k) = q.get("key").and_then(|v| v.as_str()) {
+            quest_states.insert(k.to_string(), st.clone());
+            if st == "completed" {
+                completed_keys.insert(k.to_string());
+            }
+        }
+        if let Some(id) = q.get("id").and_then(|v| v.as_str()) {
+            quest_states.insert(id.to_string(), st.clone());
+            if st == "completed" {
+                completed_keys.insert(id.to_string());
+            }
+        }
+    }
+
+    for q in quest_list.iter_mut() {
+        let key = q.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let id_opt = q.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let name = q.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let q_slug = slugify(&name);
+        let state_str = q.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let is_unmapped = q.get("unmapped_seasonal").and_then(|v| v.as_bool()).unwrap_or(false)
+            || q.get("unidentified").and_then(|v| v.as_bool()).unwrap_or(false);
+        let map_opt = q.get("map").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let tstate_opt = q.get("tstate").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let unlocks_count = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let objectives_vec: Vec<String> = q
+            .get("objectives")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_fir = q
+            .get("fir_items")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        let keys_vec: Vec<String> = q
+            .get("keys")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let qmeta = meta.resolve_quest(id_opt.as_deref(), &key);
+        let min_level = qmeta.as_ref().and_then(|qm| qm.min_level);
+        let requires: Vec<String> = qmeta
+            .as_ref()
+            .map(|qm| qm.requires.clone())
+            .unwrap_or_default();
+
+        let passive = scoring::is_passive_quest(
+            is_unmapped,
+            map_opt.as_deref(),
+            &objectives_vec,
+            has_fir,
+        );
+        let time_gated_flag = anchors.is_time_gated(&key, &q_slug);
+
+        let obj = q.as_object_mut().unwrap();
+        obj.insert("passive".into(), json!(passive));
+
+        if is_unmapped {
+            obj.insert("unmapped_seasonal".into(), json!(true));
+            obj.insert("leverage".into(), Value::Null);
+            if time_gated_flag {
+                obj.insert("time_gated".into(), json!(true));
+            }
+            continue;
+        }
+        if state_str == "completed" {
+            obj.insert("leverage".into(), Value::Null);
+            if time_gated_flag {
+                obj.insert("time_gated".into(), json!(true));
+            }
+            continue;
+        }
+
+        let (blocked_kind, blocked_keys) = scoring::classify_blocked(
+            player_level,
+            min_level,
+            &requires,
+            &quest_states,
+            tstate_opt.as_deref(),
+            &keys_vec,
+        );
+        if let Some(bk) = blocked_kind {
+            obj.insert("blocked_kind".into(), json!(bk));
+            if bk == "soft" && !blocked_keys.is_empty() {
+                obj.insert("blocked_keys".into(), json!(blocked_keys));
+            }
+        }
+
+        let lev = scoring::compute_leverage(
+            &key,
+            &q_slug,
+            player_level,
+            unlocks_count,
+            meta,
+            anchors,
+            &forward_graph,
+            &rep_toggles,
+            &completed_keys,
+        );
+        obj.insert("leverage".into(), json!(lev.leverage));
+        if let Some(anchor) = lev.leverage_anchor {
+            obj.insert("leverage_anchor".into(), json!(anchor));
+        }
+        obj.insert("why".into(), json!(lev.why));
+        if lev.time_gated {
+            obj.insert("time_gated".into(), json!(true));
+        }
+    }
+
     let state_rank = |q: &Value| match q.get("state").and_then(|v| v.as_str()) {
-        Some("active") => 0,
-        Some("failed") => 1,
+        Some("active") | Some("failed") => {
+            if q.get("unmapped_seasonal").and_then(|v| v.as_bool()) == Some(true) {
+                1
+            } else {
+                0
+            }
+        }
         _ => 2,
     };
     quest_list.sort_by(|a, b| {
-        state_rank(a).cmp(&state_rank(b)).then_with(|| {
-            a.get("name").and_then(|v| v.as_str()).unwrap_or("").cmp(b.get("name").and_then(|v| v.as_str()).unwrap_or(""))
-        })
+        state_rank(a)
+            .cmp(&state_rank(b))
+            .then_with(|| {
+                let la = a.get("leverage").and_then(|v| v.as_f64());
+                let lb = b.get("leverage").and_then(|v| v.as_f64());
+                match (la, lb) {
+                    (Some(x), Some(y)) => y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                }
+            })
+            .then_with(|| {
+                a.get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .cmp(b.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+            })
     });
 
     // Raids: pair per session, per-raid net.disconnect fallback, max 3h duration,
@@ -1362,13 +1603,6 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
     unknown.sort();
     unknown.truncate(20);
 
-    let level = match (manual.level, level_log) {
-        (Some(ml), Some(ll)) if ll > ml => (ll, "log"),
-        (Some(ml), _) => (ml, "manual"),
-        (None, Some(ll)) => (ll, "log"),
-        _ => (0, "none"),
-    };
-
     // Map-level runnable/unlock summary (blocked quests excluded from runnable counts).
     struct MapAcc {
         runnable: usize,
@@ -1400,7 +1634,9 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
             unlock_max: 0,
             last_raid_utc: None,
         });
-        if q.get("tstate").and_then(|v| v.as_str()) == Some("blocked") {
+        if q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
+            || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked")
+        {
             entry.blocked += 1;
         } else {
             let u = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -1450,6 +1686,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         "mode": mode,
         "level": {"value": level.0, "source": level.1},
         "quests": quest_list,
+        "rep_toggles": rep_toggles,
         "dailies": dailies,
         "maps": maps,
         "raids": raids,
