@@ -69,16 +69,21 @@ pub fn is_header(line: &[u8]) -> bool {
         && timeutil::parse_log_ts(&String::from_utf8_lossy(&line[..19])).is_some()
 }
 
-fn header_parts(line: &[u8]) -> Option<(i64, String)> {
+fn header_parts_with_channel(line: &[u8]) -> Option<(i64, String, String)> {
     let s = String::from_utf8_lossy(line);
     let mut it = s.splitn(6, '|');
     let ts = timeutil::parse_log_ts(it.next()?)?;
     let _build = it.next()?;
     let _level = it.next()?;
-    let _channel = it.next()?;
+    let channel = it.next()?.to_string();
     let m1 = it.next().unwrap_or("");
     let m2 = it.next().unwrap_or("");
     let msg = if m2.is_empty() { m1.to_string() } else { format!("{}|{}", m1, m2) };
+    Some((ts, channel, msg))
+}
+
+fn header_parts(line: &[u8]) -> Option<(i64, String)> {
+    let (ts, _channel, msg) = header_parts_with_channel(line)?;
     Some((ts, msg))
 }
 
@@ -244,14 +249,14 @@ pub fn parse_notifications(
                 break; // leave the incomplete record for the next run
             }
         }
-        if block_len == 0 && msg.contains("ChatMessageReceived") && i == lines.len() - 1 {
+        if block_len == 0 && msg.contains("Got notification | ChatMessageReceived") && i == lines.len() - 1 {
             break; // header flushed but its JSON block not yet: wait for next run
         }
         consumed += len + block_len;
         i = if block_len > 0 { j } else { i + 1 };
 
-        if !msg.contains("ChatMessageReceived") {
-            continue; // group/profile payloads: never inspected further
+        if !msg.contains("Got notification | ChatMessageReceived") {
+            continue; // summary lines / group / profile payloads: never inspected further
         }
         let obj: Value = match serde_json::from_slice(&block) {
             Ok(v) => v,
@@ -356,21 +361,21 @@ pub fn map_from_bundle(b: &str) -> Option<&'static str> {
     Some(match b.to_lowercase().as_str() {
         "customs_preset" | "bigmap" => "Customs",
         "shopping_mall" | "interchange" => "Interchange",
-        "city_preset" | "tarkovstreets" => "Streets",
-        "factory_day_preset" | "factory4_day" => "Factory (Day)",
-        "factory_night_preset" | "factory4_night" => "Factory (Night)",
-        "laboratory_preset" | "laboratory" => "Labs",
-        "labyrinth_preset" | "labyrinth" => "Labyrinth",
+        "city_preset" | "tarkovstreets" => "Streets of Tarkov",
+        "factory_day_preset" | "factory4_day" => "Factory",
+        "factory_night_preset" | "factory4_night" => "Night Factory",
+        "laboratory_preset" | "laboratory" => "The Lab",
+        "labyrinth_preset" | "labyrinth" => "The Labyrinth",
         "lighthouse_preset" | "lighthouse" => "Lighthouse",
         "rezerv_base_preset" | "rezervbase" => "Reserve",
-        "sandbox_preset" | "sandbox_high_preset" | "sandbox" | "sandbox_high" => "Ground Zero",
+        "sandbox_preset" | "sandbox_high_preset" | "sandbox_start_preset" | "sandbox" | "sandbox_high" => "Ground Zero",
         "shoreline_preset" | "shoreline" => "Shoreline",
         "woods_preset" | "woods" => "Woods",
         _ => return None,
     })
 }
 
-fn normalize_location(raw: &str) -> String {
+pub fn normalize_location(raw: &str) -> String {
     let t = raw.trim().trim_matches('\'');
     if let Some(m) = map_from_bundle(t) {
         return m.to_string();
@@ -378,20 +383,137 @@ fn normalize_location(raw: &str) -> String {
     match t.to_ascii_lowercase().as_str() {
         "customs" => "Customs",
         "interchange" => "Interchange",
-        "streets" | "streets of tarkov" => "Streets",
-        "factory" | "factory (day)" => "Factory (Day)",
-        "factory (night)" => "Factory (Night)",
-        "labs" | "the lab" => "Labs",
-        "labyrinth" => "Labyrinth",
+        "streets" | "streets of tarkov" => "Streets of Tarkov",
+        "factory" | "factory (day)" => "Factory",
+        "night factory" | "factory (night)" => "Night Factory",
+        "labs" | "the lab" | "the lab (dark)" => "The Lab",
+        "labyrinth" | "the labyrinth" => "The Labyrinth",
         "lighthouse" => "Lighthouse",
         "reserve" => "Reserve",
-        "ground zero" => "Ground Zero",
+        "ground zero" | "ground zero 21+" | "ground zero tutorial" => "Ground Zero",
         "shoreline" => "Shoreline",
         "woods" => "Woods",
         "terminal" => "Terminal",
         _ => "Unknown",
     }
     .to_string()
+}
+
+/// Infer a canonical map from objective text using the closed allowlist.
+/// Returns Some(map) ONLY when exactly one distinct map appears in a
+/// location-preposition context ("on/in/at [the] <Map>") across all objectives,
+/// ignoring negated contexts ("excluding <Map>") and item nouns ("labs keycard").
+pub fn infer_map_from_objectives(objectives: &[String]) -> Option<&'static str> {
+    const MAP_PATTERNS: &[(&str, &str)] = &[
+        ("streets of tarkov", "Streets of Tarkov"),
+        ("streets", "Streets of Tarkov"),
+        ("ground zero 21+", "Ground Zero"),
+        ("ground zero", "Ground Zero"),
+        ("night factory", "Night Factory"),
+        ("factory", "Factory"),
+        ("the labyrinth", "The Labyrinth"),
+        ("labyrinth", "The Labyrinth"),
+        ("the lab", "The Lab"),
+        ("labs", "The Lab"),
+        ("customs", "Customs"),
+        ("interchange", "Interchange"),
+        ("woods", "Woods"),
+        ("shoreline", "Shoreline"),
+        ("reserve", "Reserve"),
+        ("lighthouse", "Lighthouse"),
+        ("terminal", "Terminal"),
+    ];
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut found: HashSet<&'static str> = HashSet::new();
+
+    for obj in objectives {
+        let low = obj.to_ascii_lowercase();
+        let bytes = low.as_bytes();
+        for &(pat, canonical) in MAP_PATTERNS {
+            let pb = pat.as_bytes();
+            let mut start = 0usize;
+            while let Some(rel) = low[start..].find(pat) {
+                let pos = start + rel;
+                let end = pos + pb.len();
+                start = end;
+
+                // Require word boundaries on both ends.
+                if pos > 0 && is_word(bytes[pos - 1]) {
+                    continue;
+                }
+                if end < bytes.len() && is_word(bytes[end]) {
+                    continue;
+                }
+
+                // Skip "factory" inside "night factory".
+                if pat == "factory" {
+                    let before = low[..pos].trim_end();
+                    if before.ends_with("night") {
+                        continue;
+                    }
+                }
+                // Skip "ground zero" inside "ground zero 21+".
+                if pat == "ground zero" && low[end..].starts_with(" 21+") {
+                    continue;
+                }
+
+                // Reject exclusions right before the map name (e.g. "excluding Factory", "(excluding Factory)").
+                let before = low[..pos].trim_end();
+                let before_words: Vec<&str> = before.split_whitespace().collect();
+                let strip_p = |w: &str| w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                let last_word = strip_p(before_words.last().copied().unwrap_or(""));
+                let prev_word = strip_p(
+                    before_words
+                        .len()
+                        .checked_sub(2)
+                        .and_then(|i| before_words.get(i))
+                        .copied()
+                        .unwrap_or(""),
+                );
+                if matches!(last_word, "excluding" | "except" | "besides" | "not")
+                    || (last_word == "the" && matches!(prev_word, "excluding" | "except" | "besides"))
+                {
+                    continue;
+                }
+
+                // Require a location preposition ("on", "in", "at", or list continuation ", " / "or ")
+                // to avoid item-name false positives like "TerraGroup Labs access keycard" or "lab journal".
+                let has_prep = matches!(last_word, "on" | "in" | "at" | "to" | "from" | "across")
+                    || (last_word == "the" && matches!(prev_word, "on" | "in" | "at" | "to" | "from" | "across"))
+                    || before.ends_with(',')
+                    || (last_word == "or" || last_word == "and");
+                if !has_prep {
+                    continue;
+                }
+
+                // If preceded only by "or"/"and"/comma (e.g. "on Woods, Customs, or Interchange"),
+                // make sure an earlier location preposition exists in this objective.
+                if (before.ends_with(',') || last_word == "or" || last_word == "and")
+                    && !before.contains(" on ")
+                    && !before.contains(" in ")
+                    && !before.contains(" at ")
+                {
+                    continue;
+                }
+
+                // Guard against item suffixes after lab/labs.
+                if canonical == "The Lab" {
+                    let after_word = low[end..].split_whitespace().next().unwrap_or("");
+                    if matches!(after_word, "access" | "keycard" | "journal" | "folder" | "drive" | "note" | "poster") {
+                        continue;
+                    }
+                }
+
+                found.insert(canonical);
+            }
+        }
+    }
+
+    if found.len() == 1 {
+        found.into_iter().next()
+    } else {
+        None
+    }
 }
 
 fn normalize_session_mode(raw: &str) -> Option<&'static str> {
@@ -534,10 +656,10 @@ pub fn parse_application(
     LineOutcome { events, consumed, parse_errors }
 }
 
-/// Parse network-connection_*.log lines: connect/disconnect raid boundaries.
-/// (No sample of this file was available in the Dec 27 uploads; the matcher is
-/// deliberately tolerant — any proper header line mentioning disconnect/connect.
-/// Header lines that match neither are counted in parse_errors.)
+/// Parse network-connection_*.log lines using the verified 11-line EFT state-machine
+/// grammar. Emits net.connect on "Enter to the 'Connected' state (" and
+/// net.disconnect on "Enter to the 'Disconnected' state (". Known companion lines
+/// are recognized silently; unrecognized headers/channels increment parse_errors.
 pub fn parse_network(
     session: &str,
     file: &str,
@@ -557,28 +679,37 @@ pub fn parse_network(
         if !is_header(line) {
             continue;
         }
-        let (naive_ts, msg) = match header_parts(line) {
+        let (naive_ts, channel, msg) = match header_parts_with_channel(line) {
             Some(x) => x,
             None => {
                 parse_errors += 1;
                 continue;
             }
         };
-        if msg.trim().is_empty() {
+        let trimmed = msg.trim();
+        if channel != "network-connection" || trimmed.is_empty() {
             parse_errors += 1;
             continue;
         }
         let off = base_offset + (consumed - len) as u64;
-        let low = msg.to_lowercase();
-        let kind = if low.contains("disconnect") {
-            "net.disconnect"
-        } else if low.contains("connect") {
-            "net.connect"
+        if trimmed.starts_with("Enter to the 'Connected' state (") {
+            events.push(make_event(session, file, off, naive_ts + tz_correction, "net.connect", json!({})));
+        } else if trimmed.starts_with("Enter to the 'Disconnected' state (") {
+            events.push(make_event(session, file, off, naive_ts + tz_correction, "net.disconnect", json!({})));
+        } else if trimmed.starts_with("Connect (")
+            || trimmed.starts_with("Exit to the 'Initial' state (")
+            || trimmed.starts_with("Enter to the 'Connecting' state (")
+            || trimmed.starts_with("Send connect (")
+            || trimmed.starts_with("Disconnect (")
+            || trimmed.starts_with("Send disconnect (")
+            || trimmed.starts_with("Statistics (")
+            || trimmed == "Thread was being aborted."
+        {
+            // Known companion state-machine line; no event emitted, no error counted.
+            continue;
         } else {
             parse_errors += 1;
-            continue;
-        };
-        events.push(make_event(session, file, off, naive_ts + tz_correction, kind, json!({})));
+        }
     }
     LineOutcome { events, consumed, parse_errors }
 }

@@ -10,20 +10,21 @@ alone, and exits non-zero with the reason on stderr.
 import json, os, sys, time, urllib.request
 
 BASE = "https://json.tarkov.dev/pvp-season"
+FALLBACK_MODES = ("regular", "pve")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 muse-eft-hq/1.0"}
 OUT = os.path.join(os.path.dirname(__file__), "..", "data", "tarkov-meta.json")
 
 
-def fetch(name, required=True):
-    req = urllib.request.Request(f"{BASE}/{name}", headers=UA)
+def fetch(name, required=True, base=BASE):
+    req = urllib.request.Request(f"{base}/{name}", headers=UA)
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return json.load(r)["data"]
     except Exception as e:
         if required:
             raise
-        print(f"warn: {name} unavailable ({e})", file=sys.stderr)
+        print(f"warn: {base}/{name} unavailable ({e})", file=sys.stderr)
         return {}
 
 
@@ -62,11 +63,10 @@ def main():
         m = maps.get(mid)
         return maps_en.get(m.get("name"), m.get("name")) if m else None
 
-    quests = {}
-    for qid, t in tasks.items():
+    def build_quest(qid, t, t_en, src_label):
         objectives, fir_items = [], []
         for o in t.get("objectives", []):
-            desc = tasks_en.get(o.get("description", ""), "")
+            desc = t_en.get(o.get("description", ""), "")
             otype = o.get("type", "")
             its = o.get("items") or ([o["item"]] if o.get("item") else [])
             names = [item_name(x) for x in its if item_name(x)]
@@ -90,8 +90,8 @@ def main():
                 kid = k.get("id") if isinstance(k, dict) else k
                 if kid in items:
                     keys.append(item_name(kid))
-        quests[qid] = {
-            "name": tasks_en.get(t.get("name"), t.get("normalizedName") or qid),
+        return {
+            "name": t_en.get(t.get("name"), t.get("normalizedName") or qid),
             "trader": trader_name(t.get("trader")),
             "map": map_name(t.get("map")) if t.get("map") else None,
             "wiki": t.get("wikiLink"),
@@ -100,7 +100,28 @@ def main():
             "fir_items": fir_items,
             "keys": sorted(set(keys)),
             "requires": [r.get("task") for r in t.get("taskRequirements") or [] if r.get("task")],
+            "source": src_label,
         }
+
+    quests = {}
+    for qid, t in tasks.items():
+        quests[qid] = build_quest(qid, t, tasks_en, "pvp-season")
+
+    # Merge any task IDs missing from pvp-season using regular/pve json.tarkov.dev datasets.
+    merged_extra = {}
+    for mode in FALLBACK_MODES:
+        fb_base = f"https://json.tarkov.dev/{mode}"
+        fb_tasks = fetch("tasks", required=False, base=fb_base).get("tasks", {})
+        if not fb_tasks:
+            continue
+        fb_en = fetch("tasks_en", required=False, base=fb_base)
+        count = 0
+        for qid, t in fb_tasks.items():
+            if qid not in quests:
+                quests[qid] = build_quest(qid, t, fb_en, mode)
+                count += 1
+        if count:
+            merged_extra[mode] = count
 
     station_name = {sid: hideout_en.get(s.get("name"), s.get("normalizedName"))
                     for sid, s in hideout.items()}
@@ -130,7 +151,8 @@ def main():
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(meta, f)
-    print(f"tarkov-meta.json: {len(quests)} quests, {len(meta['items'])} items, {len(crafts)} crafts")
+    extra_info = f" (merged: {merged_extra})" if merged_extra else ""
+    print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(crafts)} crafts")
     return 0
 
 

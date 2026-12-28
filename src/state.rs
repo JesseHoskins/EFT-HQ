@@ -1,5 +1,5 @@
 //! State files: cursor.json, events.ndjson, manual.json, snapshot.json.
-//! All writes are atomic (tmp + rename). Snapshot is capped under 30 KB.
+//! All writes are atomic (tmp + rename). Snapshot is capped under 512 KB.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -51,6 +51,8 @@ pub struct Cursor {
     pub sessions: HashMap<String, SessionCursor>,
     pub game_version: Option<String>,
     pub parse_errors: u64,
+    #[serde(default)]
+    pub parse_errors_by_kind: BTreeMap<String, u64>,
     pub level_max: i64,
 }
 
@@ -185,6 +187,8 @@ pub struct ManualQuest {
     #[serde(default)]
     pub note: Option<String>,
     #[serde(default)]
+    pub objectives: Vec<String>,
+    #[serde(default)]
     pub updated_utc: Option<String>,
     #[serde(default)]
     pub source: Option<String>,
@@ -237,6 +241,7 @@ pub struct DigestReport {
     pub total_events: usize,
     pub sessions_processed: usize,
     pub parse_errors: u64,
+    pub parse_errors_by_kind: BTreeMap<String, u64>,
     pub by_kind: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
 }
@@ -364,15 +369,14 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                 .and_then(|s| s.tz_correction)
                 .unwrap_or_else(|| cfg.default_tz_correction());
             let new_events: Vec<Event>;
-            let consumed = match *kind {
+            let (consumed, file_errs) = match *kind {
                 "notifications" => {
                     let out = parser::parse_notifications(session, fname, base, &data, tz);
                     if let Some(anchor) = out.tz_anchor {
                         cursor.sessions.entry(session.clone()).or_default().tz_correction = Some(anchor);
                     }
-                    cursor.parse_errors += out.parse_errors;
                     new_events = out.events;
-                    out.consumed
+                    (out.consumed, out.parse_errors)
                 }
                 "application" => {
                     let (mut pending, mut seen) = {
@@ -386,23 +390,24 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                     let sc = cursor.sessions.entry(session.clone()).or_default();
                     sc.pending = pending;
                     sc.seen_short_ids = seen.into_iter().collect();
-                    cursor.parse_errors += out.parse_errors;
                     new_events = out.events;
-                    out.consumed
+                    (out.consumed, out.parse_errors)
                 }
                 "network" => {
                     let out = parser::parse_network(session, fname, base, &data, tz);
-                    cursor.parse_errors += out.parse_errors;
                     new_events = out.events;
-                    out.consumed
+                    (out.consumed, out.parse_errors)
                 }
                 _ => {
                     let out = parser::parse_output(session, fname, base, &data, tz, &mut level_max, &mut last_ts);
-                    cursor.parse_errors += out.parse_errors;
                     new_events = out.events;
-                    out.consumed
+                    (out.consumed, out.parse_errors)
                 }
             };
+            if file_errs > 0 {
+                cursor.parse_errors += file_errs;
+                *cursor.parse_errors_by_kind.entry((*kind).to_string()).or_default() += file_errs;
+            }
             let fc = cursor.files.get_mut(&key).unwrap();
             fc.offset = base + consumed as u64;
             fc.last_ts = last_ts;
@@ -425,6 +430,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
 
     cursor.level_max = level_max;
     report.parse_errors = cursor.parse_errors;
+    report.parse_errors_by_kind = cursor.parse_errors_by_kind.clone();
     report.total_events = known.len();
     save_cursor(&cfg.data_dir, &cursor).map_err(|e| e.to_string())?;
 
@@ -735,14 +741,37 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         let trader = m.log.as_ref().and_then(|x| x.2.clone())
             .and_then(|tid| meta.trader_name(&tid).map(|s| s.to_string()))
             .or_else(|| qmeta.and_then(|q| q.trader.clone()));
-        let map = m.manual.as_ref().and_then(|q| q.map.clone())
-            .or_else(|| qmeta.and_then(|q| q.map.clone()));
+        // A8: Meta objectives ALWAYS win over manual objectives when present.
+        let effective_objectives: Vec<String> = if let Some(qm) = qmeta {
+            if !qm.objectives.is_empty() {
+                qm.objectives.clone()
+            } else {
+                m.manual.as_ref().map(|mq| mq.objectives.clone()).unwrap_or_default()
+            }
+        } else {
+            m.manual.as_ref().map(|mq| mq.objectives.clone()).unwrap_or_default()
+        };
+        // A5 + A7: Normalize map through canonical allowlist; when null/Unknown,
+        // infer from objectives only when exactly one map appears.
+        let norm_opt = |s: &str| -> Option<String> {
+            let n = parser::normalize_location(s);
+            if n == "Unknown" { None } else { Some(n) }
+        };
+        let map = m.manual.as_ref().and_then(|q| q.map.as_deref()).and_then(norm_opt)
+            .or_else(|| qmeta.and_then(|q| q.map.as_deref()).and_then(norm_opt))
+            .or_else(|| parser::infer_map_from_objectives(&effective_objectives).map(|s| s.to_string()));
+        let unidentified = qmeta.is_none()
+            && m.manual.as_ref().and_then(|mq| mq.name.as_ref()).is_none()
+            && parser::is_24hex(&name);
         let mut q = Map::new();
         q.insert("key".into(), json!(key));
         if let Some(id) = &m.id {
             q.insert("id".into(), json!(id));
         }
         q.insert("name".into(), json!(name));
+        if unidentified {
+            q.insert("unidentified".into(), json!(true));
+        }
         if let Some(t) = trader {
             q.insert("trader".into(), json!(t));
         }
@@ -753,10 +782,10 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         q.insert("pct".into(), pct.map(|p| json!(p)).unwrap_or(Value::Null));
         q.insert("source".into(), json!(source));
         q.insert("updated_utc".into(), json!(timeutil::iso(updated)));
+        if !effective_objectives.is_empty() {
+            q.insert("objectives".into(), json!(effective_objectives));
+        }
         if let Some(qm) = qmeta {
-            if !qm.objectives.is_empty() {
-                q.insert("objectives".into(), json!(qm.objectives));
-            }
             if let Some(w) = &qm.wiki {
                 q.insert("wiki".into(), json!(w));
             }
@@ -828,8 +857,10 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                 .push(e);
         }
     }
-    let mut paired_raids: Vec<(i64, Value)> = Vec::new();
-    for sevs in by_session.values() {
+    // Dedupe raids by raid id (short_id), falling back to (session, start_ts, map),
+    // keeping the richest record (duration > known map > known side > outcome).
+    let mut deduped: HashMap<String, (i64, u8, Value)> = HashMap::new();
+    for (sess_key, sevs) in &by_session {
         let mut starts: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.started").collect();
         starts.sort_by_key(|e| e.ts);
         let mut reconnects: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.reconnected").collect();
@@ -854,7 +885,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                 Some(next) => hard_max.min(next.ts),
                 None => hard_max,
             };
-            let s_sid = s.data.get("short_id").and_then(|v| v.as_str());
+            let s_sid = s.data.get("short_id").and_then(|v| v.as_str()).filter(|x| !x.is_empty());
             let last_reconnect = reconnects
                 .iter()
                 .filter(|r| {
@@ -885,18 +916,32 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                     }
                 }
             }
-            paired_raids.push((
-                s.ts,
-                json!({
-                    "map": s.data.get("map").and_then(|v| v.as_str()).unwrap_or("Unknown"),
-                    "side": s.data.get("side").and_then(|v| v.as_str()).unwrap_or("Unknown"),
-                    "start_utc": timeutil::iso(s.ts),
-                    "duration_s": dur,
-                    "outcome": Value::Null
-                }),
-            ));
+            let raw_map = s.data.get("map").and_then(|v| v.as_str()).unwrap_or("Unknown");
+            let norm_map = parser::normalize_location(raw_map);
+            let side = s.data.get("side").and_then(|v| v.as_str()).unwrap_or("Unknown");
+            let dedupe_key = match s_sid {
+                Some(sid) => format!("id:{}", sid),
+                None => format!("fb:{}|{}|{}", sess_key, s.ts, norm_map),
+            };
+            let richness = (dur.is_some() as u8) * 4
+                + ((norm_map != "Unknown") as u8) * 2
+                + ((side != "Unknown") as u8);
+            let rec = json!({
+                "map": norm_map,
+                "side": side,
+                "start_utc": timeutil::iso(s.ts),
+                "duration_s": dur,
+                "outcome": Value::Null
+            });
+            match deduped.get(&dedupe_key) {
+                Some((_, old_r, _)) if *old_r >= richness => {}
+                _ => {
+                    deduped.insert(dedupe_key, (s.ts, richness, rec));
+                }
+            }
         }
     }
+    let mut paired_raids: Vec<(i64, Value)> = deduped.into_values().map(|(ts, _, v)| (ts, v)).collect();
     paired_raids.sort_by_key(|(ts, _)| *ts);
     paired_raids.reverse();
     let mut raids: Vec<Value> = paired_raids.into_iter().map(|(_, v)| v).collect();
@@ -1067,14 +1112,15 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         "health": {
             "game_version": cursor.game_version,
             "parse_errors": cursor.parse_errors,
+            "parse_errors_by_kind": cursor.parse_errors_by_kind,
             "unknown_template_ids": unknown,
             "last_event_utc": if last_event_ts > 0 { json!(timeutil::iso(last_event_ts)) } else { Value::Null }
         }
     });
 
-    // Enforce the 30 KB cap with staged trims.
+    // Enforce the 512 KB safety cap with staged trims.
     for stage in 0..5 {
-        if serde_json::to_vec(&snap).map(|v| v.len()).unwrap_or(0) <= 30_000 {
+        if serde_json::to_vec(&snap).map(|v| v.len()).unwrap_or(0) <= 512_000 {
             break;
         }
         match stage {

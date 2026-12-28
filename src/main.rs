@@ -98,6 +98,14 @@ fn main() {
                     "digest ok: {} new events ({} total), {} sessions, parse_errors={}",
                     r.new_events, r.total_events, r.sessions_processed, r.parse_errors
                 );
+                if !r.parse_errors_by_kind.is_empty() {
+                    let parts: Vec<String> = r
+                        .parse_errors_by_kind
+                        .iter()
+                        .map(|(k, n)| format!("{}={}", k, n))
+                        .collect();
+                    println!("  parse_errors_by_kind: {}", parts.join(", "));
+                }
                 for (k, n) in &r.by_kind {
                     println!("  {} x{}", k, n);
                 }

@@ -75,6 +75,7 @@ fn fixture_digest_extracts_known_events() {
 
     let report = run_digest(&cfg(&logs, &data)).unwrap();
     assert_eq!(report.parse_errors, 0);
+    assert!(report.parse_errors_by_kind.is_empty());
     let evs = events(&data);
     // The Dec 27 session contained exactly 25 quest-started + 12 quest-finished
     // trader messages (verified by hand against the raw log).
@@ -82,6 +83,8 @@ fn fixture_digest_extracts_known_events() {
     assert_eq!(count_kind(&evs, "quest.finished"), 12);
     assert_eq!(count_kind(&evs, "raid.started"), 3);
     assert_eq!(count_kind(&evs, "raid.match_over"), 3);
+    assert_eq!(count_kind(&evs, "net.connect"), 3);
+    assert_eq!(count_kind(&evs, "net.disconnect"), 3);
     assert_eq!(count_kind(&evs, "session.mode"), 1);
     assert!(count_kind(&evs, "level.observed") >= 1);
     // The extra-token templateId ("... successMessageText <hex> 0") still parses.
@@ -89,10 +92,11 @@ fn fixture_digest_extracts_known_events() {
         && e["data"]["quest"] == "616052ea3054fc0e2c24ce6e"));
 
     let snap_raw = fs::read(data.join("snapshot.json")).unwrap();
-    assert!(snap_raw.len() < 30_000, "snapshot {} bytes >= 30 KB cap", snap_raw.len());
+    assert!(snap_raw.len() < 512_000, "snapshot {} bytes >= 512 KB cap", snap_raw.len());
     let snap: Value = serde_json::from_slice(&snap_raw).unwrap();
     assert_eq!(snap["mode"], "PvpSeason");
     assert_eq!(snap["level"]["value"], 16); // manual seed beats log-observed 13
+    assert!(snap["health"]["parse_errors_by_kind"].is_object());
     let raids = snap["raids"].as_array().unwrap();
     assert_eq!(raids.len(), 3);
     assert!(raids.iter().all(|r| r["duration_s"].is_number()));
@@ -385,8 +389,10 @@ fn prefixed_real_filenames_extract_events_and_skip_backend() {
                2026-12-27 11:18:00.000|1.4.0.0.49581|Info|application|GameStarted:1.0 real:2.0\n";
     fs::write(session.join(format!("{} application_000.log", prefix)), app).unwrap();
 
-    let net = "2026-12-27 11:18:05.000|1.4.0.0.49581|Info|network-connection|Connected to server\n\
-               2026-12-27 11:25:00.000|1.4.0.0.49581|Info|network-connection|Disconnected from server\n";
+    let net = "2026-12-27 11:18:05.000|1.4.0.0.49581|Info|network-connection|Connect (address: 127.0.0.1:0)\n\
+               2026-12-27 11:18:05.000|1.4.0.0.49581|Info|network-connection|Enter to the 'Connected' state (address: 127.0.0.1:0, syn: False, asc: True)\n\
+               2026-12-27 11:25:00.000|1.4.0.0.49581|Info|network-connection|Enter to the 'Disconnected' state (address: 127.0.0.1:0, reason: 0)\n\
+               2026-12-27 11:25:00.000|1.4.0.0.49581|Info|network-connection|Thread was being aborted.\n";
     fs::write(session.join(format!("{} network-connection_000.log", prefix)), net).unwrap();
 
     let out = "2026-12-27 11:24:00.000|1.4.0.0.49581|Info|output|backend|WebSocketSharp - binary message received: type=Notification, trackingId=ffffffffffffffffffffffff, payloadType=userMatchOver, payloadLength=10\n";
@@ -490,15 +496,25 @@ fn high4_read_prefix_error_preserves_cursor() {
 
 #[test]
 fn high5_network_parser_counts_unrecognized_headers() {
-    let raw = "2099-01-06 10:00:00.000|1.4.0.0.1|Info|network-connection|Connected to server\n\
+    let raw = "2099-01-06 10:00:00.000|1.4.0.0.1|Info|network-connection|Connect (address: 127.0.0.1:0)\n\
+               2099-01-06 10:00:00.000|1.4.0.0.1|Info|network-connection|Exit to the 'Initial' state (address: 127.0.0.1:0)\n\
+               2099-01-06 10:00:00.000|1.4.0.0.1|Info|network-connection|Enter to the 'Connecting' state (address: 127.0.0.1:0, syn: True, asc: False)\n\
+               2099-01-06 10:00:00.000|1.4.0.0.1|Info|network-connection|Send connect (address: 127.0.0.1:0, syn: True, asc: False)\n\
+               2099-01-06 10:00:01.000|1.4.0.0.1|Info|network-connection|Enter to the 'Connected' state (address: 127.0.0.1:0, syn: False, asc: True)\n\
+               2099-01-06 10:00:01.000|1.4.0.0.1|Info|network-connection|Send connect (address: 127.0.0.1:0, syn: False, asc: True)\n\
                2099-01-06 10:01:00.000|1.4.0.0.1|Info|network-connection|Heartbeat ok\n\
                2099-01-06 10:02:00.000|Info|network-connection|Connected to server\n\
-               2099-01-06 10:15:00.000|1.4.0.0.1|Info|network-connection|Disconnected from server\n";
+               2099-01-06 10:03:00.000|1.4.0.0.1|Info|other-channel|Enter to the 'Connected' state (address: 127.0.0.1:0)\n\
+               2099-01-06 10:15:00.000|1.4.0.0.1|Info|network-connection|Disconnect (address: 127.0.0.1:0)\n\
+               2099-01-06 10:15:00.000|1.4.0.0.1|Info|network-connection|Send disconnect (address: 127.0.0.1:0, reason: 0)\n\
+               2099-01-06 10:15:00.000|1.4.0.0.1|Info|network-connection|Enter to the 'Disconnected' state (address: 127.0.0.1:0, reason: 0)\n\
+               2099-01-06 10:15:00.000|1.4.0.0.1|Info|network-connection|Statistics (address: 127.0.0.1:0, rtt: 42.5, lose: 0, sent: 100, received: 80)\n\
+               2099-01-06 10:15:00.000|1.4.0.0.1|Info|network-connection|Thread was being aborted.\n";
     let out = eft_hq::parser::parse_network("s", "net", 0, raw.as_bytes(), 0);
     assert_eq!(out.events.len(), 2);
     assert_eq!(out.events[0].kind, "net.connect");
     assert_eq!(out.events[1].kind, "net.disconnect");
-    assert_eq!(out.parse_errors, 2);
+    assert_eq!(out.parse_errors, 3);
 }
 
 #[test]
@@ -552,7 +568,7 @@ fn high6_raid_pairing_per_session_fallback_bound_reconnect() {
     assert_eq!(dur_for("Shoreline"), Value::Null);
     assert_eq!(dur_for("Reserve"), json!(900));
     assert_eq!(dur_for("Interchange"), Value::Null);
-    assert_eq!(dur_for("Labs"), json!(500));
+    assert_eq!(dur_for("The Lab"), json!(500));
 }
 
 #[test]
@@ -880,4 +896,220 @@ fn dispatch_tstate_patch_validation_and_persistence() {
     assert!(q.get("tstate").is_none());
     let reloaded = eft_hq::state::load_manual(&data);
     assert!(reloaded.quests["small-things-big-help"].tstate.is_none());
+}
+
+// ---------- v1.1 data fix regression tests ----------
+
+#[test]
+fn v11_a1_notifications_summary_and_parse_errors_by_kind_and_sandbox_start() {
+    let root = tmpdir("v11-a1");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    let session = logs.join("log_2099.02.01_00-00-00_1.4.0.0.1");
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&data).unwrap();
+
+    // Companion summary line containing "ChatMessageReceived" without JSON must NOT error.
+    let pn = "2099-02-01 10:00:00.000|1.4.0.0.1|Info|push-notifications|NotificationMessageProcessor.ProcessMessage | Received notification: Type: ChatMessageReceived, Time: 0, Duration: Default, ShowNotification: False\n\
+              2099-02-01 10:00:01.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n\
+              {\"message\":{\"uid\":\"5935c25fb3acc3127c3d8cd9\",\"type\":10,\"dt\":4105120801,\"templateId\":\"111111111111111111111111 description\"}}\n";
+    fs::write(session.join("push-notifications_000.log"), pn).unwrap();
+
+    // sandbox_start_preset must map to Ground Zero with zero errors.
+    let app = "2099-02-01 10:01:00.000|1.4.0.0.1|Info|application|scene preset path:maps/sandbox_start_preset.bundle rcid:Sandbox_SL.ScenesPreset.asset\n\
+               2099-02-01 10:02:00.000|1.4.0.0.1|Info|application|GameStarting:1.0\n\
+               2099-02-01 10:02:10.000|1.4.0.0.1|Info|application|GameStarted:1.0 real:2.0\n";
+    fs::write(session.join("application_000.log"), app).unwrap();
+
+    // One deliberate bad line in network-connection must surface under parse_errors_by_kind["network"].
+    let net = "2099-02-01 10:02:00.000|1.4.0.0.1|Info|network-connection|Unexpected line\n";
+    fs::write(session.join("network-connection_000.log"), net).unwrap();
+
+    let report = run_digest(&cfg(&logs, &data)).unwrap();
+    assert_eq!(report.parse_errors, 1);
+    assert_eq!(report.parse_errors_by_kind.get("network").copied(), Some(1));
+    assert!(report.parse_errors_by_kind.get("notifications").is_none());
+    assert!(report.parse_errors_by_kind.get("application").is_none());
+
+    let snap: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    assert_eq!(snap["health"]["parse_errors"], 1);
+    assert_eq!(snap["health"]["parse_errors_by_kind"]["network"], 1);
+    assert_eq!(snap["raids"][0]["map"], "Ground Zero");
+}
+
+#[test]
+fn v11_a3_raid_dedupe_keeps_richest() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::state::{build_snapshot, Cursor, Manual};
+    use serde_json::json;
+
+    let ev = |id: &str, sess: &str, ts: i64, kind: &str, data: Value| Event {
+        id: id.into(),
+        v: 1,
+        ts,
+        kind: kind.into(),
+        session: Some(sess.into()),
+        data,
+    };
+    let events = vec![
+        // Same short_id recorded in two sessions: second has duration_s + PMC -> wins.
+        ev("r1", "S1", 1000, "raid.started", json!({"short_id": "ABC123", "map": "Unknown", "side": "Unknown"})),
+        ev("r2", "S2", 1000, "raid.started", json!({"short_id": "ABC123", "map": "city_preset", "side": "PMC"})),
+        ev("r3", "S2", 1600, "raid.match_over", json!({})),
+        // Same (session, start_ts, map) without short_id: record with duration wins.
+        ev("f1", "S3", 2000, "raid.started", json!({"map": "Customs", "side": "Unknown"})),
+        ev("f2", "S3", 2000, "raid.started", json!({"map": "Customs", "side": "Scav"})),
+        ev("f3", "S3", 2500, "raid.match_over", json!({})),
+    ];
+
+    let snap = build_snapshot(&events, &Manual::default(), &Meta::default(), &Cursor::default());
+    let raids = snap["raids"].as_array().unwrap();
+    assert_eq!(raids.len(), 2);
+    let streets = raids.iter().find(|r| r["map"] == "Streets of Tarkov").unwrap();
+    assert_eq!(streets["side"], "PMC");
+    assert_eq!(streets["duration_s"], 600);
+    let customs = raids.iter().find(|r| r["map"] == "Customs").unwrap();
+    assert_eq!(customs["side"], "Scav");
+    assert_eq!(customs["duration_s"], 500);
+}
+
+#[test]
+fn v11_a5_streets_map_label_matches_quests_and_last_raid() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v11-a5");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 1,
+        "quests": {
+            "aaaaaaaaaaaaaaaaaaaaaaaa": { "name": "Streets Task", "map": "Streets of Tarkov", "requires": [] }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "aaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    let events = vec![Event {
+        id: "e1".into(),
+        v: 1,
+        ts: 1700000000,
+        kind: "raid.started".into(),
+        session: Some("S1".into()),
+        data: json!({"map": "city_preset", "side": "PMC"}),
+    }];
+    let snap = build_snapshot(&events, &manual, &meta, &Cursor::default());
+    assert_eq!(snap["raids"][0]["map"], "Streets of Tarkov");
+    let m = snap["maps"].as_array().unwrap().iter().find(|x| x["map"] == "Streets of Tarkov").unwrap();
+    assert!(m.get("last_raid_utc").and_then(|v| v.as_str()).is_some());
+}
+
+#[test]
+fn v11_a6_completed_manual_pct100_excluded_from_runnable_and_maps() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v11-a6");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 1,
+        "quests": {
+            "600302d73b897b11364cd161": { "name": "All This Filth...", "map": "Woods", "requires": [] }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    // pct=100 with state=None and NO log events must be treated as completed and excluded.
+    manual.quests.insert(
+        "all-this-filth".into(),
+        ManualQuest { name: Some("All This Filth…".into()), pct: Some(100), state: None, ..Default::default() },
+    );
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let q = &snap["quests"][0];
+    assert_eq!(q["state"], "completed");
+    assert_eq!(snap["maps"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn v11_a7_map_inference_single_vs_multi_and_exclusions() {
+    use eft_hq::parser::infer_map_from_objectives;
+
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(infer_map_from_objectives(&s(&["Locate the stash on Woods"])), Some("Woods"));
+    assert_eq!(infer_map_from_objectives(&s(&["Locate the ritual spot on Streets of Tarkov"])), Some("Streets of Tarkov"));
+    assert_eq!(infer_map_from_objectives(&s(&["Eliminate Scavs on Woods", "Extract on Woods"])), Some("Woods"));
+    // Multi-map stays None (Any / Unknown)
+    assert_eq!(infer_map_from_objectives(&s(&["Eliminate Scavs on Interchange, Ground Zero, Woods, or Customs"])), None);
+    assert_eq!(infer_map_from_objectives(&s(&["Eliminate Scavs on Customs", "Mark tank on Shoreline"])), None);
+    // Zero-map stays None
+    assert_eq!(infer_map_from_objectives(&s(&["Find 2 gas analyzers in raid"])), None);
+    // Exclusion & item-name false positives stay None
+    assert_eq!(infer_map_from_objectives(&s(&["Maintain dehydration for 5 minutes (excluding Factory)"])), None);
+    assert_eq!(infer_map_from_objectives(&s(&["Find in raid: TerraGroup Labs access keycard"])), None);
+    assert_eq!(infer_map_from_objectives(&s(&["Hand over the lab journal"])), None);
+}
+
+#[test]
+fn v11_a8_meta_objectives_win_over_stale_manual() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v11-a8");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 1,
+        "quests": {
+            "59674cd986f7744ab26e32f2": {
+                "name": "Shootout Picnic",
+                "map": "Woods",
+                "objectives": ["Eliminate any target on Woods, Ground Zero, Customs, or Interchange"],
+                "requires": []
+            }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "shootout-picnic".into(),
+        ManualQuest {
+            name: Some("Shootout Picnic".into()),
+            pct: Some(50),
+            state: Some("active".into()),
+            tstate: Some("almost".into()),
+            note: Some("Player note stays".into()),
+            objectives: vec!["STALE MANUAL OBJECTIVE".into()],
+            ..Default::default()
+        },
+    );
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let q = &snap["quests"][0];
+    assert_eq!(q["objectives"][0], "Eliminate any target on Woods, Ground Zero, Customs, or Interchange");
+    assert_eq!(q["note"], "Player note stays");
+    assert_eq!(q["pct"], 50);
+    assert_eq!(q["tstate"], "almost");
 }
