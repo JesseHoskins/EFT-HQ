@@ -41,22 +41,22 @@ const TSTATE_LABELS = {
   turnin: "Turn in",
 };
 
-// Muted, desaturated per-map accents (quiet so amber/red signal colors still rule).
+// Muted, desaturated per-map accents (quiet so amber/alert signal colors still rule).
 const MAP_ACCENTS = {
-  "Customs": { edge: "#6d8296", text: "#b8cadb" },
-  "Woods": { edge: "#6a856b", text: "#b8cfb9" },
-  "Interchange": { edge: "#8d826e", text: "#cfc6b4" },
-  "Streets of Tarkov": { edge: "#80738e", text: "#c8bdd4" },
-  "Shoreline": { edge: "#648387", text: "#b2ccd0" },
-  "Factory": { edge: "#8b726c", text: "#d1bbb6" },
-  "Night Factory": { edge: "#7b6764", text: "#c4b2af" },
-  "Reserve": { edge: "#7d8266", text: "#c5c9b0" },
-  "Lighthouse": { edge: "#687b8e", text: "#b4c6d6" },
-  "Ground Zero": { edge: "#747b84", text: "#c0c6cf" },
-  "The Lab": { edge: "#647c8a", text: "#b3c9d6" },
-  "The Labyrinth": { edge: "#7b6e7d", text: "#c5b9c7" },
-  "Terminal": { edge: "#6e7e7b", text: "#b8c7c4" },
-  "Any / Unknown": { edge: "#585f6a", text: "#c6ccd4" },
+  "Woods": { edge: "#7d9b57", text: "#c4d6ab" },
+  "Customs": { edge: "#c96f4a", text: "#e2b29c" },
+  "Streets of Tarkov": { edge: "#5a7a9b", text: "#adc2d6" },
+  "Shoreline": { edge: "#4a8b8b", text: "#a6cccc" },
+  "Factory": { edge: "#9b8a4a", text: "#d3c8a1" },
+  "Night Factory": { edge: "#7a6d3c", text: "#bfb58f" },
+  "Interchange": { edge: "#7a5a9b", text: "#c2b0d6" },
+  "Ground Zero": { edge: "#8a8f98", text: "#c8ccd1" },
+  "Reserve": { edge: "#747d5a", text: "#bfc6ab" },
+  "Lighthouse": { edge: "#587287", text: "#aebfc9" },
+  "The Lab": { edge: "#567582", text: "#abc2cb" },
+  "The Labyrinth": { edge: "#735f75", text: "#c2b4c4" },
+  "Terminal": { edge: "#5e7572", text: "#b0c2bf" },
+  "Any / Unknown": { edge: "#6b7280", text: "#c6ccd4" },
 };
 
 // Muted per-trader initial medallions.
@@ -741,6 +741,7 @@ function renderRepToggleBar() {
         : "";
       return `<span class="${cls}">
         <button type="button" class="rep-toggle-btn" data-rep-trader="${esc(trader)}" aria-pressed="${isOn ? "true" : "false"}" title="${esc(tipParts.join(" — "))}" ${disabled}>
+          ${isOn ? `<span class="rep-check" aria-hidden="true">✓</span>` : ""}
           ${renderTraderDot(trader)}
           <span class="rep-trader-name">${esc(trader)}</span>
           ${hint ? `<span class="rep-ll num">${esc(hint)}</span>` : ""}
@@ -749,7 +750,8 @@ function renderRepToggleBar() {
         ${resetHtml}
       </span>`;
     }).join("")}</div>
-  </div>`;
+  </div>
+  <p class="rep-bar-explainer">Need Rep: traders you're still pushing to their next loyalty level. Their rep quests rank higher. Click when a trader's rep is already banked.</p>`;
 
   el.querySelectorAll("[data-rep-trader]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -1322,7 +1324,7 @@ function renderRaidBrief(mapEntry) {
       <div class="stage-stats">
         <span><span class="num">${mapEntry.runnable.length}</span> ${mapEntry.runnable.length === 1 ? "quest ready" : "quests ready"}</span>
         ${mapEntry.unlock_sum > 0 ? `<span class="muted">downstream <span class="num">+${mapEntry.unlock_sum}</span></span>` : ""}
-        ${softBlocked.length ? `<span class="amber"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
+        ${softBlocked.length ? `<span class="alert"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
         ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
       </div>
     </div>
@@ -1330,12 +1332,12 @@ function renderRaidBrief(mapEntry) {
 
   const packHtml = renderPackStrip(mapEntry);
 
-  const hlHtml = `<div class="panel band">
+  const hlHtml = `<div class="panel band hl-band">
     <div class="band-head">
       <span>High-leverage targets (<span class="num">${leverage.length}</span>)</span>
-      <span class="band-sub">Ranked purely by Leverage score</span>
+      <span class="band-sub">Top 3 · ranked purely by Leverage score</span>
     </div>
-    ${leverage.length ? leverage.map(renderHighLeverageRow).join("") : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
+    ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
 
   const oppSub = passiveRun.length
