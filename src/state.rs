@@ -45,6 +45,8 @@ pub struct SessionCursor {
     pub seen_short_ids: Vec<String>,
 }
 
+pub const PARSER_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Cursor {
     pub files: HashMap<String, FileCursor>,
@@ -54,6 +56,10 @@ pub struct Cursor {
     #[serde(default)]
     pub parse_errors_by_kind: BTreeMap<String, u64>,
     pub level_max: i64,
+    #[serde(default)]
+    pub parser_version: u32,
+    #[serde(default)]
+    pub daily_templates_hash: String,
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -162,6 +168,116 @@ pub fn append_events(data_dir: &Path, evs: &[Event]) -> std::io::Result<()> {
         writeln!(f, "{}", serde_json::to_string(e).unwrap())?;
     }
     f.sync_all()
+}
+
+pub fn rewrite_events(data_dir: &Path, evs: &[Event]) -> std::io::Result<()> {
+    let mut buf = Vec::with_capacity(evs.len() * 160);
+    for e in evs {
+        serde_json::to_writer(&mut buf, e).unwrap();
+        buf.push(b'\n');
+    }
+    atomic_write(&data_dir.join("events.ndjson"), &buf)
+}
+
+fn daily_templates_hash(daily_templates: &HashSet<String>) -> String {
+    let mut ids: Vec<&str> = daily_templates.iter().map(|s| s.as_str()).collect();
+    ids.sort_unstable();
+    let mut h = Sha256::new();
+    for id in ids {
+        h.update(id.as_bytes());
+        h.update(b"\n");
+    }
+    format!("{:x}", h.finalize())
+}
+
+fn backfill_daily_rewards(
+    sessions: &[(String, PathBuf)],
+    daily_templates: &HashSet<String>,
+    existing: &mut [Event],
+    default_tz: i64,
+    cursor: &Cursor,
+    warnings: &mut Vec<String>,
+) -> (bool, bool) {
+    let missing_ids: HashSet<String> = existing
+        .iter()
+        .filter(|e| {
+            e.kind == "quest.finished"
+                && e.data
+                    .get("quest")
+                    .and_then(|v| v.as_str())
+                    .map(|q| daily_templates.contains(q))
+                    .unwrap_or(false)
+                && e.data
+                    .get("reward_tpls")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.is_empty())
+                    .unwrap_or(true)
+        })
+        .map(|e| e.id.clone())
+        .collect();
+    if missing_ids.is_empty() {
+        return (false, false);
+    }
+
+    let mut rewards_by_id: HashMap<String, Value> = HashMap::new();
+    let mut had_err = false;
+    for (session, dir) in sessions {
+        let dir_rd = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                had_err = true;
+                warnings.push(format!("backfill: cannot read session dir {}: {}", session, e));
+                continue;
+            }
+        };
+        let tz = cursor
+            .sessions
+            .get(session)
+            .and_then(|s| s.tz_correction)
+            .unwrap_or(default_tz);
+        for entry in dir_rd.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if file_kind(&fname) != Some("notifications") {
+                continue;
+            }
+            let data = match fs::read(entry.path()) {
+                Ok(b) => b,
+                Err(e) => {
+                    had_err = true;
+                    warnings.push(format!("backfill: skipping {}/{}: {}", session, fname, e));
+                    continue;
+                }
+            };
+            let out = parser::parse_notifications_with_dailies(
+                session,
+                &fname,
+                0,
+                &data,
+                tz,
+                daily_templates,
+            );
+            for ev in out.events {
+                if missing_ids.contains(&ev.id) {
+                    if let Some(rt) = ev.data.get("reward_tpls") {
+                        if rt.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+                            rewards_by_id.insert(ev.id, rt.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut updated = false;
+    for ev in existing.iter_mut() {
+        if let Some(rt) = rewards_by_id.get(&ev.id) {
+            if let Some(obj) = ev.data.as_object_mut() {
+                obj.insert("reward_tpls".into(), rt.clone());
+                updated = true;
+            }
+        }
+    }
+    (updated, had_err)
 }
 
 // ---------- manual.json ----------
@@ -283,7 +399,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
     let meta = Meta::load(&cfg.data_dir);
     let (mut cursor, cursor_warn) = load_cursor_with_warning(&cfg.data_dir);
-    let (existing, events_warn) = load_events_with_warning(&cfg.data_dir);
+    let (mut existing, events_warn) = load_events_with_warning(&cfg.data_dir);
     let mut known: HashSet<String> = existing.iter().map(|e| e.id.clone()).collect();
     let mut report = DigestReport {
         total_events: existing.len(),
@@ -293,6 +409,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     if let Some(w) = cursor_warn {
         report.warnings.push(w);
     }
+    let has_events_warn = events_warn.is_some();
     if let Some(w) = events_warn {
         report.warnings.push(w);
     }
@@ -314,6 +431,38 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     }
     sessions.sort();
     let newest = sessions.last().map(|s| s.0.clone());
+
+    // Backfill daily reward_tpls on existing events when upgrading from an older
+    // cursor/parser or when daily_templates in season_overrides.json changes.
+    let daily_hash = daily_templates_hash(meta.daily_templates());
+    if cursor.parser_version < PARSER_VERSION || cursor.daily_templates_hash != daily_hash {
+        let (updated, had_err) = if meta.daily_templates().is_empty() {
+            (false, false)
+        } else {
+            backfill_daily_rewards(
+                &sessions,
+                meta.daily_templates(),
+                &mut existing,
+                cfg.default_tz_correction(),
+                &cursor,
+                &mut report.warnings,
+            )
+        };
+        let mut persist_ok = true;
+        if updated && !has_events_warn {
+            if let Err(e) = rewrite_events(&cfg.data_dir, &existing) {
+                persist_ok = false;
+                report.warnings.push(format!("backfill: failed to rewrite events.ndjson: {}", e));
+            }
+        } else if updated && has_events_warn {
+            persist_ok = false;
+            report.warnings.push("backfill: skipped events.ndjson rewrite due to malformed existing lines".to_string());
+        }
+        if !had_err && persist_ok {
+            cursor.parser_version = PARSER_VERSION;
+            cursor.daily_templates_hash = daily_hash;
+        }
+    }
 
     for (session, dir) in &sessions {
         if cursor.sessions.get(session).map(|s| s.sealed).unwrap_or(false) {

@@ -1366,3 +1366,73 @@ fn v12_item_icons_emitted_for_fir_and_keys() {
     assert_eq!(snap["item_icons"]["Machinery key"], "https://assets.tarkov.dev/key-icon.webp");
     assert!(snap["item_icons"].get("Unreferenced item").is_none());
 }
+
+#[test]
+fn v121_daily_reward_backfill_upgrades_sealed_v11_state() {
+    use eft_hq::state::{load_cursor, save_cursor, PARSER_VERSION};
+
+    let root = tmpdir("v121-daily-backfill");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    copy_dir(&fixture_logs(), &logs);
+    fs::create_dir_all(&data).unwrap();
+    // Simulate a v1.1 digest: no daily_templates configured when logs were first sealed.
+    let meta = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture-meta/tarkov-meta.json");
+    fs::copy(meta, data.join("tarkov-meta.json")).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("data/manual.json"),
+        data.join("manual.json"),
+    )
+    .unwrap();
+    fs::write(
+        data.join("season_overrides.json"),
+        r#"{"daily_templates":[],"quests":{},"traders":{}}"#,
+    )
+    .unwrap();
+
+    run_digest(&cfg(&logs, &data)).unwrap();
+    // Force the session sealed and clear v1.2 cursor metadata to mimic a carried-over v1.1 cursor.
+    let mut cur = load_cursor(&data);
+    for sc in cur.sessions.values_mut() {
+        sc.sealed = true;
+    }
+    cur.parser_version = 0;
+    cur.daily_templates_hash.clear();
+    save_cursor(&data, &cur).unwrap();
+
+    // Verify the v1.1 events.ndjson lacks reward_tpls on the Jaeger daily event.
+    let evs_before = events(&data);
+    let daily_before = evs_before
+        .iter()
+        .find(|e| e["type"] == "quest.finished" && e["data"]["quest"] == "616052ea3054fc0e2c24ce6e")
+        .unwrap();
+    assert!(daily_before["data"].get("reward_tpls").is_none());
+
+    // Upgrade season_overrides.json to v1.2 (with daily_templates) and run digest.
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("data/season_overrides.json"),
+        data.join("season_overrides.json"),
+    )
+    .unwrap();
+    let r2 = run_digest(&cfg(&logs, &data)).unwrap();
+    assert_eq!(r2.new_events, 0);
+    assert_eq!(r2.total_events, evs_before.len(), "backfill must not duplicate or drop events");
+
+    let snap: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    let dailies = snap["dailies"].as_array().unwrap();
+    assert_eq!(dailies.len(), 1);
+    assert_eq!(dailies[0]["trader"], "Jaeger");
+    assert_eq!(dailies[0]["status"], "completed");
+    let rewards = dailies[0]["rewards"].as_array().unwrap();
+    assert!(!rewards.is_empty(), "expected backfilled reward item names");
+
+    let cur_after = load_cursor(&data);
+    assert_eq!(cur_after.parser_version, PARSER_VERSION);
+    assert!(!cur_after.daily_templates_hash.is_empty());
+
+    // Subsequent digest is a no-op and preserves backfilled rewards.
+    let evs_after = fs::read(data.join("events.ndjson")).unwrap();
+    let r3 = run_digest(&cfg(&logs, &data)).unwrap();
+    assert_eq!(r3.new_events, 0);
+    assert_eq!(fs::read(data.join("events.ndjson")).unwrap(), evs_after);
+}
