@@ -2198,7 +2198,7 @@ fn v15_patch_manual_preserves_meta_name_and_heals_hex_manual_name() {
     assert!(q.get("unidentified").is_none());
 
     // 2. PATCH /api/manual on a fresh log quest must NOT persist raw hex key as manual.name.
-    let port = 47992u16;
+    let port = 47995u16;
     let logs = root.join("logs");
     fs::create_dir_all(&logs).unwrap();
     fs::write(data.join("manual.json"), serde_json::to_vec(&Manual::default()).unwrap()).unwrap();
