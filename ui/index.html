@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EFT HQ — Season 2</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">EFT&nbsp;HQ <span class="sub">Season 2 · UNTAR Control</span></div>
+  <div class="hstats">
+    <span id="h-level" title="PMC level">—</span>
+    <span id="h-mode" class="dim"></span>
+    <span id="h-health" class="health" title="Parser health">●</span>
+    <button id="refresh">↻ Refresh</button>
+  </div>
+</header>
+<nav>
+  <button data-view="next" class="on">Next Raid</button>
+  <button data-view="tasks">Task Cards</button>
+  <button data-view="radar">Keep Radar</button>
+  <button data-view="session">Session</button>
+</nav>
+<main>
+  <section id="view-next" class="view on">
+    <div id="map-list"></div>
+    <div id="loadout" class="panel hidden"></div>
+  </section>
+  <section id="view-tasks" class="view">
+    <div id="task-list"></div>
+  </section>
+  <section id="view-radar" class="view">
+    <input id="radar-q" type="search" placeholder="Search items to keep…">
+    <div id="radar-list"></div>
+  </section>
+  <section id="view-session" class="view">
+    <div id="session-body"></div>
+  </section>
+</main>
+<footer id="foot" class="dim"></footer>
+<script src="/app.js"></script>
+</body>
+</html>
