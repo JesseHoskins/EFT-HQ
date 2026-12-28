@@ -460,7 +460,9 @@ pub fn infer_map_from_objectives(objectives: &[String]) -> Option<&'static str> 
                 // Reject exclusions right before the map name (e.g. "excluding Factory", "(excluding Factory)").
                 let before = low[..pos].trim_end();
                 let before_words: Vec<&str> = before.split_whitespace().collect();
-                let strip_p = |w: &str| w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                fn strip_p(w: &str) -> &str {
+                    w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                }
                 let last_word = strip_p(before_words.last().copied().unwrap_or(""));
                 let prev_word = strip_p(
                     before_words
