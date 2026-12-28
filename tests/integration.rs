@@ -2148,3 +2148,110 @@ fn v15_ready_to_turn_in_seasonal_and_tiebreak() {
     let alpha_idx = qs.iter().position(|q| q["name"] == "Alpha").unwrap();
     assert!(bravo_idx < alpha_idx, "expected Bravo (unlocks=1) before Alpha (unlocks=0) on LEV tie");
 }
+
+#[test]
+fn v15_patch_manual_preserves_meta_name_and_heals_hex_manual_name() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    // 1. Existing manual.json entry with name == hex key must heal to meta name.
+    let root = tmpdir("v15-hexheal");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let qid = "59c9392986f7742f6923add2";
+    let meta_json = json!({
+        "version": 2,
+        "quests": {
+            qid: { "name": "Aid Stations", "trader": "Therapist", "requires": [] }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        qid.into(),
+        ManualQuest {
+            name: Some(qid.into()),
+            tstate: Some("turnin".into()),
+            updated_utc: Some("2026-12-28T20:00:00Z".into()),
+            ..Default::default()
+        },
+    );
+    let events = vec![Event {
+        id: "e1".into(),
+        v: 1,
+        ts: 1798480000,
+        kind: "quest.started".into(),
+        session: Some("S1".into()),
+        data: json!({"quest": qid}),
+    }];
+    let snap = build_snapshot(&events, &manual, &meta, &Cursor::default());
+    let q = snap["quests"].as_array().unwrap().iter().find(|x| x["key"] == qid).unwrap();
+    assert_eq!(q["name"], "Aid Stations");
+    assert_eq!(q["tstate"], "turnin");
+    assert_eq!(q["ready_to_turn_in"], true);
+    assert!(q.get("unidentified").is_none());
+
+    // 2. PATCH /api/manual on a fresh log quest must NOT persist raw hex key as manual.name.
+    let port = 47992u16;
+    let logs = root.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(data.join("manual.json"), serde_json::to_vec(&Manual::default()).unwrap()).unwrap();
+    fs::write(
+        data.join("events.ndjson"),
+        format!("{}\n", serde_json::to_string(&events[0]).unwrap()),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = KillOnDrop(child);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/snapshot", None)) {
+            Ok(_) => break,
+            Err(_) => {
+                assert!(Instant::now() < deadline, "server did not come up");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+    let body = format!(r#"{{"key":"{}","tstate":"turnin"}}"#, qid);
+    let (status, resp) = http(port, "PATCH", "/api/manual", Some(&body));
+    assert_eq!(status, 200);
+    let patched_snap: Value = serde_json::from_str(&resp).unwrap();
+    let pq = patched_snap["quests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == qid)
+        .unwrap();
+    assert_eq!(pq["name"], "Aid Stations");
+    assert_eq!(pq["tstate"], "turnin");
+    assert_eq!(pq["ready_to_turn_in"], true);
+    assert!(pq.get("unidentified").is_none());
+
+    let saved_manual: Value = serde_json::from_slice(&fs::read(data.join("manual.json")).unwrap()).unwrap();
+    assert!(
+        saved_manual["quests"][qid]["name"].is_null(),
+        "PATCH /api/manual must not persist raw hex key as name, got: {:?}",
+        saved_manual["quests"][qid]["name"]
+    );
+}

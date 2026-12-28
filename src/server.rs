@@ -189,9 +189,6 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
         if let Some(n) = body.get("note").and_then(|v| v.as_str()) {
             e.note = Some(n.to_string());
         }
-        if e.name.is_none() {
-            e.name = Some(key.clone());
-        }
         e.updated_utc = Some(now);
         e.source = Some("ui".to_string());
     }

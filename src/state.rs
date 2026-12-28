@@ -1100,8 +1100,14 @@ pub fn build_snapshot_with_anchors(
                 continue;
             };
         let _ = log_ts;
-        let name = m.manual.as_ref().and_then(|q| q.name.clone())
+        let manual_name = m
+            .manual
+            .as_ref()
+            .and_then(|q| q.name.clone())
+            .filter(|n| !n.trim().is_empty() && n != key && !parser::is_24hex(n));
+        let name = manual_name
             .or_else(|| qmeta_ref.and_then(|q| (!q.name.is_empty()).then(|| q.name.clone())))
+            .or_else(|| m.manual.as_ref().and_then(|q| q.name.clone()).filter(|n| !n.trim().is_empty()))
             .unwrap_or_else(|| key.clone());
         let trader = m.log.as_ref().and_then(|x| x.2.clone())
             .and_then(|tid| meta.trader_name(&tid).map(|s| s.to_string()))
