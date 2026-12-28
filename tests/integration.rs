@@ -1005,10 +1005,10 @@ fn v11_a3_raid_dedupe_keeps_richest() {
     let raids = snap["raids"].as_array().unwrap();
     assert_eq!(raids.len(), 2);
     let streets = raids.iter().find(|r| r["map"] == "Streets of Tarkov").unwrap();
-    assert_eq!(streets["side"], "PMC");
+    assert!(streets.get("side").is_none());
     assert_eq!(streets["duration_s"], 600);
     let customs = raids.iter().find(|r| r["map"] == "Customs").unwrap();
-    assert_eq!(customs["side"], "Scav");
+    assert!(customs.get("side").is_none());
     assert_eq!(customs["duration_s"], 500);
 }
 
@@ -1926,4 +1926,225 @@ fn v13_dedupe_seed_slug_into_hex_log_quest() {
     assert_eq!(rr["source"], "log");
     assert_eq!(rr["pct"], 42);
     assert_eq!(rr["note"], "Intel in SUV");
+}
+
+#[test]
+fn v15_no_side_emitted_and_raid_duration_never_borrows() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::state::{build_snapshot, Cursor, Manual};
+    use serde_json::json;
+
+    let ev = |id: &str, sess: &str, ts: i64, kind: &str, data: Value| Event {
+        id: id.into(),
+        v: 1,
+        ts,
+        kind: kind.into(),
+        session: Some(sess.into()),
+        data,
+    };
+
+    // Parser must never emit `side` on raid.started even when GameStarting precedes GameStarted.
+    let raw_app = "2099-02-01 10:00:00.000|1.4.0.0.1|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Location: bigmap, shortId: ABC123'\n\
+                   2099-02-01 10:00:10.000|1.4.0.0.1|Info|application|GameStarting:1.0 real:1.0\n\
+                   2099-02-01 10:00:25.000|1.4.0.0.1|Info|application|GameStarted:2.0 real:2.0\n";
+    let mut pending = eft_hq::parser::PendingRaid::default();
+    let mut seen = std::collections::HashSet::new();
+    let parsed = eft_hq::parser::parse_application("s", "app", 0, raw_app.as_bytes(), 0, &mut pending, &mut seen);
+    assert_eq!(parsed.events.len(), 1);
+    assert!(parsed.events[0].data.get("side").is_none(), "parser must not emit side");
+    assert!(parsed.events[0].data.get("inferred").is_none(), "parser must not emit inferred");
+
+    // Raids lacking disconnects/match_overs must get duration_s = null instead of borrowing
+    // from a later raid's connect/disconnect, another session, or a >1h orphaned match_over.
+    let events = vec![
+        // Session S1: Raid 1 lacks disconnect; Raid 2 connects & disconnects normally.
+        ev("s1_r1", "S1", 1000, "raid.started", json!({"map": "Ground Zero"})),
+        // Orphaned match_over AFTER Raid 2's net.connect must NOT be stolen by Raid 1.
+        ev("s1_c2", "S1", 2000, "net.connect", json!({})),
+        ev("s1_r2", "S1", 2100, "raid.started", json!({"map": "Customs", "short_id": "R2"})),
+        ev("s1_dc2", "S1", 2800, "net.disconnect", json!({})),
+        // Session S2: single raid with no end signal at all; Session S3 has an end signal.
+        ev("s2_r1", "S2", 3000, "raid.started", json!({"map": "Woods", "short_id": "W1"})),
+        ev("s3_mo", "S3", 3600, "raid.match_over", json!({})),
+        // Session S4: single raid whose only match_over is 90m later (>1h cap) -> null.
+        ev("s4_r1", "S4", 10000, "raid.started", json!({"map": "Shoreline", "short_id": "SH1"})),
+        ev("s4_mo", "S4", 10000 + 5400, "raid.match_over", json!({})),
+        // Session S5: reconnect mid-raid with net.connect between disconnect and reconnect still pairs.
+        ev("s5_c1", "S5", 20000, "net.connect", json!({})),
+        ev("s5_r1", "S5", 20100, "raid.started", json!({"map": "Reserve", "short_id": "RE1"})),
+        ev("s5_dc1", "S5", 20300, "net.disconnect", json!({})),
+        ev("s5_c2", "S5", 20350, "net.connect", json!({})),
+        ev("s5_rc", "S5", 20400, "raid.reconnected", json!({"short_id": "RE1"})),
+        ev("s5_dc2", "S5", 21000, "net.disconnect", json!({})),
+        // Session S6: raid 1 has NO end signal, followed by an orphaned disconnect right after raid 2's net.connect
+        ev("s6_r1", "S6", 30000, "raid.started", json!({"map": "Interchange", "short_id": "IN1"})),
+        ev("s6_c2", "S6", 31000, "net.connect", json!({})),
+        ev("s6_dc_orphan", "S6", 31050, "net.disconnect", json!({})),
+        ev("s6_r2", "S6", 31100, "raid.started", json!({"map": "Factory", "short_id": "FA1"})),
+    ];
+
+    let snap = build_snapshot(&events, &Manual::default(), &Meta::default(), &Cursor::default());
+    let raids = snap["raids"].as_array().unwrap();
+    assert_eq!(snap["health"]["raids_parsed"], 7);
+    assert!(raids.iter().all(|r| r.get("side").is_none()), "snapshot raids must not emit side");
+    let dur = |map: &str| raids.iter().find(|r| r["map"] == map).unwrap()["duration_s"].clone();
+    assert_eq!(dur("Ground Zero"), Value::Null);
+    assert_eq!(dur("Customs"), json!(700));
+    assert_eq!(dur("Woods"), Value::Null);
+    assert_eq!(dur("Shoreline"), Value::Null);
+    assert_eq!(dur("Reserve"), json!(900));
+    assert_eq!(dur("Interchange"), Value::Null);
+    assert_eq!(dur("Factory"), Value::Null);
+}
+
+#[test]
+fn v15_item_index_stacks_needs_and_includes_safe_to_sell() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v15-items");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 2,
+        "quests": {
+            "111111111111111111111111": {
+                "name": "Dressed to Kill",
+                "trader": "Ragman",
+                "fir_items": [{ "item": "aaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ushanka", "count": 2 }],
+                "requires": []
+            },
+            "222222222222222222222222": {
+                "name": "Fall Ailment",
+                "trader": "Therapist",
+                "fir_items": [{ "item": "aaaaaaaaaaaaaaaaaaaaaaaa", "name": "Ushanka", "count": 3 }],
+                "requires": []
+            }
+        },
+        "items": {
+            "aaaaaaaaaaaaaaaaaaaaaaaa": "Ushanka",
+            "bbbbbbbbbbbbbbbbbbbbbbbb": "Bolts",
+            "cccccccccccccccccccccccc": "Mystery Trinket",
+            "dddddddddddddddddddddddd": "Custom Hat"
+        },
+        "item_icons": {
+            "aaaaaaaaaaaaaaaaaaaaaaaa": "https://assets.tarkov.dev/aaaaaaaaaaaaaaaaaaaaaaaa-icon.webp",
+            "bbbbbbbbbbbbbbbbbbbbbbbb": "https://assets.tarkov.dev/bbbbbbbbbbbbbbbbbbbbbbbb-icon.webp",
+            "dddddddddddddddddddddddd": "https://assets.tarkov.dev/custom-hat-icon.webp"
+        },
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "111111111111111111111111".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "222222222222222222222222".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    assert_eq!(snap["item_icon_base"], "https://assets.tarkov.dev/");
+    let idx = snap["item_index"].as_array().unwrap();
+    assert_eq!(idx.len(), 4);
+
+    // Safe-to-sell item with standard icon is compact [id, name]
+    let bolts = idx.iter().find(|r| r[1] == "Bolts").unwrap();
+    assert_eq!(bolts.as_array().unwrap().len(), 2);
+
+    // Item with missing icon emits empty string ""
+    let mystery = idx.iter().find(|r| r[1] == "Mystery Trinket").unwrap();
+    assert_eq!(mystery[2], "");
+
+    // Item with non-standard icon emits explicit URL
+    let custom = idx.iter().find(|r| r[1] == "Custom Hat").unwrap();
+    assert_eq!(custom[2], "https://assets.tarkov.dev/custom-hat-icon.webp");
+
+    // Ushanka stacks both quests into needs[] with null default icon marker
+    let ushanka = idx.iter().find(|r| r[1] == "Ushanka").unwrap();
+    assert!(ushanka[2].is_null());
+    let needs = ushanka[3].as_array().unwrap();
+    assert_eq!(needs.len(), 2);
+    assert_eq!(needs[0]["quest"], "Dressed to Kill");
+    assert_eq!(needs[0]["count"], 2);
+    assert_eq!(needs[1]["quest"], "Fall Ailment");
+    assert_eq!(needs[1]["count"], 3);
+}
+
+#[test]
+fn v15_ready_to_turn_in_seasonal_and_tiebreak() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v15-turnin");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 2,
+        "quests": {
+            "111111111111111111111111": { "name": "Alpha", "requires": [] },
+            "222222222222222222222222": { "name": "Bravo", "requires": [] },
+            "333333333333333333333333": { "name": "Bravo Child", "requires": ["222222222222222222222222"] },
+            "444444444444444444444444": { "name": "Done Quest", "requires": [] }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    let overrides_json = json!({
+        "daily_templates": [],
+        "quests": {
+            "555555555555555555555555": { "name": "Seasonal Event", "objectives": ["Hand over 1 thing"] }
+        },
+        "traders": {}
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::write(data.join("season_overrides.json"), serde_json::to_vec(&overrides_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    // (a) manual "turnin" state
+    manual.quests.insert(
+        "111111111111111111111111".into(),
+        ManualQuest { state: Some("active".into()), tstate: Some("turnin".into()), ..Default::default() },
+    );
+    // (b) explicit active with tracked progress complete (pct=100)
+    manual.quests.insert(
+        "222222222222222222222222".into(),
+        ManualQuest { state: Some("active".into()), pct: Some(100), ..Default::default() },
+    );
+    // completed quest is NOT ready_to_turn_in
+    manual.quests.insert(
+        "444444444444444444444444".into(),
+        ManualQuest { state: Some("completed".into()), pct: Some(100), ..Default::default() },
+    );
+    // seasonal quest (from season_overrides only)
+    manual.quests.insert(
+        "555555555555555555555555".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let qs = snap["quests"].as_array().unwrap();
+    let find_q = |name: &str| qs.iter().find(|q| q["name"] == name).unwrap();
+
+    assert_eq!(find_q("Alpha")["ready_to_turn_in"], true);
+    assert_eq!(find_q("Bravo")["state"], "active");
+    assert_eq!(find_q("Bravo")["ready_to_turn_in"], true);
+    assert_eq!(find_q("Done Quest")["ready_to_turn_in"], false);
+    assert_eq!(find_q("Seasonal Event")["is_seasonal"], true);
+    assert!(find_q("Alpha").get("is_seasonal").is_none());
+
+    // Tie-break at equal leverage: Bravo (unlocks=1) must precede Alpha (unlocks=0).
+    let bravo_idx = qs.iter().position(|q| q["name"] == "Bravo").unwrap();
+    let alpha_idx = qs.iter().position(|q| q["name"] == "Alpha").unwrap();
+    assert!(bravo_idx < alpha_idx, "expected Bravo (unlocks=1) before Alpha (unlocks=0) on LEV tie");
 }

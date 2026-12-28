@@ -339,6 +339,15 @@ impl Meta {
         self.crafts.iter().find(|c| c.product == item_id)
     }
 
+    pub fn all_items(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.items.iter()
+    }
+
+    pub fn has_meta_quest(&self, id: Option<&str>, key: &str) -> bool {
+        id.and_then(|i| self.quests.get(i)).is_some()
+            || self.slug_to_id.get(key).and_then(|i| self.quests.get(i)).is_some()
+    }
+
     pub fn all_quests(&self) -> impl Iterator<Item = (&String, &QuestMeta)> {
         self.quests.iter()
     }

@@ -1076,7 +1076,7 @@ pub fn build_snapshot_with_anchors(
                         if (ls == "completed" || ls == "failed") && mq.state.is_none() && mq.pct.is_none() {
                             (ls.clone(), if ls == "completed" { Some(100) } else { None }, "log", *lts)
                         } else {
-                            let st = if mq.pct.map(|p| p >= 100).unwrap_or(false) {
+                            let st = if mq.state.is_none() && mq.pct.map(|p| p >= 100).unwrap_or(false) {
                                 "completed".to_string()
                             } else {
                                 mq.state.clone().unwrap_or_else(|| "active".to_string())
@@ -1090,7 +1090,7 @@ pub fn build_snapshot_with_anchors(
                     (ls.clone(), if ls == "completed" { Some(100) } else { None }, "log", *lts)
                 }
             } else if let Some(mq) = &m.manual {
-                let st = if mq.pct.map(|p| p >= 100).unwrap_or(false) {
+                let st = if mq.state.is_none() && mq.pct.map(|p| p >= 100).unwrap_or(false) {
                     "completed".to_string()
                 } else {
                     mq.state.clone().unwrap_or_else(|| "active".to_string())
@@ -1277,6 +1277,12 @@ pub fn build_snapshot_with_anchors(
             })
             .unwrap_or_default();
         let qmeta = meta.resolve_quest(id_opt.as_deref(), &key);
+        let is_seasonal = is_unmapped || (qmeta.is_some() && !meta.has_meta_quest(id_opt.as_deref(), &key));
+        let pct_opt = q.get("pct").and_then(|v| v.as_i64());
+        let ready_to_turn_in = (state_str == "active" || state_str == "failed")
+            && !is_unmapped
+            && (matches!(tstate_opt.as_deref(), Some("turnin") | Some("turn_in"))
+                || pct_opt.map(|p| p >= 100).unwrap_or(false));
         let min_level = qmeta.as_ref().and_then(|qm| qm.min_level);
         let requires: Vec<String> = qmeta
             .as_ref()
@@ -1293,6 +1299,10 @@ pub fn build_snapshot_with_anchors(
 
         let obj = q.as_object_mut().unwrap();
         obj.insert("passive".into(), json!(passive));
+        obj.insert("ready_to_turn_in".into(), json!(ready_to_turn_in));
+        if is_seasonal {
+            obj.insert("is_seasonal".into(), json!(true));
+        }
 
         if is_unmapped {
             obj.insert("unmapped_seasonal".into(), json!(true));
@@ -1370,6 +1380,11 @@ pub fn build_snapshot_with_anchors(
                 }
             })
             .then_with(|| {
+                let ua = a.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0);
+                let ub = b.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0);
+                ub.cmp(&ua)
+            })
+            .then_with(|| {
                 a.get("name")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
@@ -1377,14 +1392,15 @@ pub fn build_snapshot_with_anchors(
             })
     });
 
-    // Raids: pair per session, per-raid net.disconnect fallback, max 3h duration,
-    // accounting for raid.reconnected as continuing the same raid.
-    const MAX_RAID_DURATION_S: i64 = 3 * 3600;
+    // Raids: pair strictly within each session using that raid's own start/end signals.
+    // Never span sessions, never borrow past the next raid's connect/start, and cap at 1h
+    // so orphaned match_overs/disconnects cannot create 1h-2.5h phantom durations.
+    const MAX_RAID_DURATION_S: i64 = 3600;
     let mut by_session: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
     for e in events {
         if matches!(
             e.kind.as_str(),
-            "raid.started" | "raid.reconnected" | "raid.match_over" | "net.disconnect"
+            "raid.started" | "raid.reconnected" | "raid.match_over" | "net.connect" | "net.disconnect"
         ) {
             by_session
                 .entry(e.session.as_deref().unwrap_or(""))
@@ -1393,13 +1409,19 @@ pub fn build_snapshot_with_anchors(
         }
     }
     // Dedupe raids by raid id (short_id), falling back to (session, start_ts, map),
-    // keeping the richest record (duration > known map > known side > outcome).
+    // keeping the richest record (duration > known map).
     let mut deduped: HashMap<String, (i64, u8, Value)> = HashMap::new();
     for (sess_key, sevs) in &by_session {
         let mut starts: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.started").collect();
         starts.sort_by_key(|e| e.ts);
         let mut reconnects: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.reconnected").collect();
         reconnects.sort_by_key(|e| e.ts);
+        let mut connects: Vec<i64> = sevs
+            .iter()
+            .filter(|e| e.kind == "net.connect")
+            .map(|e| e.ts)
+            .collect();
+        connects.sort();
         let mut match_overs: Vec<i64> = sevs
             .iter()
             .filter(|e| e.kind == "raid.match_over")
@@ -1416,7 +1438,7 @@ pub fn build_snapshot_with_anchors(
         let mut used_dc = vec![false; disconnects.len()];
         for (idx, s) in starts.iter().enumerate() {
             let hard_max = s.ts + MAX_RAID_DURATION_S;
-            let upper = match starts.get(idx + 1) {
+            let start_upper = match starts.get(idx + 1) {
                 Some(next) => hard_max.min(next.ts),
                 None => hard_max,
             };
@@ -1425,7 +1447,7 @@ pub fn build_snapshot_with_anchors(
                 .iter()
                 .filter(|r| {
                     r.ts >= s.ts
-                        && r.ts <= upper
+                        && r.ts <= start_upper
                         && match (s_sid, r.data.get("short_id").and_then(|v| v.as_str())) {
                             (Some(a), Some(b)) => a == b,
                             _ => true,
@@ -1433,10 +1455,15 @@ pub fn build_snapshot_with_anchors(
                 })
                 .map(|r| r.ts)
                 .max();
-            let min_dc_ts = last_reconnect.unwrap_or(s.ts);
+            let min_end_ts = last_reconnect.unwrap_or(s.ts);
+            let next_connect = connects
+                .iter()
+                .copied()
+                .find(|&c| c > min_end_ts && c <= start_upper);
+            let upper = next_connect.unwrap_or(start_upper);
             let mut dur = None;
             for (i, et) in match_overs.iter().enumerate() {
-                if !used_mo[i] && *et >= s.ts && *et <= upper {
+                if !used_mo[i] && *et >= min_end_ts && *et <= upper {
                     used_mo[i] = true;
                     dur = Some(et - s.ts);
                     break;
@@ -1444,7 +1471,7 @@ pub fn build_snapshot_with_anchors(
             }
             if dur.is_none() {
                 for (i, et) in disconnects.iter().enumerate() {
-                    if !used_dc[i] && *et >= min_dc_ts && *et <= upper {
+                    if !used_dc[i] && *et >= min_end_ts && *et <= upper {
                         used_dc[i] = true;
                         dur = Some(et - s.ts);
                         break;
@@ -1453,17 +1480,14 @@ pub fn build_snapshot_with_anchors(
             }
             let raw_map = s.data.get("map").and_then(|v| v.as_str()).unwrap_or("Unknown");
             let norm_map = parser::normalize_location(raw_map);
-            let side = s.data.get("side").and_then(|v| v.as_str()).unwrap_or("Unknown");
             let dedupe_key = match s_sid {
                 Some(sid) => format!("id:{}", sid),
                 None => format!("fb:{}|{}|{}", sess_key, s.ts, norm_map),
             };
-            let richness = (dur.is_some() as u8) * 4
-                + ((norm_map != "Unknown") as u8) * 2
-                + ((side != "Unknown") as u8);
+            let richness = (dur.is_some() as u8) * 2
+                + ((norm_map != "Unknown") as u8);
             let rec = json!({
                 "map": norm_map,
-                "side": side,
                 "start_utc": timeutil::iso(s.ts),
                 "duration_s": dur,
                 "outcome": Value::Null
@@ -1479,6 +1503,7 @@ pub fn build_snapshot_with_anchors(
     let mut paired_raids: Vec<(i64, Value)> = deduped.into_values().map(|(ts, _, v)| (ts, v)).collect();
     paired_raids.sort_by_key(|(ts, _)| *ts);
     paired_raids.reverse();
+    let raids_parsed = paired_raids.len();
     let mut raids: Vec<Value> = paired_raids.into_iter().map(|(_, v)| v).collect();
     raids.truncate(15);
 
@@ -1680,6 +1705,184 @@ pub fn build_snapshot_with_anchors(
         })
         .collect();
 
+    // Compact item_index: single source of truth for item search dropdown.
+    // Includes all items from tarkov-meta.json (deduped by lowercase name) plus any
+    // radar / live-quest FiR items absent from meta.items, with stacked quest needs.
+    const ITEM_ICON_BASE: &str = "https://assets.tarkov.dev/";
+    #[derive(Clone)]
+    struct ItemNeed {
+        quest: String,
+        count: i64,
+        ahead: bool,
+        blocked: bool,
+    }
+    let mut needs_by_id: HashMap<String, Vec<ItemNeed>> = HashMap::new();
+    let mut needs_fallback_names: HashMap<String, String> = HashMap::new();
+    let mut needs_fallback_icons: HashMap<String, String> = HashMap::new();
+    let mut record_need = |id: &str, name: &str, icon: &str, quest: &str, count: i64, ahead: bool, blocked: bool| {
+        if id.is_empty() || quest.is_empty() {
+            return;
+        }
+        let cnt = count.max(1);
+        let list = needs_by_id.entry(id.to_string()).or_default();
+        if let Some(ex) = list.iter_mut().find(|n| n.quest == quest) {
+            if cnt > ex.count {
+                ex.count = cnt;
+            }
+            if !ahead {
+                ex.ahead = false;
+            }
+            if blocked {
+                ex.blocked = true;
+            }
+        } else {
+            list.push(ItemNeed {
+                quest: quest.to_string(),
+                count: cnt,
+                ahead,
+                blocked,
+            });
+        }
+        if !name.is_empty() {
+            needs_fallback_names.entry(id.to_string()).or_insert_with(|| name.to_string());
+        }
+        if !icon.is_empty() {
+            needs_fallback_icons.entry(id.to_string()).or_insert_with(|| icon.to_string());
+        }
+    };
+    for r in &radar {
+        let id = r.get("item").and_then(|v| v.as_str()).unwrap_or("");
+        let name = r.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+        let icon = r.get("icon").and_then(|v| v.as_str()).unwrap_or("");
+        let quest = r.get("quest").and_then(|v| v.as_str()).unwrap_or("");
+        let count = r.get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+        let ahead = r.get("ahead").and_then(|v| v.as_bool()).unwrap_or(false);
+        record_need(id, name, icon, quest, count, ahead, false);
+    }
+    for q in &quest_list {
+        let st = q.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        if st != "active" && st != "failed" {
+            continue;
+        }
+        if q.get("unmapped_seasonal").and_then(|v| v.as_bool()) == Some(true)
+            || q.get("unidentified").and_then(|v| v.as_bool()) == Some(true)
+        {
+            continue;
+        }
+        let quest_name = q.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let blocked = q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
+            || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked");
+        if let Some(firs) = q.get("fir_items").and_then(|v| v.as_array()) {
+            for fv in firs {
+                let id = fv.get("item").and_then(|v| v.as_str()).unwrap_or("");
+                let name = fv.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                let icon = fv.get("icon").and_then(|v| v.as_str()).unwrap_or("");
+                let count = fv.get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+                record_need(id, name, icon, quest_name, count, false, blocked);
+            }
+        }
+    }
+
+    // Dedupe meta items by lowercase name, preferring: has_needs > has_icon > smallest id.
+    let mut best_by_name: HashMap<String, (String, String)> = HashMap::new();
+    let consider_item = |best: &mut HashMap<String, (String, String)>, id: &str, name: &str| {
+        if name.trim().is_empty() {
+            return;
+        }
+        let low = name.to_ascii_lowercase();
+        let has_needs = needs_by_id.contains_key(id);
+        let has_icon = meta.item_icon(id).is_some() || needs_fallback_icons.contains_key(id);
+        let rank = (has_needs, has_icon);
+        match best.get(&low) {
+            Some((old_id, _)) => {
+                let old_needs = needs_by_id.contains_key(old_id.as_str());
+                let old_icon = meta.item_icon(old_id).is_some() || needs_fallback_icons.contains_key(old_id.as_str());
+                let old_rank = (old_needs, old_icon);
+                if rank > old_rank || (rank == old_rank && id < old_id.as_str()) {
+                    best.insert(low, (id.to_string(), name.to_string()));
+                }
+            }
+            None => {
+                best.insert(low, (id.to_string(), name.to_string()));
+            }
+        }
+    };
+    for (id, name) in meta.all_items() {
+        consider_item(&mut best_by_name, id, name);
+    }
+    for (id, name) in &needs_fallback_names {
+        consider_item(&mut best_by_name, id, name);
+    }
+    // Also merge needs from duplicate-named item IDs onto the chosen canonical entry.
+    let mut merged_needs: HashMap<String, Vec<ItemNeed>> = HashMap::new();
+    for (id, list) in &needs_by_id {
+        let name = meta
+            .item_name(id)
+            .or_else(|| needs_fallback_names.get(id).map(|s| s.as_str()))
+            .unwrap_or(id);
+        let target_id = best_by_name
+            .get(&name.to_ascii_lowercase())
+            .map(|(cid, _)| cid.as_str())
+            .unwrap_or(id.as_str());
+        let dst = merged_needs.entry(target_id.to_string()).or_default();
+        for n in list {
+            if let Some(ex) = dst.iter_mut().find(|x| x.quest == n.quest) {
+                if n.count > ex.count {
+                    ex.count = n.count;
+                }
+                if !n.ahead {
+                    ex.ahead = false;
+                }
+                if n.blocked {
+                    ex.blocked = true;
+                }
+            } else {
+                dst.push(n.clone());
+            }
+        }
+    }
+    let mut item_entries: Vec<(String, String, String)> = best_by_name
+        .into_iter()
+        .map(|(low, (id, name))| (low, id, name))
+        .collect();
+    item_entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let item_index: Vec<Value> = item_entries
+        .into_iter()
+        .map(|(_, id, name)| {
+            let icon_opt = meta
+                .item_icon(&id)
+                .or_else(|| needs_fallback_icons.get(&id).map(|s| s.as_str()))
+                .or_else(|| meta.item_icon_by_name(&name));
+            let expected_icon = format!("{}{}-icon.webp", ITEM_ICON_BASE, id);
+            let icon_val: Option<Value> = match icon_opt {
+                Some(url) if url == expected_icon => None,
+                Some(url) => Some(json!(url)),
+                None => Some(json!("")),
+            };
+            let mut needs = merged_needs.remove(&id).unwrap_or_default();
+            needs.sort_by(|a, b| a.ahead.cmp(&b.ahead).then_with(|| a.quest.cmp(&b.quest)));
+            if needs.is_empty() {
+                match icon_val {
+                    None => json!([id, name]),
+                    Some(iv) => json!([id, name, iv]),
+                }
+            } else {
+                let needs_json: Vec<Value> = needs
+                    .into_iter()
+                    .map(|n| {
+                        json!({
+                            "quest": n.quest,
+                            "count": n.count,
+                            "ahead": n.ahead,
+                            "blocked": n.blocked
+                        })
+                    })
+                    .collect();
+                json!([id, name, icon_val.unwrap_or(Value::Null), needs_json])
+            }
+        })
+        .collect();
+
     let mut snap = json!({
         "v": 1,
         "generated_utc": timeutil::iso(timeutil::now()),
@@ -1693,17 +1896,20 @@ pub fn build_snapshot_with_anchors(
         "signals": signals,
         "radar": radar,
         "item_icons": item_icons_map,
+        "item_icon_base": ITEM_ICON_BASE,
+        "item_index": item_index,
         "health": {
             "game_version": cursor.game_version,
             "parse_errors": cursor.parse_errors,
             "parse_errors_by_kind": cursor.parse_errors_by_kind,
             "unknown_template_ids": unknown,
-            "last_event_utc": if last_event_ts > 0 { json!(timeutil::iso(last_event_ts)) } else { Value::Null }
+            "last_event_utc": if last_event_ts > 0 { json!(timeutil::iso(last_event_ts)) } else { Value::Null },
+            "raids_parsed": raids_parsed
         }
     });
 
     // Enforce the 512 KB safety cap with staged trims.
-    for stage in 0..5 {
+    for stage in 0..6 {
         if serde_json::to_vec(&snap).map(|v| v.len()).unwrap_or(0) <= 512_000 {
             break;
         }
@@ -1759,9 +1965,15 @@ pub fn build_snapshot_with_anchors(
                     }
                 }
             }
-            _ => {
+            4 => {
                 if let Some(r) = snap.get_mut("radar").and_then(|v| v.as_array_mut()) {
                     r.truncate(15);
+                }
+            }
+            _ => {
+                // Last resort: drop zero-need entries from item_index so needed items survive.
+                if let Some(idx) = snap.get_mut("item_index").and_then(|v| v.as_array_mut()) {
+                    idx.retain(|row| row.as_array().map(|a| a.len() >= 4).unwrap_or(false));
                 }
             }
         }

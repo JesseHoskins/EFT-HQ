@@ -582,7 +582,6 @@ pub struct PendingRaid {
     pub short_id: Option<String>,
     pub map: Option<String>,
     pub scene_map: Option<String>,
-    pub starting_ts: Option<i64>,
 }
 
 pub struct LineOutcome {
@@ -670,15 +669,7 @@ pub fn parse_application(
             }
             pending.short_id = short_id;
             pending.map = map.or_else(|| pending.scene_map.clone());
-            pending.starting_ts = None;
-        } else if msg.contains("GameStarting:") {
-            pending.starting_ts = Some(ts);
         } else if msg.contains("GameStarted:") {
-            let side = match pending.starting_ts {
-                Some(t0) if ts - t0 > 3 => "PMC",
-                Some(_) => "Scav",
-                None => "Unknown",
-            };
             let mut d = Map::new();
             if let Some(sid) = &pending.short_id {
                 d.insert("short_id".into(), json!(sid));
@@ -687,10 +678,7 @@ pub fn parse_application(
                 "map".into(),
                 json!(pending.map.clone().or_else(|| pending.scene_map.clone()).unwrap_or_else(|| "Unknown".into())),
             );
-            d.insert("side".into(), json!(side));
-            d.insert("inferred".into(), json!(true));
             events.push(make_event(session, file, off, ts, "raid.started", Value::Object(d)));
-            pending.starting_ts = None;
             pending.map = None;
             pending.short_id = None;
         }
