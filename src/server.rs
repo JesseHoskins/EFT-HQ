@@ -1,0 +1,120 @@
+//! serve mode: tiny_http on 127.0.0.1 only. The localhost binding is the
+//! security boundary — no auth, no other interface is ever bound.
+
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tiny_http::{Header, Method, Response, Server};
+
+use crate::meta::Meta;
+use crate::state::{self, Config};
+use crate::timeutil;
+
+const INDEX: &str = include_str!("../ui/index.html");
+const CSS: &str = include_str!("../ui/style.css");
+const JS: &str = include_str!("../ui/app.js");
+
+fn header(ct: &str) -> Header {
+    Header::from_bytes(&b"Content-Type"[..], ct.as_bytes()).unwrap()
+}
+
+fn json_response(status: u16, v: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(serde_json::to_vec(v).unwrap())
+        .with_header(header("application/json"))
+        .with_status_code(status)
+}
+
+fn text_response(status: u16, ct: &str, body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(body.as_bytes().to_vec())
+        .with_header(header(ct))
+        .with_status_code(status)
+}
+
+fn rebuild_snapshot(cfg: &Config) -> Value {
+    let events = state::load_events(&cfg.data_dir);
+    let manual = state::load_manual(&cfg.data_dir);
+    let meta = Meta::load(&cfg.data_dir);
+    let cursor = state::load_cursor(&cfg.data_dir);
+    let snap = state::build_snapshot(&events, &manual, &meta, &cursor);
+    let _ = state::write_snapshot(&cfg.data_dir, &snap);
+    snap
+}
+
+fn current_snapshot(cfg: &Config) -> Value {
+    let s = state::load_snapshot(&cfg.data_dir);
+    if s.get("v").is_some() {
+        s
+    } else {
+        rebuild_snapshot(cfg)
+    }
+}
+
+fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
+    let key = body.get("key").and_then(|v| v.as_str()).ok_or("missing key")?.to_string();
+    let mut manual = state::load_manual(&cfg.data_dir);
+    let now = timeutil::iso(timeutil::now());
+    {
+        let e = manual.quests.entry(key.clone()).or_default();
+        if let Some(d) = body.get("delta").and_then(|v| v.as_i64()) {
+            let cur = e.pct.unwrap_or(0);
+            e.pct = Some((cur + d).clamp(0, 100));
+            e.state = Some(if e.pct == Some(100) { "completed" } else { "active" }.to_string());
+        }
+        if let Some(p) = body.get("pct").and_then(|v| v.as_i64()) {
+            e.pct = Some(p.clamp(0, 100));
+            e.state = Some(if e.pct == Some(100) { "completed" } else { "active" }.to_string());
+        }
+        if let Some(done) = body.get("done").and_then(|v| v.as_bool()) {
+            e.pct = Some(if done { 100 } else { 0 });
+            e.state = Some(if done { "completed" } else { "active" }.to_string());
+        }
+        if let Some(n) = body.get("note").and_then(|v| v.as_str()) {
+            e.note = Some(n.to_string());
+        }
+        if e.name.is_none() {
+            e.name = Some(key.clone());
+        }
+        e.updated_utc = Some(now);
+        e.source = Some("ui".to_string());
+    }
+    state::save_manual(&cfg.data_dir, &manual).map_err(|e| e.to_string())?;
+    Ok(rebuild_snapshot(cfg))
+}
+
+pub fn serve(cfg: Config) -> Result<(), String> {
+    let addr = format!("127.0.0.1:{}", cfg.port);
+    let server = Server::http(&addr).map_err(|e| format!("bind {} failed: {}", addr, e))?;
+    let server = Arc::new(server);
+    println!("eft-hq serving on http://{} (data: {})", addr, cfg.data_dir.display());
+    for mut req in server.incoming_requests() {
+        let method = req.method().clone();
+        let url = req.url().split('?').next().unwrap_or("/").to_string();
+        let resp = match (method, url.as_str()) {
+            (Method::Get, "/") | (Method::Get, "/index.html") => {
+                text_response(200, "text/html; charset=utf-8", INDEX)
+            }
+            (Method::Get, "/style.css") => text_response(200, "text/css; charset=utf-8", CSS),
+            (Method::Get, "/app.js") => text_response(200, "text/javascript; charset=utf-8", JS),
+            (Method::Get, "/api/snapshot") => json_response(200, &current_snapshot(&cfg)),
+            (Method::Post, "/api/refresh") => match state::run_digest(&cfg) {
+                Ok(_) => json_response(200, &current_snapshot(&cfg)),
+                Err(e) => json_response(500, &json!({ "error": e })),
+            },
+            (Method::Patch, "/api/manual") => {
+                let mut body = String::new();
+                let parsed = req
+                    .as_reader()
+                    .read_to_string(&mut body)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| serde_json::from_str::<Value>(&body).map_err(|e| e.to_string()));
+                match parsed.and_then(|b| patch_manual(&cfg, &b)) {
+                    Ok(snap) => json_response(200, &snap),
+                    Err(e) => json_response(400, &json!({ "error": e })),
+                }
+            }
+            (Method::Get, "/favicon.ico") => text_response(404, "text/plain", ""),
+            _ => json_response(404, &json!({ "error": "not found" })),
+        };
+        let _ = req.respond(resp);
+    }
+    Ok(())
+}
