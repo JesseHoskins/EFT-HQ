@@ -168,6 +168,21 @@ function questDisplayName(q) {
   return isUnidentifiedQuest(q) ? "Unidentified seasonal task" : String(q.name || "");
 }
 
+function shortQuestId(q) {
+  const raw = String(
+    q?.id ||
+      (HEX24_RE.test(String(q?.name || "")) ? q.name : "") ||
+      (HEX24_RE.test(String(q?.key || "")) ? q.key : "") ||
+      q?.short_id ||
+      q?.name ||
+      ""
+  );
+  if (raw.length > 11) {
+    return `${raw.slice(0, 6)}\u2026${raw.slice(-4)}`;
+  }
+  return raw;
+}
+
 function mapAccentStyle(mapName) {
   const a = MAP_ACCENTS[mapName] || MAP_ACCENTS["Any / Unknown"];
   return `--map-accent:${a.edge};--map-accent-text:${a.text}`;
@@ -669,11 +684,11 @@ function renderUnidentifiedSection(idPrefix) {
   const sorted = [...unids].sort((a, b) => {
     const ta = a.started_utc || "";
     const tb = b.started_utc || "";
-    return tb.localeCompare(ta) || String(a.short_id || a.name).localeCompare(String(b.short_id || b.name));
+    return tb.localeCompare(ta) || shortQuestId(a).localeCompare(shortQuestId(b));
   });
   const rowsHtml = unidOpen
     ? `<div class="unid-body">${sorted.map((q) => {
-        const sid = q.short_id || String(q.id || q.name).slice(0, 6);
+        const sid = shortQuestId(q);
         const picked = q.started_utc ? `picked up ${fmtLocalDateTime(q.started_utc)}` : "pickup time unknown";
         return `<div class="unid-row">
           <span class="unid-trader">${q.trader ? renderTraderBadge(q.trader) : `<span class="faint">Unknown trader</span>`}</span>
@@ -696,15 +711,23 @@ function renderDailiesSection() {
   if (!dailies.length) return "";
   const rowsHtml = dailiesOpen
     ? `<div class="daily-body">${dailies.map((d) => {
-        const accepted = d.started_utc ? fmtLocalDateTime(d.started_utc) : "—";
+        const trader = d.trader || "Unknown";
+        const label = `Daily — ${trader}`;
+        const labelHtml = trader !== "Unknown"
+          ? `<span class="trader-badge">${renderTraderDot(trader)}<span>${esc(label)}</span></span>`
+          : `<span class="faint">${esc(label)}</span>`;
+        const timeParts = [];
+        if (d.started_utc) timeParts.push(`Accepted ${fmtLocalDateTime(d.started_utc)}`);
+        if (d.finished_utc) timeParts.push(`Finished ${fmtLocalDateTime(d.finished_utc)}`);
+        const times = timeParts.length ? timeParts.join(" · ") : "—";
         const status = String(d.status || "active");
         const statusCls = status === "completed" ? "daily-done" : status === "failed" ? "daily-failed" : "daily-active";
         const rewards = Array.isArray(d.rewards) && d.rewards.length
           ? d.rewards.map(esc).join(", ")
           : `<span class="faint">No item rewards</span>`;
         return `<div class="daily-row">
-          <span class="daily-trader">${d.trader && d.trader !== "Unknown" ? renderTraderBadge(d.trader) : `<span class="faint">${esc(d.trader || "Unknown")}</span>`}</span>
-          <span class="daily-time num">${esc(accepted)}</span>
+          <span class="daily-trader">${labelHtml}</span>
+          <span class="daily-time num">${esc(times)}</span>
           <span class="daily-status ${statusCls}">${esc(status)}</span>
           <span class="daily-rewards">${rewards}</span>
         </div>`;
