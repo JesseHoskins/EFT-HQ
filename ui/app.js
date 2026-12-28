@@ -718,13 +718,12 @@ async function patchManual(key, body, optimisticFn, revertFn) {
     });
     S = nextSnap;
     showError("");
-    render();
   } catch (err) {
     if (revertFn) revertFn();
     showError(`Save failed: ${err.message}`);
-    render();
   } finally {
     pendingKeys.delete(key);
+    render();
   }
 }
 
@@ -767,16 +766,15 @@ async function patchNeedRep(trader, nextVal) {
     });
     S = nextSnap;
     showError("");
-    render();
   } catch (err) {
     if (entry) {
       entry.need_rep = prevNeed;
       entry.override = prevOverride;
     }
     showError(`Rep toggle failed: ${err.message}`);
-    render();
   } finally {
     pendingRepTraders.delete(trader);
+    render();
   }
 }
 
@@ -822,7 +820,7 @@ function renderRepToggleBar() {
         `${trader}: ${isOn ? "Need Rep ON" : "Need Rep OFF"}`,
         isJaeger ? "Always ON by default (Jaeger)" : isAuto ? "Auto ON (within 3 levels)" : "Auto OFF",
       ];
-      if (hasOverride) tipParts.push("Manual override (Shift+click or × to reset)");
+      if (hasOverride) tipParts.push("Manual override (Shift+click or ↺ to reset)");
       const cls = [
         "rep-chip",
         isOn ? "on" : "",
