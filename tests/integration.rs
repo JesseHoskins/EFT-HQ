@@ -33,9 +33,14 @@ fn fixture_logs() -> PathBuf {
 
 fn seed_data(dst: &Path) {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
-    for f in ["manual.json", "season_overrides.json", "tarkov-meta.json"] {
+    for f in ["manual.json", "season_overrides.json"] {
         fs::copy(src.join(f), dst.join(f)).unwrap();
     }
+    // Meta comes from a small committed fixture (the 26 dataset quests the
+    // Dec 27 session references) — the full data/tarkov-meta.json is a
+    // generated cache and is not in the repo.
+    let meta = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture-meta/tarkov-meta.json");
+    fs::copy(meta, dst.join("tarkov-meta.json")).unwrap();
 }
 
 fn cfg(logs: &Path, data: &Path) -> Config {
