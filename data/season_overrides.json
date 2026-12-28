@@ -1,1 +1,63 @@
-{"quests":{"decapitate-the-hydra":{"map":null,"name":"Decapitate the Hydra","next":null,"objectives":["Eliminate any 3 bosses"],"trader":"Peacekeeper"},"lay-the-cable":{"map":"Interchange","name":"Lay the Cable","next":"rerouting","objectives":["Stash an Electronics/Energy item at the tables by the Ural truck, Customs transit (SW corner)","Stash an Electronics/Energy item at the UNTAR camp south of ULTRA","Do not shoot UNTAR officers"],"trader":"Peacekeeper"},"peace-begins-with-me":{"map":null,"name":"Peace Begins with Me","next":"lay-the-cable","objectives":["Eliminate 5 Scavs across 7 maps (bosses do not count)","Unlocks the UNTAR radio at Peacekeeper LL1 (€91) on accept"],"trader":"Peacekeeper"},"rerouting":{"map":"Woods","name":"Rerouting…","next":"decapitate-the-hydra","objectives":["Obtain the UNTAR mobile unit intelligence on Woods (white UN SUV rear footwell, Scav Bunker — unconfirmed)","Hand over the intelligence","Eliminate 10 targets on Woods","Do not attack UNTAR officers"],"trader":"Peacekeeper"},"reshaping-the-market":{"map":null,"name":"Reshaping the Market","next":null,"objectives":["Community goal: turn in FULL fuel tanks (task card: 1M Expeditionary + 1M Metal tanks)","Flea Market unlocks at 8,000,000 liters community-wide"],"trader":null}},"traders":{}}
+{
+  "daily_templates": [
+    "61604635c725987e815b1a46",
+    "616051e63f96cc089c1cf37f",
+    "616052ea3054fc0e2c24ce6e",
+    "628f588ebb558574b2260fe5"
+  ],
+  "quests": {
+    "decapitate-the-hydra": {
+      "map": null,
+      "name": "Decapitate the Hydra",
+      "next": null,
+      "objectives": [
+        "Eliminate any 3 bosses"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "lay-the-cable": {
+      "map": "Interchange",
+      "name": "Lay the Cable",
+      "next": "rerouting",
+      "objectives": [
+        "Stash an Electronics/Energy item at the tables by the Ural truck, Customs transit (SW corner)",
+        "Stash an Electronics/Energy item at the UNTAR camp south of ULTRA",
+        "Do not shoot UNTAR officers"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "peace-begins-with-me": {
+      "map": null,
+      "name": "Peace Begins with Me",
+      "next": "lay-the-cable",
+      "objectives": [
+        "Eliminate 5 Scavs across 7 maps (bosses do not count)",
+        "Unlocks the UNTAR radio at Peacekeeper LL1 (€91) on accept"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "rerouting": {
+      "map": "Woods",
+      "name": "Rerouting…",
+      "next": "decapitate-the-hydra",
+      "objectives": [
+        "Obtain the UNTAR mobile unit intelligence on Woods (white UN SUV rear footwell, Scav Bunker — unconfirmed)",
+        "Hand over the intelligence",
+        "Eliminate 10 targets on Woods",
+        "Do not attack UNTAR officers"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "reshaping-the-market": {
+      "map": null,
+      "name": "Reshaping the Market",
+      "next": null,
+      "objectives": [
+        "Community goal: turn in FULL fuel tanks (task card: 1M Expeditionary + 1M Metal tanks)",
+        "Flea Market unlocks at 8,000,000 liters community-wide"
+      ],
+      "trader": null
+    }
+  },
+  "traders": {}
+}

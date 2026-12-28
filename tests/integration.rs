@@ -102,9 +102,29 @@ fn fixture_digest_extracts_known_events() {
     assert!(raids.iter().all(|r| r["duration_s"].is_number()));
     let maps: Vec<&str> = raids.iter().map(|r| r["map"].as_str().unwrap()).collect();
     assert!(maps.contains(&"Customs") && maps.contains(&"Interchange"));
-    // Dataset-lag signal: the seasonal UNTAR ids are reported unknown.
+    // Dataset-lag signal: 7 unidentified seasonal UNTAR ids (daily template excluded).
     let unknown = snap["health"]["unknown_template_ids"].as_array().unwrap();
-    assert_eq!(unknown.len(), 8);
+    assert_eq!(unknown.len(), 7);
+    assert!(!unknown.iter().any(|v| v == "616052ea3054fc0e2c24ce6e"));
+    // Unidentified quests carry short_id and started_utc (from first quest.started).
+    let unid_quests: Vec<&Value> = snap["quests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|q| q["unidentified"] == true)
+        .collect();
+    assert_eq!(unid_quests.len(), 7);
+    for uq in &unid_quests {
+        assert_eq!(uq["short_id"].as_str().unwrap().len(), 6);
+        assert!(uq["started_utc"].as_str().is_some());
+    }
+    // Daily template event is surfaced under `dailies`, NOT `quests`.
+    assert!(!snap["quests"].as_array().unwrap().iter().any(|q| q["id"] == "616052ea3054fc0e2c24ce6e"));
+    let dailies = snap["dailies"].as_array().unwrap();
+    assert_eq!(dailies.len(), 1);
+    assert_eq!(dailies[0]["trader"], "Jaeger");
+    assert_eq!(dailies[0]["status"], "completed");
+    assert!(!dailies[0]["rewards"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -1112,4 +1132,168 @@ fn v11_a8_meta_objectives_win_over_stale_manual() {
     assert_eq!(q["note"], "Player note stays");
     assert_eq!(q["pct"], 50);
     assert_eq!(q["tstate"], "almost");
+}
+
+// ---------- v1.2 seasonal registry + dailies regression tests ----------
+
+#[test]
+fn v12_meta_wins_over_overrides_for_name_objectives_map() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v12-precedence");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    let meta_json = json!({
+        "version": 1,
+        "quests": {
+            "aaaaaaaaaaaaaaaaaaaaaaaa": {
+                "name": "Rerouting",
+                "trader": "Peacekeeper",
+                "map": "Woods",
+                "objectives": ["Official meta objective 1", "Official meta objective 2"],
+                "requires": []
+            }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    let overrides_json = json!({
+        "daily_templates": [],
+        "quests": {
+            "rerouting": {
+                "name": "Stale Override Name",
+                "trader": "Skier",
+                "map": "Customs",
+                "objectives": ["Stale override objective"],
+                "note": "Override note survives",
+                "next": "decapitate-the-hydra"
+            }
+        },
+        "traders": {}
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::write(data.join("season_overrides.json"), serde_json::to_vec(&overrides_json).unwrap()).unwrap();
+
+    let meta = Meta::load(&data);
+    let resolved = meta.resolve_quest(Some("aaaaaaaaaaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    assert_eq!(resolved.name, "Rerouting");
+    assert_eq!(resolved.map.as_deref(), Some("Woods"));
+    assert_eq!(resolved.trader.as_deref(), Some("Peacekeeper"));
+    assert_eq!(resolved.objectives, vec!["Official meta objective 1", "Official meta objective 2"]);
+    assert_eq!(resolved.note.as_deref(), Some("Override note survives"));
+    assert_eq!(resolved.next.as_deref(), Some("decapitate-the-hydra"));
+
+    // Snapshot also reflects meta winning over override while retaining override note.
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "rerouting".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let q = snap["quests"].as_array().unwrap().iter().find(|x| x["key"] == "aaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    assert_eq!(q["name"], "Rerouting");
+    assert_eq!(q["map"], "Woods");
+    assert_eq!(q["objectives"][0], "Official meta objective 1");
+    assert_eq!(q["note"], "Override note survives");
+    // Slug lookup helper also prefers meta over override.
+    assert_eq!(meta.quest_by_slug("rerouting").unwrap().name, "Rerouting");
+}
+
+#[test]
+fn v12_unidentified_excluded_from_maps_and_keeps_started_utc() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::state::{build_snapshot, Cursor, Manual};
+    use serde_json::json;
+
+    let ev = |id: &str, ts: i64, kind: &str, data: Value| Event {
+        id: id.into(),
+        v: 1,
+        ts,
+        kind: kind.into(),
+        session: Some("S1".into()),
+        data,
+    };
+    let events = vec![
+        ev("u1", 1700000100, "quest.started", json!({"quest": "6b13eec0a832ab56bd9466c3", "trader": "5935c25fb3acc3127c3d8cd9"})),
+        ev("u2", 1700000500, "quest.started", json!({"quest": "6b13eec0a832ab56bd9466c3", "trader": "5935c25fb3acc3127c3d8cd9"})),
+    ];
+    let snap = build_snapshot(&events, &Manual::default(), &Meta::default(), &Cursor::default());
+    let uq = &snap["quests"][0];
+    assert_eq!(uq["unidentified"], true);
+    assert_eq!(uq["short_id"], "6b13ee");
+    assert_eq!(uq["started_utc"], eft_hq::timeutil::iso(1700000100));
+    assert_eq!(snap["maps"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn v12_dailies_parser_and_snapshot_resolve_rewards_and_exclude_from_quests() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::parse_notifications_with_dailies;
+    use eft_hq::state::{build_snapshot, Cursor, Manual};
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    let root = tmpdir("v12-dailies");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 1,
+        "quests": {},
+        "items": {
+            "5449016a4bdc2d6f028b456f": "Roubles",
+            "56e33680d2720be2748b4576": "Gold skull ring"
+        },
+        "traders": {
+            "5c0647fdd443bc2504c2d371": "Jaeger"
+        },
+        "crafts": []
+    });
+    let overrides_json = json!({
+        "daily_templates": ["616052ea3054fc0e2c24ce6e"],
+        "quests": {},
+        "traders": {}
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::write(data.join("season_overrides.json"), serde_json::to_vec(&overrides_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut daily_set = HashSet::new();
+    daily_set.insert("616052ea3054fc0e2c24ce6e".to_string());
+
+    let pn = r#"2099-03-01 10:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived
+{"message":{"uid":"5c0647fdd443bc2504c2d371","type":10,"dt":4107626400,"text":"generic","templateId":"616052ea3054fc0e2c24ce6e description"}}
+2099-03-01 11:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived
+{"message":{"uid":"5c0647fdd443bc2504c2d371","type":12,"dt":4107630000,"text":"generic","templateId":"616052ea3054fc0e2c24ce6e successMessageText 5c0647fdd443bc2504c2d371 0","items":{"data":[{"_tpl":"5449016a4bdc2d6f028b456f"},{"_tpl":"56e33680d2720be2748b4576"},{"_tpl":"5449016a4bdc2d6f028b456f"},{"_tpl":"NOT_HEX_SECRET"}]}}}
+2099-03-01 12:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived
+{"message":{"uid":"5c0647fdd443bc2504c2d371","type":10,"dt":4107633600,"text":"generic","templateId":"616052ea3054fc0e2c24ce6e description"}}
+2099-03-01 13:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived
+{"message":{"uid":"5c0647fdd443bc2504c2d371","type":11,"dt":4107637200,"text":"generic","templateId":"616052ea3054fc0e2c24ce6e failMessageText"}}
+"#;
+    let out = parse_notifications_with_dailies("s", "pn", 0, pn.as_bytes(), 0, &daily_set);
+    assert_eq!(out.parse_errors, 0);
+    assert_eq!(out.events.len(), 4);
+    let rtpls = out.events[1].data["reward_tpls"].as_array().unwrap();
+    assert_eq!(rtpls.len(), 2);
+    assert_eq!(rtpls[0], "5449016a4bdc2d6f028b456f");
+    assert_eq!(rtpls[1], "56e33680d2720be2748b4576");
+    assert!(!serde_json::to_string(&out.events).unwrap().contains("NOT_HEX_SECRET"));
+
+    let snap = build_snapshot(&out.events, &Manual::default(), &meta, &Cursor::default());
+    assert_eq!(snap["quests"].as_array().unwrap().len(), 0);
+    assert_eq!(snap["maps"].as_array().unwrap().len(), 0);
+    assert_eq!(snap["health"]["unknown_template_ids"].as_array().unwrap().len(), 0);
+    let dailies = snap["dailies"].as_array().unwrap();
+    assert_eq!(dailies.len(), 2);
+    // Most recent first: failed at 13:00, completed at 11:00.
+    assert_eq!(dailies[0]["status"], "failed");
+    assert_eq!(dailies[0]["trader"], "Jaeger");
+    assert_eq!(dailies[0]["started_utc"], eft_hq::timeutil::iso(4107633600));
+    assert_eq!(dailies[0]["finished_utc"], eft_hq::timeutil::iso(4107637200));
+    assert_eq!(dailies[1]["status"], "completed");
+    assert_eq!(dailies[1]["rewards"], json!(["Roubles", "Gold skull ring"]));
 }

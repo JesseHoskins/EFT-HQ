@@ -281,6 +281,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     let logs_rd = fs::read_dir(&logs_dir)
         .map_err(|e| format!("cannot read logs_dir {}: {}", logs_dir.display(), e))?;
     fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
+    let meta = Meta::load(&cfg.data_dir);
     let (mut cursor, cursor_warn) = load_cursor_with_warning(&cfg.data_dir);
     let (existing, events_warn) = load_events_with_warning(&cfg.data_dir);
     let mut known: HashSet<String> = existing.iter().map(|e| e.id.clone()).collect();
@@ -371,7 +372,14 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
             let new_events: Vec<Event>;
             let (consumed, file_errs) = match *kind {
                 "notifications" => {
-                    let out = parser::parse_notifications(session, fname, base, &data, tz);
+                    let out = parser::parse_notifications_with_dailies(
+                        session,
+                        fname,
+                        base,
+                        &data,
+                        tz,
+                        meta.daily_templates(),
+                    );
                     if let Some(anchor) = out.tz_anchor {
                         cursor.sessions.entry(session.clone()).or_default().tz_correction = Some(anchor);
                     }
@@ -439,7 +447,6 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     if let Some(w) = manual_warn {
         report.warnings.push(w);
     }
-    let meta = Meta::load(&cfg.data_dir);
     let snap = build_snapshot(&events, &manual, &meta, &cursor);
     write_snapshot(&cfg.data_dir, &snap).map_err(|e| e.to_string())?;
     Ok(report)
@@ -532,6 +539,7 @@ pub fn load_snapshot(data_dir: &Path) -> Value {
 struct QuestAcc {
     log_state: Option<String>, // started->active / failed / finished
     log_ts: i64,
+    first_started_ts: Option<i64>,
     trader: Option<String>,
 }
 
@@ -549,13 +557,17 @@ pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<Strin
         }
     };
 
-    // Pass 1: collect canonical display names (overrides win over meta).
+    // Pass 1: collect canonical display names (meta wins over overrides).
     let mut names: HashMap<String, String> = HashMap::new();
-    for (qid, qm) in meta.all_quests() {
-        names.insert(qid.clone(), qm.name.clone());
-    }
     for (slug, qm) in meta.all_overrides() {
-        names.insert(resolve_node(slug), qm.name.clone());
+        if !qm.name.is_empty() {
+            names.insert(resolve_node(slug), qm.name.clone());
+        }
+    }
+    for (qid, qm) in meta.all_quests() {
+        if !qm.name.is_empty() {
+            names.insert(qid.clone(), qm.name.clone());
+        }
     }
 
     // Pass 2: build forward adjacency map (prereq -> downstream quests).
@@ -634,8 +646,9 @@ pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<Strin
 pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &Cursor) -> Value {
     let unlock_graph = compute_unlock_graph(meta);
 
-    // Log-derived quest states.
+    // Log-derived quest states (daily-template events are kept separate).
     let mut acc: HashMap<String, QuestAcc> = HashMap::new();
+    let mut daily_events: Vec<&Event> = Vec::new();
     let mut mode: Option<String> = None;
     let mut level_log: Option<i64> = None;
     let mut last_event_ts = 0i64;
@@ -648,7 +661,22 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
             }
             "quest.started" | "quest.failed" | "quest.finished" => {
                 if let Some(q) = e.data.get("quest").and_then(|v| v.as_str()) {
-                    let a = acc.entry(q.to_string()).or_insert(QuestAcc { log_state: None, log_ts: 0, trader: None });
+                    if meta.is_daily_template(q) {
+                        daily_events.push(e);
+                        continue;
+                    }
+                    let a = acc.entry(q.to_string()).or_insert(QuestAcc {
+                        log_state: None,
+                        log_ts: 0,
+                        first_started_ts: None,
+                        trader: None,
+                    });
+                    if e.kind == "quest.started" {
+                        a.first_started_ts = Some(match a.first_started_ts {
+                            Some(prev) => prev.min(e.ts),
+                            None => e.ts,
+                        });
+                    }
                     if e.ts >= a.log_ts {
                         a.log_ts = e.ts;
                         a.log_state = Some(match e.kind.as_str() {
@@ -656,13 +684,115 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                             "quest.failed" => "failed",
                             _ => "completed",
                         }.to_string());
-                        a.trader = e.data.get("trader").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        if let Some(tr) = e.data.get("trader").and_then(|v| v.as_str()) {
+                            a.trader = Some(tr.to_string());
+                        }
                     }
                 }
             }
             _ => {}
         }
     }
+
+    // Dailies as events: pair started/finished/failed chronologically per (template, trader).
+    struct DailyRec {
+        qid: String,
+        trader_id: Option<String>,
+        trader: String,
+        started_ts: Option<i64>,
+        finished_ts: Option<i64>,
+        status: &'static str,
+        rewards: Vec<String>,
+    }
+    daily_events.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+    let mut daily_recs: Vec<DailyRec> = Vec::new();
+    for e in &daily_events {
+        let qid = match e.data.get("quest").and_then(|v| v.as_str()) {
+            Some(q) => q.to_string(),
+            None => continue,
+        };
+        let trader_id = e.data.get("trader").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let trader_name = trader_id
+            .as_deref()
+            .and_then(|t| meta.trader_name(t))
+            .unwrap_or("Unknown")
+            .to_string();
+        match e.kind.as_str() {
+            "quest.started" => {
+                daily_recs.push(DailyRec {
+                    qid,
+                    trader_id,
+                    trader: trader_name,
+                    started_ts: Some(e.ts),
+                    finished_ts: None,
+                    status: "active",
+                    rewards: Vec::new(),
+                });
+            }
+            "quest.finished" | "quest.failed" => {
+                let status = if e.kind == "quest.finished" { "completed" } else { "failed" };
+                let rewards: Vec<String> = e
+                    .data
+                    .get("reward_tpls")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str())
+                            .map(|tpl| meta.item_name(tpl).unwrap_or(tpl).to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let match_idx = daily_recs
+                    .iter()
+                    .position(|r| r.status == "active" && r.qid == qid && r.trader_id == trader_id)
+                    .or_else(|| daily_recs.iter().position(|r| r.status == "active" && r.qid == qid));
+                if let Some(idx) = match_idx {
+                    let r = &mut daily_recs[idx];
+                    r.status = status;
+                    r.finished_ts = Some(e.ts);
+                    if !rewards.is_empty() {
+                        r.rewards = rewards;
+                    }
+                    if r.trader == "Unknown" && trader_name != "Unknown" {
+                        r.trader = trader_name;
+                    }
+                } else {
+                    daily_recs.push(DailyRec {
+                        qid,
+                        trader_id,
+                        trader: trader_name,
+                        started_ts: None,
+                        finished_ts: Some(e.ts),
+                        status,
+                        rewards,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    daily_recs.sort_by(|a, b| {
+        let ta = a.finished_ts.or(a.started_ts).unwrap_or(0);
+        let tb = b.finished_ts.or(b.started_ts).unwrap_or(0);
+        tb.cmp(&ta).then_with(|| a.trader.cmp(&b.trader))
+    });
+    let dailies: Vec<Value> = daily_recs
+        .into_iter()
+        .map(|r| {
+            let mut o = Map::new();
+            o.insert("trader".into(), json!(r.trader));
+            o.insert(
+                "started_utc".into(),
+                r.started_ts.map(|ts| json!(timeutil::iso(ts))).unwrap_or(Value::Null),
+            );
+            o.insert("status".into(), json!(r.status));
+            if let Some(fts) = r.finished_ts {
+                o.insert("finished_utc".into(), json!(timeutil::iso(fts)));
+            }
+            o.insert("rewards".into(), json!(r.rewards));
+            Value::Object(o)
+        })
+        .collect();
 
     // Merge manual entries: keyed by quest id, or by name slug resolved via meta.
     #[derive(Default)]
@@ -696,7 +826,8 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
 
     let mut quest_list: Vec<Value> = Vec::new();
     for (key, m) in &quests {
-        let qmeta = m.id.as_ref().and_then(|id| meta.quest(id)).or_else(|| meta.quest_by_slug(key));
+        let qmeta = meta.resolve_quest(m.id.as_deref(), key);
+        let qmeta_ref = qmeta.as_ref();
         let manual_ts = m.manual.as_ref().and_then(|q| q.updated_utc.as_deref()).and_then(timeutil::parse_iso).unwrap_or(0);
         let log_ts = m.log.as_ref().map(|x| x.1).unwrap_or(0);
         // Merge rule: a log "finished" beats any older manual %; otherwise the
@@ -736,13 +867,13 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
             };
         let _ = log_ts;
         let name = m.manual.as_ref().and_then(|q| q.name.clone())
-            .or_else(|| qmeta.map(|q| q.name.clone()))
+            .or_else(|| qmeta_ref.and_then(|q| (!q.name.is_empty()).then(|| q.name.clone())))
             .unwrap_or_else(|| key.clone());
         let trader = m.log.as_ref().and_then(|x| x.2.clone())
             .and_then(|tid| meta.trader_name(&tid).map(|s| s.to_string()))
-            .or_else(|| qmeta.and_then(|q| q.trader.clone()));
+            .or_else(|| qmeta_ref.and_then(|q| q.trader.clone()));
         // A8: Meta objectives ALWAYS win over manual objectives when present.
-        let effective_objectives: Vec<String> = if let Some(qm) = qmeta {
+        let effective_objectives: Vec<String> = if let Some(qm) = qmeta_ref {
             if !qm.objectives.is_empty() {
                 qm.objectives.clone()
             } else {
@@ -758,9 +889,9 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
             if n == "Unknown" { None } else { Some(n) }
         };
         let map = m.manual.as_ref().and_then(|q| q.map.as_deref()).and_then(norm_opt)
-            .or_else(|| qmeta.and_then(|q| q.map.as_deref()).and_then(norm_opt))
+            .or_else(|| qmeta_ref.and_then(|q| q.map.as_deref()).and_then(norm_opt))
             .or_else(|| parser::infer_map_from_objectives(&effective_objectives).map(|s| s.to_string()));
-        let unidentified = qmeta.is_none()
+        let unidentified = qmeta_ref.is_none()
             && m.manual.as_ref().and_then(|mq| mq.name.as_ref()).is_none()
             && parser::is_24hex(&name);
         let mut q = Map::new();
@@ -771,6 +902,11 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         q.insert("name".into(), json!(name));
         if unidentified {
             q.insert("unidentified".into(), json!(true));
+            let short = &name[..name.len().min(6)];
+            q.insert("short_id".into(), json!(short));
+            if let Some(st_ts) = acc.get(key).and_then(|a| a.first_started_ts) {
+                q.insert("started_utc".into(), json!(timeutil::iso(st_ts)));
+            }
         }
         if let Some(t) = trader {
             q.insert("trader".into(), json!(t));
@@ -785,7 +921,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         if !effective_objectives.is_empty() {
             q.insert("objectives".into(), json!(effective_objectives));
         }
-        if let Some(qm) = qmeta {
+        if let Some(qm) = qmeta_ref {
             if let Some(w) = &qm.wiki {
                 q.insert("wiki".into(), json!(w));
             }
@@ -817,12 +953,12 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         if let Some(nn) = next_name {
             q.insert("next_name".into(), json!(nn));
         }
+        let manual_note = m.manual.as_ref().and_then(|mq| mq.note.as_deref()).filter(|n| !n.is_empty());
+        let effective_note = manual_note.or_else(|| qmeta_ref.and_then(|qm| qm.note.as_deref()).filter(|n| !n.is_empty()));
+        if let Some(n) = effective_note {
+            q.insert("note".into(), json!(n));
+        }
         if let Some(mq) = &m.manual {
-            if let Some(n) = &mq.note {
-                if !n.is_empty() {
-                    q.insert("note".into(), json!(n));
-                }
-            }
             if let Some(ts) = &mq.tstate {
                 if is_valid_tstate(ts) {
                     q.insert("tstate".into(), json!(ts));
@@ -1013,9 +1149,10 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
     radar.truncate(80);
 
     // Unknown quest ids (in logs but not in meta/overrides) — dataset-lag signal.
+    // Daily templates are excluded because they are modeled in `dailies`.
     let mut unknown: Vec<String> = acc
         .keys()
-        .filter(|qid| meta.quest(qid).is_none())
+        .filter(|qid| meta.resolve_quest(Some(qid.as_str()), qid.as_str()).is_none())
         .cloned()
         .collect();
     unknown.sort();
@@ -1040,6 +1177,10 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
     for q in &quest_list {
         let st = q.get("state").and_then(|v| v.as_str()).unwrap_or("");
         if st != "active" && st != "failed" {
+            continue;
+        }
+        // Unidentified seasonal quests are quarantined and excluded from map counts.
+        if q.get("unidentified").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
         let mp = q
@@ -1105,6 +1246,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         "mode": mode,
         "level": {"value": level.0, "source": level.1},
         "quests": quest_list,
+        "dailies": dailies,
         "maps": maps,
         "raids": raids,
         "signals": signals,

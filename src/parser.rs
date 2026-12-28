@@ -136,6 +136,26 @@ const FLEA_SOLD: &str = "5bdabfb886f7743e152e867e";
 const FLEA_EXPIRED: &str = "5bdabfe486f7743e1665df6e";
 const MAX_JSON_BLOCK_BYTES: usize = 512 * 1024;
 const MAX_JSON_BLOCK_LINES: usize = 2000;
+const MAX_REWARD_TPLS: usize = 50;
+
+/// Extract unique allowlisted 24-hex reward item template ids from items.data[]._tpl.
+fn extract_reward_tpls(m: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(arr) = m.get("items").and_then(|it| it.get("data")).and_then(|d| d.as_array()) {
+        for entry in arr {
+            if out.len() >= MAX_REWARD_TPLS {
+                break;
+            }
+            if let Some(tpl) = entry.get("_tpl").and_then(|v| v.as_str()) {
+                if is_24hex(tpl) && seen.insert(tpl.to_string()) {
+                    out.push(tpl.to_string());
+                }
+            }
+        }
+    }
+    out
+}
 
 /// Recursively find the first "_tpl" value that is a 24-hex id (flea payloads).
 fn find_tpl(v: &Value, depth: usize) -> Option<String> {
@@ -172,6 +192,20 @@ pub fn parse_notifications(
     base_offset: u64,
     data: &[u8],
     tz_correction: i64,
+) -> PnOutcome {
+    parse_notifications_with_dailies(session, file, base_offset, data, tz_correction, &HashSet::new())
+}
+
+/// Parse push-notifications bytes, additionally capturing allowlisted
+/// `reward_tpls` (items.data[]._tpl) on quest.finished (type 12) events for
+/// quest ids listed in `daily_templates`.
+pub fn parse_notifications_with_dailies(
+    session: &str,
+    file: &str,
+    base_offset: u64,
+    data: &[u8],
+    tz_correction: i64,
+    daily_templates: &HashSet<String>,
 ) -> PnOutcome {
     let mut events = Vec::new();
     let mut parse_errors = 0u64;
@@ -321,6 +355,12 @@ pub fn parse_notifications(
                 d.insert("quest".into(), json!(qid));
                 if let Some(t) = trader {
                     d.insert("trader".into(), json!(t));
+                }
+                if mtype == Some(12) && daily_templates.contains(qid) {
+                    let reward_tpls = extract_reward_tpls(&m);
+                    if !reward_tpls.is_empty() {
+                        d.insert("reward_tpls".into(), json!(reward_tpls));
+                    }
                 }
                 events.push(make_event(session, file, rec_offset, ts, kind, Value::Object(d)));
             }
