@@ -1,11 +1,10 @@
 "use strict";
 
-/* EFT HQ — Dispatch v1 client
+/* EFT HQ — v1.1 client
  * Snapshot schema contract: GET /api/snapshot, POST /api/refresh, PATCH /api/manual.
  * All dynamic text/attributes escaped via esc(); URLs validated via safeUrl().
  */
 
-// Exact milestone slug sets (matched via slugify(quest.name)).
 const KAPPA_SLUGS = new Set([
   "chemical-part-1",
   "chemical-part-2",
@@ -36,13 +35,45 @@ const LIGHTKEEPER_SLUGS = new Set([
 
 const TSTATES = ["ready", "almost", "blocked", "turnin"];
 const TSTATE_LABELS = {
-  ready: "ready",
-  almost: "almost",
-  blocked: "blocked",
-  turnin: "turnin",
+  ready: "Ready",
+  almost: "Almost",
+  blocked: "Blocked",
+  turnin: "Turn in",
 };
 
-// Conservative free-text patterns for deployable/marker items (no structured field in meta/fixture).
+// Muted, desaturated per-map accents (quiet so amber/red signal colors still rule).
+const MAP_ACCENTS = {
+  "Customs": { edge: "#6d8296", text: "#b8cadb" },
+  "Woods": { edge: "#6a856b", text: "#b8cfb9" },
+  "Interchange": { edge: "#8d826e", text: "#cfc6b4" },
+  "Streets of Tarkov": { edge: "#80738e", text: "#c8bdd4" },
+  "Shoreline": { edge: "#648387", text: "#b2ccd0" },
+  "Factory": { edge: "#8b726c", text: "#d1bbb6" },
+  "Night Factory": { edge: "#7b6764", text: "#c4b2af" },
+  "Reserve": { edge: "#7d8266", text: "#c5c9b0" },
+  "Lighthouse": { edge: "#687b8e", text: "#b4c6d6" },
+  "Ground Zero": { edge: "#747b84", text: "#c0c6cf" },
+  "The Lab": { edge: "#647c8a", text: "#b3c9d6" },
+  "The Labyrinth": { edge: "#7b6e7d", text: "#c5b9c7" },
+  "Terminal": { edge: "#6e7e7b", text: "#b8c7c4" },
+  "Any / Unknown": { edge: "#585f6a", text: "#c6ccd4" },
+};
+
+// Muted per-trader initial medallions.
+const TRADER_META = {
+  "Prapor": { init: "PR", color: "#7d6c5a" },
+  "Therapist": { init: "TH", color: "#7e6568" },
+  "Fence": { init: "FE", color: "#686c70" },
+  "Skier": { init: "SK", color: "#5e727c" },
+  "Peacekeeper": { init: "PK", color: "#5b7085" },
+  "Mechanic": { init: "ME", color: "#756d5e" },
+  "Ragman": { init: "RA", color: "#6b7565" },
+  "Jaeger": { init: "JA", color: "#667160" },
+  "Lightkeeper": { init: "LK", color: "#766d82" },
+  "BTR Driver": { init: "BT", color: "#6c6960" },
+  "Ref": { init: "RE", color: "#756679" },
+};
+
 const MARKER_PATTERNS = [
   { re: /\bms\s?-?2000(?:\s+marker)?\b/i, label: "MS2000 Marker" },
   { re: /\bwi-?fi\s+camera\b/i, label: "Wi-Fi Camera" },
@@ -52,19 +83,21 @@ const MARKER_PATTERNS = [
 ];
 const GENERIC_MARKER_RE = /\b(marker|beacon|jammer|wi-?fi\s+camera)\b/i;
 
-// Conservative passive kill/loot heuristic (documented in UI tooltip).
 const ACTIVE_OBJ_RE = /\b(mark|marker|ms\s?-?2000|stash|plant|place|install|camera|jammer|beacon|locate|document|folder|package|drive|keycard|pick\s?up|visit|survive\s+and\s+extract|survive|extract\s+with|extract\s+from|find\s+the|inspect|reach|unlock|open)\b/i;
 const PASSIVE_OBJ_RE = /\b(eliminate|kill|neutralize|headshot|shoot|hand\s+over|deliver|collect|obtain|find\s+in\s+raid|turn\s+in)\b/i;
+const HEX24_RE = /^[0-9a-f]{24}$/i;
 
-let S = null;                   // latest snapshot
-let activeView = "dispatch";    // "dispatch" | "tasks" | "session"
-let selectedMap = null;         // current map name
-let lens = "all";               // "all" | "kappa" | "lightkeeper"
-let bgOpen = false;             // Background & Blocked collapsed by default
-let editingNoteKey = null;      // key currently open for inline note edit
+let S = null;
+let activeView = "dispatch";
+let selectedMap = null;
+let lens = "all";
+let bgOpen = false;
+let editingNoteKey = null;
+let openStateKey = null;        // compact state picker popover currently open
 let errorTimer = null;
-const packedItems = new Set();  // ephemeral pack checkboxes (not persisted)
-const pendingKeys = new Set();  // quest keys with in-flight PATCH
+const expandedOppKeys = new Set();
+const packedItems = new Set();
+const pendingKeys = new Set();
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -95,14 +128,33 @@ function slugify(name) {
     .replace(/^-+|-+$/g, "");
 }
 
+function isUnidentifiedQuest(q) {
+  return !!(q && (q.unidentified || HEX24_RE.test(String(q.name || ""))));
+}
+
+function questDisplayName(q) {
+  return isUnidentifiedQuest(q) ? "Unidentified seasonal task" : String(q.name || "");
+}
+
+function mapAccentStyle(mapName) {
+  const a = MAP_ACCENTS[mapName] || MAP_ACCENTS["Any / Unknown"];
+  return `--map-accent:${a.edge};--map-accent-text:${a.text}`;
+}
+
+function renderTraderBadge(trader) {
+  if (!trader) return "";
+  const t = TRADER_META[trader] || { init: String(trader).slice(0, 2).toUpperCase(), color: "#5f6672" };
+  return `<span class="trader-badge"><span class="trader-dot" style="--trader-bg:${t.color}" aria-hidden="true">${esc(t.init)}</span><span>${esc(trader)}</span></span>`;
+}
+
 function fmtDur(s) {
-  if (s == null || Number.isNaN(Number(s))) return "—";
+  if (s == null || Number.isNaN(Number(s))) return "";
   const sec = Math.max(0, Math.round(Number(s)));
   return `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s`;
 }
 
 function fmtTs(s) {
-  return s ? String(s).replace("T", " ").replace("Z", " UTC") : "—";
+  return s ? String(s).replace("T", " ").replace("Z", " UTC") : "";
 }
 
 function fmtAgo(iso) {
@@ -117,6 +169,10 @@ function fmtAgo(iso) {
   if (hr < 48) return `${hr}h ago`;
   const days = Math.floor(hr / 24);
   return `${days}d ago`;
+}
+
+function plural(n, singular, pluralForm) {
+  return `${n} ${n === 1 ? singular : (pluralForm || singular + "s")}`;
 }
 
 function showError(msg) {
@@ -185,14 +241,6 @@ function detectMarkers(q) {
   return found;
 }
 
-/**
- * Conservative passive kill/loot heuristic:
- * - Only applies when quest is runnable, NOT almost/turnin, NO note, unlocks === 0,
- *   does NOT match active milestone lens, has NO keys, NO detected markers.
- * - Requires at least 1 objective (trimmed/missing objectives stay in Opportunistic).
- * - Every objective must match passive kill/loot/hand-in terms and NOT match
- *   map-specific active terms (mark, stash, plant, camera, document, locate, etc.).
- */
 function isPassiveQuest(q) {
   if (!isRunnableQuest(q)) return false;
   if (q.tstate === "almost" || q.tstate === "turnin") return false;
@@ -215,15 +263,6 @@ function tstatePriority(ts) {
   return 2;
 }
 
-/**
- * Deterministic High-Leverage ordering rule (documented in Band b tooltip):
- * 1. When Kappa or Lightkeeper lens is active, milestone-chain quests first.
- * 2. High-signal quests first (unlocks > 0, almost/turnin state, or non-empty note).
- * 3. unlockWeight desc.
- * 4. Tactical state priority (turnin > almost > ready/unset).
- * 5. Non-empty note first.
- * 6. Quest name asc.
- */
 function compareLeverage(a, b) {
   const ma = matchesLens(a) ? 0 : 1;
   const mb = matchesLens(b) ? 0 : 1;
@@ -243,7 +282,7 @@ function compareLeverage(a, b) {
   const nb = b.note && b.note.trim() ? 0 : 1;
   if (na !== nb) return na - nb;
 
-  return String(a.name || "").localeCompare(String(b.name || ""));
+  return questDisplayName(a).localeCompare(questDisplayName(b));
 }
 
 function compareOpportunistic(a, b) {
@@ -254,14 +293,14 @@ function compareOpportunistic(a, b) {
   if (ua !== ub) return ub - ua;
   const ta = tstatePriority(a.tstate), tb = tstatePriority(b.tstate);
   if (ta !== tb) return ta - tb;
-  return String(a.name || "").localeCompare(String(b.name || ""));
+  return questDisplayName(a).localeCompare(questDisplayName(b));
 }
 
 function buildUnlockChain(q) {
   const u = unlockWeight(q);
   if (!q.next_name && u === 0) return "";
-  const parts = [q.name];
-  const seen = new Set([String(q.name || "").toLowerCase()]);
+  const parts = [questDisplayName(q)];
+  const seen = new Set([questDisplayName(q).toLowerCase()]);
   const byName = new Map();
   for (const item of S?.quests || []) {
     if (item.name) byName.set(String(item.name).toLowerCase(), item);
@@ -279,10 +318,9 @@ function buildUnlockChain(q) {
   }
   const chainStr = parts.join(" → ");
   if (u > hops) {
-    const rem = u - hops;
-    return `${chainStr} (+${rem} downstream)`;
+    return `${chainStr} (unlocks +${u} total)`;
   }
-  return chainStr;
+  return `${chainStr} (unlocks +${u})`;
 }
 
 function lastRaidByMap() {
@@ -299,12 +337,6 @@ function lastRaidByMap() {
   return out;
 }
 
-/**
- * Compute ranked map summaries from S.quests (live, so optimistic tstate
- * updates immediately re-rank and update runnable counts everywhere).
- * Sort: runnable desc, unlock_sum desc, map asc.
- * Blocked quests never inflate a map's rank.
- */
 function computeMaps() {
   const recency = lastRaidByMap();
   const byMap = new Map();
@@ -363,18 +395,18 @@ function collectItemCheckRows() {
       craft: r.craft || null,
     });
   }
-  // Supplement with fir_items from active/failed quests (e.g. failed or manual-added quests).
   for (const q of S?.quests || []) {
     if (!isLiveQuest(q)) continue;
+    const qname = questDisplayName(q);
     for (const f of q.fir_items || []) {
-      const key = `${f.item || f.name}|${q.name}`;
+      const key = `${f.item || f.name}|${qname}`;
       if (seen.has(key)) continue;
       seen.add(key);
       rows.push({
         item: f.item || "",
         name: f.name || f.item || "",
         count: Number(f.count) > 0 ? Number(f.count) : 1,
-        quest: q.name || "",
+        quest: qname,
         ahead: false,
         blocked: isBlockedQuest(q),
         craft: null,
@@ -392,29 +424,21 @@ function renderItemVerdict() {
   if (!query || !S) {
     out.textContent = "";
     out.className = "verdict";
-    out.removeAttribute("title");
     return;
   }
   const matches = collectItemCheckRows().filter(
     (r) => r.name.toLowerCase().includes(query) || String(r.item).toLowerCase().includes(query)
   );
   if (!matches.length) {
-    out.textContent = "SAFE TO SELL";
+    out.textContent = "Safe to sell";
     out.className = "verdict sell";
-    const hasAhead = (S.radar || []).some((r) => r.ahead);
-    out.title = hasAhead
-      ? "No match in snapshot.radar (active + 1-step-ahead) or active quest fir_items."
-      : "No match in active quest fir_items (snapshot.radar has no 1-step-ahead entries — check requires metadata).";
     return;
   }
   const total = matches.reduce((acc, r) => acc + r.count, 0);
   const quests = [...new Set(matches.map((r) => r.quest).filter(Boolean))];
-  const shown = quests.length > 3 ? `${quests.slice(0, 3).join(", ")} (+${quests.length - 3})` : quests.join(", ");
-  out.textContent = `KEEP ${total} — ${shown}`;
+  const shown = quests.length > 2 ? `${quests.slice(0, 2).join(", ")} and ${quests.length - 2} more` : quests.join(", ");
+  out.textContent = `Keep ${total} for ${shown}`;
   out.className = "verdict keep";
-  out.title = matches
-    .map((m) => `${m.name} ×${m.count} — ${m.quest}${m.ahead ? " [1-step ahead]" : ""}${m.blocked ? " [blocked]" : ""}${m.craft ? ` (craft: ${m.craft.station || "Hideout"} L${m.craft.level ?? "?"})` : ""}`)
-    .join("\n");
 }
 
 // ---------- API ----------
@@ -427,8 +451,7 @@ async function fetchSnapshot(url, opts) {
     data = null;
   }
   if (!r.ok) {
-    const errMsg = data?.error || `HTTP ${r.status}`;
-    throw new Error(errMsg);
+    throw new Error(data?.error || `HTTP ${r.status}`);
   }
   if (data?.error) {
     throw new Error(data.error);
@@ -464,7 +487,7 @@ async function patchManual(key, body, optimisticFn, revertFn) {
     render();
   } catch (err) {
     if (revertFn) revertFn();
-    showError(`Save failed for "${key}": ${err.message}`);
+    showError(`Save failed: ${err.message}`);
     render();
   } finally {
     pendingKeys.delete(key);
@@ -475,8 +498,8 @@ function setQuestTstate(key, nextState) {
   const q = (S?.quests || []).find((x) => x.key === key);
   if (!q) return;
   const prevState = Object.prototype.hasOwnProperty.call(q, "tstate") ? q.tstate : undefined;
-  // Clicking the currently active tstate clears it; otherwise sets it.
   const target = prevState === nextState ? null : nextState;
+  openStateKey = null;
   patchManual(
     key,
     { tstate: target },
@@ -497,30 +520,13 @@ function render() {
   renderTopBar();
   renderItemVerdict();
   renderDispatch();
+  renderPlayerCluster();
   renderTasks();
   renderSession();
   renderFooter();
 }
 
 function renderTopBar() {
-  const h = S.health || {};
-  const healthEl = $("#h-health");
-  healthEl.classList.toggle("bad", (h.parse_errors || 0) > 0);
-  healthEl.title = `Level ${S.level?.value ?? "—"} · ${S.mode || "mode?"} · v${h.game_version || "?"} · parse errors ${h.parse_errors || 0} · unknown quests ${(h.unknown_template_ids || []).length} · last event ${fmtTs(h.last_event_utc)}`;
-
-  const lastRaidEl = $("#h-last-raid");
-  const latest = (S.raids || [])[0];
-  if (latest) {
-    const ago = fmtAgo(latest.start_utc);
-    const dur = latest.duration_s != null ? ` ${fmtDur(latest.duration_s)}` : "";
-    lastRaidEl.textContent = `Last: ${latest.map || "Unknown"}${dur}${ago ? ` · ${ago}` : ""}`;
-    lastRaidEl.title = `${latest.map || "Unknown"} (${latest.side || "?"}) · ${fmtTs(latest.start_utc)} · duration ${fmtDur(latest.duration_s)}`;
-    lastRaidEl.classList.remove("hidden");
-  } else {
-    lastRaidEl.textContent = "";
-    lastRaidEl.classList.add("hidden");
-  }
-
   document.querySelectorAll(".lens-group button").forEach((b) => {
     b.classList.toggle("on", b.dataset.lens === lens);
   });
@@ -532,21 +538,96 @@ function renderTopBar() {
   });
 }
 
+function renderPlayerCluster() {
+  const el = $("#player-cluster");
+  if (!el) return;
+  const h = S.health || {};
+  const lv = S.level?.value;
+  const mode = S.mode || "";
+  const latest = (S.raids || [])[0];
+  const parseErrors = Number(h.parse_errors || 0);
+  const byKind = h.parse_errors_by_kind || {};
+  const unknownCount = (h.unknown_template_ids || []).length;
+
+  const lvHtml = lv != null && lv > 0 ? `<span class="player-level">Level <span class="num">${esc(lv)}</span></span>` : `<span class="player-level muted">Player</span>`;
+  const modeHtml = mode ? `<span class="player-mode">${esc(mode)}</span>` : "";
+
+  let raidHtml = "";
+  if (latest) {
+    const bits = [];
+    if (latest.map && latest.map !== "Unknown") bits.push(esc(latest.map));
+    if (latest.duration_s != null) bits.push(`<span class="num">${esc(fmtDur(latest.duration_s))}</span>`);
+    const ago = fmtAgo(latest.start_utc);
+    if (ago) bits.push(`<span class="num">${esc(ago)}</span>`);
+    if (bits.length) {
+      raidHtml = `<div class="player-line">Last raid: ${bits.join(" · ")}</div>`;
+    }
+  }
+
+  const healthLines = [];
+  if (parseErrors > 0) {
+    const kindParts = Object.entries(byKind)
+      .filter(([, n]) => Number(n) > 0)
+      .map(([k, n]) => `${esc(k)} <span class="num">${esc(n)}</span>`);
+    const suffix = kindParts.length ? ` (${kindParts.join(", ")})` : "";
+    healthLines.push(`<div class="health-bad"><span class="num">${parseErrors}</span> ${parseErrors === 1 ? "parse error" : "parse errors"}${suffix}</div>`);
+  }
+  if (unknownCount > 0) {
+    healthLines.push(`<div class="health-warn"><span class="num">${unknownCount}</span> unidentified ${unknownCount === 1 ? "quest" : "quests"}</div>`);
+  }
+  if (!healthLines.length) {
+    healthLines.push(`<div class="health-ok">Parser healthy</div>`);
+  }
+
+  el.innerHTML = `
+    <div class="player-top">${lvHtml}${modeHtml}</div>
+    ${raidHtml}
+    <div class="player-health">${healthLines.join("")}</div>
+  `;
+}
+
 function renderFooter() {
   const h = S.health || {};
   const runTotal = (S.quests || []).filter(isRunnableQuest).length;
   const blkTotal = (S.quests || []).filter((q) => isLiveQuest(q) && isBlockedQuest(q)).length;
-  $("#foot").innerHTML = `<span>Lv <span class="num">${esc(S.level?.value ?? "—")}</span> · ${esc(S.mode || "—")} · <span class="num">${runTotal}</span> runnable · <span class="num">${blkTotal}</span> blocked</span><span>Snapshot ${esc(fmtTs(S.generated_utc))} · game ${esc(h.game_version || "?")}</span>`;
+  const left = [];
+  if (S.level?.value > 0) left.push(`Level <span class="num">${esc(S.level.value)}</span>`);
+  if (S.mode) left.push(esc(S.mode));
+  left.push(`<span class="num">${runTotal}</span> ${runTotal === 1 ? "quest ready" : "quests ready"}`);
+  if (blkTotal > 0) left.push(`<span class="num">${blkTotal}</span> blocked`);
+
+  const right = [];
+  if (S.generated_utc) right.push(`Updated <span class="num">${esc(fmtTs(S.generated_utc))}</span>`);
+  if (h.game_version) right.push(`Game <span class="num">${esc(h.game_version)}</span>`);
+
+  $("#foot").innerHTML = `<span>${left.join(" · ")}</span><span>${right.join(" · ")}</span>`;
 }
 
-function renderTstateControl(q) {
+function renderSegmentedState(q) {
   const cur = q.tstate || "";
   const disabled = pendingKeys.has(q.key) ? "disabled" : "";
   return `<span class="tstate" role="group" aria-label="Quest state">${TSTATES.map((ts) => {
     const isOn = cur === ts;
-    const title = isOn ? `Click to clear ${ts}` : `Set state: ${ts}`;
-    return `<button type="button" data-ts="${ts}" data-key="${esc(q.key)}" class="${isOn ? "on" : ""}" title="${esc(title)}" ${disabled}>${TSTATE_LABELS[ts]}</button>`;
+    return `<button type="button" data-ts="${ts}" data-key="${esc(q.key)}" class="${isOn ? "on" : ""}" ${disabled}>${TSTATE_LABELS[ts]}</button>`;
   }).join("")}</span>`;
+}
+
+function renderCompactStatePicker(q) {
+  const cur = q.tstate || "";
+  const isOpen = openStateKey === q.key;
+  const label = cur ? TSTATE_LABELS[cur] : "Set state";
+  const trigCls = ["state-trigger", cur ? "is-set" : "", cur === "blocked" ? "is-blocked" : ""].filter(Boolean).join(" ");
+  const disabled = pendingKeys.has(q.key) ? "disabled" : "";
+  const menuHtml = isOpen
+    ? `<div class="state-menu" role="menu" aria-label="Choose quest state">${TSTATES.map((ts) => {
+        const isOn = cur === ts;
+        return `<button type="button" role="menuitem" data-ts="${ts}" data-key="${esc(q.key)}" class="${isOn ? "on" : ""}">${TSTATE_LABELS[ts]}</button>`;
+      }).join("")}</div>`
+    : "";
+  return `<div class="state-picker" data-picker="${esc(q.key)}">
+    <button type="button" class="${trigCls}" data-state-toggle="${esc(q.key)}" aria-expanded="${isOpen ? "true" : "false"}" ${disabled}>${esc(label)} ▾</button>
+    ${menuHtml}
+  </div>`;
 }
 
 function renderDispatch() {
@@ -555,11 +636,12 @@ function renderDispatch() {
   const briefEl = $("#raid-brief");
 
   if (!maps.length) {
-    mapListEl.innerHTML = `<div class="empty-msg">No active quests in snapshot.</div>`;
-    briefEl.innerHTML = `<div class="empty-msg">Run a digest or add quests to see a Raid Brief.</div>`;
+    mapListEl.innerHTML = `<div class="empty-msg">No active quests right now.</div>`;
+    briefEl.innerHTML = `<div class="panel empty-msg">Run a digest or add quests to see a raid brief.</div>`;
     return;
   }
 
+  // Always select the top-ranked map on load (or if current selection disappears).
   if (!selectedMap || !maps.some((m) => m.map === selectedMap)) {
     selectedMap = maps[0].map;
   }
@@ -569,33 +651,33 @@ function renderDispatch() {
     const ago = fmtAgo(m.last_raid_utc);
     const frict = [];
     if (m.milestoneCount > 0 && lens !== "all") {
-      frict.push(`<span class="frict-amber" title="${m.milestoneCount} ${esc(lens)} milestone quest(s)">${lens === "kappa" ? "K" : "LK"}:${m.milestoneCount}</span>`);
+      frict.push(`<span class="frict-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"} <span class="num">${m.milestoneCount}</span></span>`);
     }
     if (m.keyCount > 0) {
-      frict.push(`<span class="frict-alert" title="${m.keyCount} key(s) required across runnable quests">KEY:${m.keyCount}</span>`);
+      frict.push(`<span class="frict-alert"><span class="num">${m.keyCount}</span> ${m.keyCount === 1 ? "key needed" : "keys needed"}</span>`);
     }
     if (m.markerCount > 0) {
-      frict.push(`<span class="frict-alert" title="${m.markerCount} deployable/marker item(s) detected in objective text">MRK:${m.markerCount}</span>`);
+      frict.push(`<span class="frict-alert"><span class="num">${m.markerCount}</span> ${m.markerCount === 1 ? "marker" : "markers"}</span>`);
     }
     if (m.firCount > 0) {
-      frict.push(`<span title="${m.firCount} FiR item requirement(s) across runnable quests">FiR:${m.firCount}</span>`);
+      frict.push(`<span><span class="num">${m.firCount}</span> found-in-raid</span>`);
     }
     if (m.blocked.length > 0) {
-      frict.push(`<span class="faint" title="${m.blocked.length} blocked quest(s) excluded from rank">blk:${m.blocked.length}</span>`);
+      frict.push(`<span class="faint"><span class="num">${m.blocked.length}</span> blocked</span>`);
     }
     const cls = ["map-row", isOn ? "on" : "", m.runnable.length === 0 ? "empty" : "", m.milestoneCount > 0 && lens !== "all" ? "has-milestone" : ""].filter(Boolean).join(" ");
-    const unlkCls = m.unlock_sum > 0 ? "map-unlk hi" : "map-unlk";
-    return `<button type="button" class="${cls}" data-map="${esc(m.map)}" title="${esc(m.map)}: ${m.runnable.length} runnable, ${m.unlock_sum} sum downstream unlocks (max ${m.unlock_max})${m.last_raid_utc ? ` · last raid ${fmtTs(m.last_raid_utc)}` : ""}">
+    const unlkHtml = m.unlock_sum > 0 ? `<span class="map-unlk hi">unlocks <span class="num">+${m.unlock_sum}</span></span>` : "";
+    return `<button type="button" class="${cls}" style="${mapAccentStyle(m.map)}" data-map="${esc(m.map)}">
       <div class="map-line1">
         <span class="map-name">${esc(m.map)}</span>
         <span class="map-counts">
-          <span class="map-run">${m.runnable.length}</span>
-          <span class="${unlkCls}">+${m.unlock_sum}</span>
+          <span class="map-ready"><span class="num">${m.runnable.length}</span></span>
+          ${unlkHtml}
         </span>
       </div>
       <div class="map-line2">
-        <span class="map-frict">${frict.join("") || `<span class="faint">—</span>`}</span>
-        <span class="map-recency">${esc(ago)}</span>
+        <span class="map-frict">${frict.join(" · ") || `<span class="faint">${m.runnable.length === 1 ? "1 quest ready" : `${m.runnable.length} quests ready`}</span>`}</span>
+        ${ago ? `<span class="map-recency num">${esc(ago)}</span>` : ""}
       </div>
     </button>`;
   }).join("");
@@ -607,47 +689,45 @@ function renderDispatch() {
 
 function renderPackStrip(mapEntry) {
   const qs = mapEntry.runnable;
-  const keyMap = new Map();     // keyLabel -> questNames[]
-  const markerMap = new Map();  // markerLabel -> questNames[]
-  const firMap = new Map();     // itemKey -> { name, count, quests: [] }
+  const keyMap = new Map();
+  const markerMap = new Map();
+  const firMap = new Map();
 
   for (const q of qs) {
     for (const k of q.keys || []) {
       const label = String(k);
       if (!keyMap.has(label)) keyMap.set(label, []);
-      const list = keyMap.get(label);
-      if (!list.includes(q.name)) list.push(q.name);
+      keyMap.get(label).push(questDisplayName(q));
     }
     for (const mk of detectMarkers(q)) {
       if (!markerMap.has(mk)) markerMap.set(mk, []);
-      const list = markerMap.get(mk);
-      if (!list.includes(q.name)) list.push(q.name);
+      markerMap.get(mk).push(questDisplayName(q));
     }
     for (const f of q.fir_items || []) {
       const id = f.item || f.name;
       if (!firMap.has(id)) {
-        firMap.set(id, { name: f.name || f.item, count: 0, quests: [] });
+        firMap.set(id, { name: f.name || f.item, count: 0 });
       }
-      const entry = firMap.get(id);
-      entry.count += Number(f.count) > 0 ? Number(f.count) : 1;
-      if (!entry.quests.includes(q.name)) entry.quests.push(q.name);
+      firMap.get(id).count += Number(f.count) > 0 ? Number(f.count) : 1;
     }
   }
 
   const packChips = [];
-  for (const [k, qnames] of [...keyMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [k] of [...keyMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const pid = `${mapEntry.map}|key|${k}`;
     const checked = packedItems.has(pid);
-    packChips.push(`<label class="pack-chip kind-key ${checked ? "checked" : ""}" title="Key for: ${esc(qnames.join(", "))} (ephemeral checklist — not persisted)">
+    packChips.push(`<label class="pack-chip kind-key ${checked ? "checked" : ""}">
       <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
+      <span class="kind-tag">Key needed:</span>
       <span>${esc(k)}</span>
     </label>`);
   }
-  for (const [mk, qnames] of [...markerMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [mk] of [...markerMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const pid = `${mapEntry.map}|marker|${mk}`;
     const checked = packedItems.has(pid);
-    packChips.push(`<label class="pack-chip kind-marker ${checked ? "checked" : ""}" title="Parsed from objective text for: ${esc(qnames.join(", "))} (no structured marker field in meta; ephemeral checklist)">
+    packChips.push(`<label class="pack-chip kind-marker ${checked ? "checked" : ""}">
       <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
+      <span class="kind-tag">Marker:</span>
       <span>${esc(mk)}</span>
     </label>`);
   }
@@ -655,28 +735,28 @@ function renderPackStrip(mapEntry) {
   for (const w of watchItems) {
     const pid = `${mapEntry.map}|fir|${w.name}`;
     const checked = packedItems.has(pid);
-    packChips.push(`<label class="pack-chip kind-fir ${checked ? "checked" : ""}" title="FiR item for: ${esc(w.quests.join(", "))} (bring/hand-in or keep if found; ephemeral checklist)">
+    packChips.push(`<label class="pack-chip kind-fir ${checked ? "checked" : ""}">
       <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
-      <span>${esc(w.name)}</span><span class="qty">×${w.count}</span>
+      <span>${esc(w.name)}</span>
+      <span class="qty num">×${w.count}</span>
+      <span class="kind-tag">found-in-raid</span>
     </label>`);
   }
 
-  const hasPack = packChips.length > 0;
-  const hasWatch = watchItems.length > 0;
-  const packHtml = hasPack
+  const packHtml = packChips.length
     ? packChips.join("")
-    : `<span class="faint">No keys, markers, or FiR items required for runnable quests on this map.</span>`;
+    : `<span class="faint">Nothing required to pack for this map.</span>`;
 
-  const watchRow = hasWatch
+  const watchRow = watchItems.length
     ? `<div class="pack-row">
-        <div class="pack-label" title="FiR items needed by runnable quests on this map (blocked quests excluded)">Watch For</div>
-        <div class="watch-list">${watchItems.map((w) => `<span class="watch-item" title="For: ${esc(w.quests.join(", "))}">${esc(w.name)} <span class="qty">×${w.count}</span></span>`).join("")}</div>
+        <div class="pack-label">Watch for</div>
+        <div class="watch-list">${watchItems.map((w) => `<span class="watch-item">${esc(w.name)} <span class="qty num">×${w.count}</span></span>`).join("")}</div>
       </div>`
     : "";
 
-  return `<div class="pack-strip">
+  return `<div class="panel pack-strip">
     <div class="pack-row">
-      <div class="pack-label ${keyMap.size || markerMap.size ? "alert" : ""}" title="Aggregated keys, markers (parsed from objective text), and FiR items for runnable quests. Checkboxes are ephemeral.">Pack Strip</div>
+      <div class="pack-label ${keyMap.size || markerMap.size ? "alert" : ""}">Bring into raid</div>
       <div class="pack-items">${packHtml}</div>
     </div>
     ${watchRow}
@@ -693,36 +773,37 @@ function renderHighLeverageRow(q) {
   const markers = detectMarkers(q);
   const firs = q.fir_items || [];
   const isEditing = editingNoteKey === q.key;
+  const displayName = questDisplayName(q);
 
   const prepParts = [];
-  if (keys.length) prepParts.push(`<span class="prep-alert">KEY: ${keys.map(esc).join(", ")}</span>`);
-  if (markers.length) prepParts.push(`<span class="prep-alert" title="Parsed from objective text">BRING: ${markers.map(esc).join(", ")}</span>`);
-  if (firs.length) prepParts.push(`<span class="prep-muted">FiR: ${firs.map((f) => `${esc(f.name)} ×${Number(f.count) > 0 ? Number(f.count) : 1}`).join(", ")}</span>`);
+  if (keys.length) prepParts.push(`<span class="prep-alert">Key needed: ${keys.map(esc).join(", ")}</span>`);
+  if (markers.length) prepParts.push(`<span class="prep-alert">Markers: ${markers.map(esc).join(", ")}</span>`);
+  if (firs.length) prepParts.push(`<span class="prep-muted">Found-in-raid: ${firs.map((f) => `${esc(f.name)} ×<span class="num">${Number(f.count) > 0 ? Number(f.count) : 1}</span>`).join(", ")}</span>`);
 
-  const msLabel = msType ? `<span class="ms-tag ${isMs ? "" : "quiet"}">${msType === "kappa" ? "KAPPA" : "LK"}</span>` : "";
+  const msLabel = msType ? `<span class="ms-tag ${isMs ? "" : "quiet"}">${msType === "kappa" ? "Kappa" : "Lightkeeper"}</span>` : "";
 
   const noteHtml = isEditing
     ? `<form class="note-editor" data-note-form="${esc(q.key)}">
-        <input type="text" name="note" value="${esc(q.note || "")}" maxlength="1000" placeholder="Add tactical note…" autofocus>
+        <input type="text" name="note" value="${esc(q.note || "")}" maxlength="1000" placeholder="Add a note…" autofocus>
         <button type="submit">Save</button>
         <button type="button" data-note-cancel>Cancel</button>
       </form>`
     : q.note
-      ? `<div class="hl-note-line"><span class="faint">NOTE</span><span class="hl-note-text">${esc(q.note)}</span><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">edit</button></div>`
-      : `<div class="hl-note-line"><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">+ note</button></div>`;
+      ? `<div class="hl-note-line"><span class="hl-note-label">Note</span><span class="hl-note-text">${esc(q.note)}</span><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">Edit</button></div>`
+      : `<div class="hl-note-line empty-note"><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">+ Add note</button></div>`;
 
   return `<article class="hl-row ${isMs ? "is-milestone" : ""}">
     <div class="hl-top">
       <div class="hl-title-wrap">
-        <span class="hl-name">${esc(q.name)}</span>
+        <span class="hl-name">${esc(displayName)}</span>
         ${msLabel}
-        ${q.trader ? `<span class="hl-meta">${esc(q.trader)}</span>` : ""}
-        ${q.pct != null ? `<span class="hl-pct" title="Manual completion %">${esc(q.pct)}%</span>` : ""}
-        ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">wiki</a>` : ""}
+        ${renderTraderBadge(q.trader)}
+        ${q.pct != null ? `<span class="hl-pct num">${esc(q.pct)}%</span>` : ""}
+        ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
       </div>
-      ${renderTstateControl(q)}
+      ${renderSegmentedState(q)}
     </div>
-    ${chain ? `<div class="hl-chain" title="Transitive downstream unlocks: ${unlockWeight(q)}">${esc(chain)}</div>` : ""}
+    ${chain ? `<div class="hl-chain">${esc(chain)}</div>` : ""}
     ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : ""}
     ${prepParts.length ? `<div class="hl-prep">${prepParts.join("")}</div>` : ""}
     ${noteHtml}
@@ -731,35 +812,74 @@ function renderHighLeverageRow(q) {
 
 function renderOpportunisticRow(q) {
   const isMs = matchesLens(q);
-  const shortObj = q.objectives?.[0] || "";
+  const isExp = expandedOppKeys.has(q.key);
+  const objs = q.objectives || [];
+  const shortObj = objs[0] || "";
   const u = unlockWeight(q);
   const keys = q.keys || [];
   const markers = detectMarkers(q);
-  const flags = [];
-  if (isMs) flags.push(`<span class="flag-amber">${lens === "kappa" ? "K" : "LK"}</span>`);
-  if (u > 0) flags.push(`<span class="flag-amber" title="${u} downstream unlock(s)${q.next_name ? ` → ${esc(q.next_name)}` : ""}">+${u}</span>`);
-  if (keys.length) flags.push(`<span class="flag-alert" title="Keys: ${esc(keys.join(", "))}">K:${keys.length}</span>`);
-  if (markers.length) flags.push(`<span class="flag-alert" title="Parsed markers: ${esc(markers.join(", "))}">M:${markers.length}</span>`);
-  if (q.note) flags.push(`<span class="flag-muted" title="Note: ${esc(q.note)}">note</span>`);
+  const firs = q.fir_items || [];
+  const displayName = questDisplayName(q);
+  const wikiUrl = safeUrl(q.wiki);
+  const chain = buildUnlockChain(q);
 
-  const tip = [q.trader || "", shortObj, q.note ? `Note: ${q.note}` : "", q.next_name ? `Unlocks: ${q.next_name}` : ""].filter(Boolean).join(" · ");
-  return `<div class="opp-row ${isMs ? "is-milestone" : ""}" title="${esc(tip)}">
-    <span class="opp-name">${esc(q.name)}</span>
-    <span class="opp-obj">${shortObj ? esc(shortObj) : `<span class="faint">—</span>`}</span>
-    <span class="opp-flags">${flags.join("")}</span>
-    ${renderTstateControl(q)}
+  const flags = [];
+  if (isMs) flags.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
+  if (u > 0) flags.push(`<span class="flag-amber">unlocks <span class="num">+${u}</span></span>`);
+  if (keys.length) flags.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
+  if (markers.length) flags.push(`<span class="flag-alert"><span class="num">${markers.length}</span> ${markers.length === 1 ? "marker" : "markers"}</span>`);
+  if (firs.length) flags.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
+  if (q.note) flags.push(`<span class="flag-muted">Note</span>`);
+
+  const traderDot = q.trader
+    ? (() => {
+        const t = TRADER_META[q.trader] || { init: String(q.trader).slice(0, 2).toUpperCase(), color: "#5f6672" };
+        return `<span class="trader-dot" style="--trader-bg:${t.color}" aria-hidden="true">${esc(t.init)}</span>`;
+      })()
+    : "";
+
+  const detailHtml = isExp
+    ? `<div class="opp-detail">
+        ${chain ? `<div class="hl-chain">${esc(chain)}</div>` : ""}
+        ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="empty-msg" style="padding:4px 0">No objective details listed.</div>`}
+        ${keys.length || markers.length || firs.length ? `<div class="hl-prep">
+          ${keys.length ? `<span class="prep-alert">Key needed: ${keys.map(esc).join(", ")}</span>` : ""}
+          ${markers.length ? `<span class="prep-alert">Markers: ${markers.map(esc).join(", ")}</span>` : ""}
+          ${firs.length ? `<span class="prep-muted">Found-in-raid: ${firs.map((f) => `${esc(f.name)} ×<span class="num">${Number(f.count) > 0 ? Number(f.count) : 1}</span>`).join(", ")}</span>` : ""}
+        </div>` : ""}
+        ${q.note ? `<div class="hl-note-line"><span class="hl-note-label">Note</span><span class="hl-note-text">${esc(q.note)}</span></div>` : ""}
+        <div class="opp-detail-meta">
+          ${q.trader ? `<span>${esc(q.trader)}</span>` : ""}
+          ${q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
+          ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
+        </div>
+      </div>`
+    : "";
+
+  return `<div class="opp-item ${isMs ? "is-milestone" : ""} ${isExp ? "expanded" : ""}">
+    <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
+      <span class="opp-name-wrap">
+        ${traderDot}
+        <span class="opp-name">${esc(displayName)}</span>
+      </span>
+      <span class="opp-obj">${shortObj ? esc(shortObj) : ""}</span>
+      <span class="opp-flags">${flags.join(" · ")}</span>
+      ${renderCompactStatePicker(q)}
+    </div>
+    ${detailHtml}
   </div>`;
 }
 
 function renderBackgroundRow(q, kind) {
+  const displayName = questDisplayName(q);
   const reason = kind === "blocked"
-    ? (q.note ? `blocked · ${q.note}` : "blocked")
-    : `passive · ${q.objectives?.[0] || ""}`;
-  return `<div class="bg-row ${kind === "blocked" ? "is-blocked" : ""}" title="${esc(q.objectives?.join(" / ") || "")}">
-    <span class="bg-name">${esc(q.name)}</span>
+    ? (q.note ? q.note : "Blocked")
+    : (q.objectives?.[0] || "Kill or loot in passing");
+  return `<div class="bg-row ${kind === "blocked" ? "is-blocked" : ""}">
+    <span class="bg-name">${esc(displayName)}</span>
     <span class="bg-reason">${esc(reason)}</span>
-    <span class="opp-flags">${kind === "blocked" ? `<span class="flag-alert">blk</span>` : `<span class="flag-muted">passive</span>`}</span>
-    ${renderTstateControl(q)}
+    <span class="opp-flags">${kind === "blocked" ? `<span class="flag-alert">Blocked</span>` : `<span class="flag-muted">Passive</span>`}</span>
+    ${renderCompactStatePicker(q)}
   </div>`;
 }
 
@@ -770,55 +890,56 @@ function renderRaidBrief(mapEntry) {
   const leverage = sortedActive.slice(0, 3);
   const leverageKeys = new Set(leverage.map((q) => q.key));
   const opportunistic = activeRun.filter((q) => !leverageKeys.has(q.key)).sort(compareOpportunistic);
-  const blocked = [...mapEntry.blocked].sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  const blocked = [...mapEntry.blocked].sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const bgTotal = blocked.length + passiveRun.length;
 
   const ago = fmtAgo(mapEntry.last_raid_utc);
-  const headHtml = `<div class="stage-head">
+  const headHtml = `<div class="panel stage-head" style="${mapAccentStyle(mapEntry.map)}">
     <div class="stage-title">
       <h1>${esc(mapEntry.map)}</h1>
-      ${ago ? `<span class="faint mono">${esc(ago)}</span>` : ""}
+      ${ago ? `<span class="stage-ago">Last raid <span class="num">${esc(ago)}</span></span>` : ""}
     </div>
     <div class="stage-stats">
-      <span>${mapEntry.runnable.length} runnable</span>
-      <span class="${mapEntry.unlock_sum > 0 ? "amber" : ""}" title="Sum of transitive downstream unlocks across runnable quests">+${mapEntry.unlock_sum} unlocks</span>
-      ${blocked.length ? `<span class="alert">${blocked.length} blocked</span>` : ""}
+      <span><span class="num">${mapEntry.runnable.length}</span> ${mapEntry.runnable.length === 1 ? "quest ready" : "quests ready"}</span>
+      ${mapEntry.unlock_sum > 0 ? `<span class="amber">unlocks <span class="num">+${mapEntry.unlock_sum}</span></span>` : ""}
+      ${blocked.length ? `<span class="alert"><span class="num">${blocked.length}</span> blocked</span>` : ""}
     </div>
   </div>`;
 
   const packHtml = renderPackStrip(mapEntry);
 
-  const hlHtml = `<div class="band">
+  const hlHtml = `<div class="panel band">
     <div class="band-head">
-      <span>High-Leverage Targets (${leverage.length})</span>
-      <span class="band-note" title="Top 1–3 non-passive runnable quests: active milestone lens first, then high-signal (unlocks > 0, almost/turnin, or note), then unlocks desc, then turnin > almost > ready, then note, then name.">lens → signal → unlocks → state</span>
+      <span>High-leverage targets (<span class="num">${leverage.length}</span>)</span>
+      <span class="band-sub">Ranked by milestone, unlocks, and readiness</span>
     </div>
-    ${leverage.length ? leverage.map(renderHighLeverageRow).join("") : `<div class="empty-msg">No high-leverage targets on this map.${passiveRun.length ? " Passive kill/loot quests are under Background below." : ""}</div>`}
+    ${leverage.length ? leverage.map(renderHighLeverageRow).join("") : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
 
-  const oppHtml = opportunistic.length
-    ? `<div class="band">
-        <div class="band-head">
-          <span>Opportunistic (${opportunistic.length})</span>
-          <span class="band-note">secondary runnable quests</span>
-        </div>
-        ${opportunistic.map(renderOpportunisticRow).join("")}
-      </div>`
-    : "";
+  const oppHtml = `<div class="panel band">
+    <div class="band-head">
+      <span>Opportunistic (<span class="num">${opportunistic.length}</span>)</span>
+      <span class="band-sub">Click a row to expand full details</span>
+    </div>
+    ${opportunistic.length ? opportunistic.map(renderOpportunisticRow).join("") : `<div class="empty-msg">Nothing opportunistic on this map.</div>`}
+  </div>`;
 
-  const bgHtml = bgTotal
-    ? `<div class="band bg-band ${bgOpen ? "open" : ""}">
-        <button type="button" class="bg-toggle" id="bg-toggle" aria-expanded="${bgOpen ? "true" : "false"}"
-          title="Blocked quests + passive kill/loot quests (no unlocks, no keys/markers/active placement terms, not almost/turnin, no note, not matching active lens).">
-          <span>Background &amp; Blocked (${bgTotal}) — ${blocked.length} blocked · ${passiveRun.length} passive</span>
-          <span class="num">${bgOpen ? "▾ hide" : "▸ show"}</span>
-        </button>
-        ${bgOpen ? `<div class="bg-body">
+  const bgSummary = [];
+  if (blocked.length) bgSummary.push(`<span class="num">${blocked.length}</span> blocked`);
+  if (passiveRun.length) bgSummary.push(`<span class="num">${passiveRun.length}</span> passive`);
+
+  const bgHtml = `<div class="panel band bg-band ${bgOpen ? "open" : ""}">
+    <button type="button" class="bg-toggle" id="bg-toggle" aria-expanded="${bgOpen ? "true" : "false"}">
+      <span>Background &amp; blocked${bgTotal ? ` (${bgSummary.join(" · ")})` : ""}</span>
+      <span>${bgOpen ? "Hide ▾" : "Show ▸"}</span>
+    </button>
+    ${bgOpen ? (bgTotal
+      ? `<div class="bg-body">
           ${blocked.map((q) => renderBackgroundRow(q, "blocked")).join("")}
           ${passiveRun.map((q) => renderBackgroundRow(q, "passive")).join("")}
-        </div>` : ""}
-      </div>`
-    : "";
+        </div>`
+      : `<div class="empty-msg">Nothing blocked</div>`) : ""}
+  </div>`;
 
   return `${headHtml}${packHtml}${hlHtml}${oppHtml}${bgHtml}`;
 }
@@ -828,6 +949,7 @@ function wireDispatchEvents() {
     el.addEventListener("click", () => {
       selectedMap = el.dataset.map;
       editingNoteKey = null;
+      openStateKey = null;
       renderDispatch();
     });
   });
@@ -841,10 +963,29 @@ function wireDispatchEvents() {
     });
   });
 
+  document.querySelectorAll("#raid-brief [data-state-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.stateToggle;
+      openStateKey = openStateKey === key ? null : key;
+      renderDispatch();
+    });
+  });
+
   document.querySelectorAll("#raid-brief [data-ts]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       setQuestTstate(btn.dataset.key, btn.dataset.ts);
+    });
+  });
+
+  document.querySelectorAll("#raid-brief [data-opp-toggle]").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".state-picker")) return;
+      const key = row.dataset.oppToggle;
+      if (expandedOppKeys.has(key)) expandedOppKeys.delete(key);
+      else expandedOppKeys.add(key);
+      renderDispatch();
     });
   });
 
@@ -900,31 +1041,33 @@ function wireDispatchEvents() {
   }
 }
 
-// ---------- Legacy Task Cards ----------
+// ---------- Tasks view ----------
 function renderTasks() {
   const qs = S.quests || [];
   const metaEl = $("#tasks-meta");
   if (metaEl) {
     const doneCount = qs.filter((q) => q.state === "completed").length;
-    metaEl.textContent = `${qs.length} total · ${doneCount} completed`;
+    metaEl.innerHTML = `<span class="num">${qs.length}</span> total · <span class="num">${doneCount}</span> completed`;
   }
   $("#task-list").innerHTML = qs.map((q) => {
     const pct = q.pct == null ? null : q.pct;
     const wikiUrl = safeUrl(q.wiki);
+    const unid = isUnidentifiedQuest(q);
+    const displayName = questDisplayName(q);
     const cls = ["task-row", q.state === "completed" ? "done" : "", q.tstate === "blocked" ? "is-blocked" : ""].filter(Boolean).join(" ");
     return `<div class="${cls}">
       <div class="task-top">
         <span class="task-title">
-          <span class="task-name">${esc(q.name)}</span>
-          ${q.trader ? `<span class="faint">${esc(q.trader)}</span>` : ""}
+          <span class="task-name">${esc(displayName)}</span>
+          ${unid ? `<span class="task-hex">${esc(q.id || q.name)}</span>` : ""}
+          ${renderTraderBadge(q.trader)}
           ${q.map ? `<span class="faint">${esc(q.map)}</span>` : ""}
-          <span class="faint mono">${esc(q.source)}</span>
         </span>
         <span class="task-controls">
-          ${q.state !== "completed" ? renderTstateControl(q) : ""}
-          ${pct != null ? `<span class="stepper"><button type="button" data-act="d10" data-key="${esc(q.key)}">−10</button><button type="button" data-act="d1" data-key="${esc(q.key)}">−1</button><span class="pct">${esc(pct)}%</span><button type="button" data-act="p1" data-key="${esc(q.key)}">+1</button><button type="button" data-act="p10" data-key="${esc(q.key)}">+10</button></span>` : `<span class="faint num">${q.state === "completed" ? "100%" : ""}</span>`}
-          <label class="faint" title="Mark done"><input type="checkbox" data-act="done" data-key="${esc(q.key)}" ${q.state === "completed" ? "checked" : ""}> done</label>
-          ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">wiki</a>` : ""}
+          ${q.state !== "completed" ? renderCompactStatePicker(q) : ""}
+          ${pct != null ? `<span class="stepper"><button type="button" data-act="d10" data-key="${esc(q.key)}">−10</button><button type="button" data-act="d1" data-key="${esc(q.key)}">−1</button><span class="pct num">${esc(pct)}%</span><button type="button" data-act="p1" data-key="${esc(q.key)}">+1</button><button type="button" data-act="p10" data-key="${esc(q.key)}">+10</button></span>` : (q.state === "completed" ? `<span class="faint num">100%</span>` : "")}
+          <label class="faint"><input type="checkbox" data-act="done" data-key="${esc(q.key)}" ${q.state === "completed" ? "checked" : ""}> Done</label>
+          ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
         </span>
       </div>
       ${q.objectives?.[0] ? `<div class="task-obj">${esc(q.objectives[0])}</div>` : ""}
@@ -932,8 +1075,19 @@ function renderTasks() {
     </div>`;
   }).join("") || `<div class="empty-msg">No quests yet — run a digest.</div>`;
 
+  document.querySelectorAll("#task-list [data-state-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.stateToggle;
+      openStateKey = openStateKey === key ? null : key;
+      renderTasks();
+    });
+  });
   document.querySelectorAll("#task-list [data-ts]").forEach((btn) => {
-    btn.addEventListener("click", () => setQuestTstate(btn.dataset.key, btn.dataset.ts));
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setQuestTstate(btn.dataset.key, btn.dataset.ts);
+    });
   });
   document.querySelectorAll("#task-list [data-act]").forEach((el) => {
     const act = el.dataset.act;
@@ -946,54 +1100,76 @@ function renderTasks() {
   });
 }
 
-// ---------- Legacy Session view ----------
+// ---------- Session view ----------
 function renderSession() {
   const h = S.health || {};
   const runnable = (S.quests || []).filter(isRunnableQuest).length;
   const blocked = (S.quests || []).filter((q) => isLiveQuest(q) && isBlockedQuest(q)).length;
   const completed = (S.quests || []).filter((q) => q.state === "completed").length;
 
+  const stripItems = [];
+  if (S.level?.value > 0) stripItems.push(`<span><span class="k">Level</span><span class="num">${esc(S.level.value)}</span></span>`);
+  if (S.mode) stripItems.push(`<span><span class="k">Mode</span>${esc(S.mode)}</span>`);
+  stripItems.push(`<span><span class="k">Quests ready</span><span class="num">${runnable}</span></span>`);
+  stripItems.push(`<span><span class="k">Blocked</span><span class="num">${blocked}</span></span>`);
+  stripItems.push(`<span><span class="k">Completed</span><span class="num">${completed}</span></span>`);
+
   const raids = (S.raids || []).map((r) => `<tr>
-    <td>${esc(r.map)}</td>
-    <td>${esc(r.side)}</td>
+    <td>${esc(r.map || "Unknown")}</td>
+    <td>${r.side && r.side !== "Unknown" ? esc(r.side) : ""}</td>
     <td class="num">${esc(fmtTs(r.start_utc))}</td>
     <td class="num">${esc(fmtDur(r.duration_s))}</td>
-    <td>${r.outcome ? esc(r.outcome) : `<span class="faint">unknown</span>`}</td>
+    <td>${r.outcome ? esc(r.outcome) : ""}</td>
   </tr>`).join("");
 
-  const sigs = (S.signals || []).map((s) => `<div class="${s.type === "insurance.failed" ? "sig-failed" : "sig-ok"}">· ${esc(s.type)}${s.item ? " — " + esc(s.item) : ""} <span class="faint num">${esc(fmtTs(s.ts_utc))}</span></div>`).join("");
+  const sigs = (S.signals || []).map((s) => `<div class="${s.type === "insurance.failed" ? "sig-failed" : "sig-ok"}">${esc(s.type)}${s.item ? " — " + esc(s.item) : ""} <span class="faint num">${esc(fmtTs(s.ts_utc))}</span></div>`).join("");
 
   const unknown = h.unknown_template_ids || [];
-  $("#session-body").innerHTML = `
-    <div class="session-strip">
-      <span><span class="k">Level</span>${esc(S.level?.value ?? "—")}</span>
-      <span><span class="k">Mode</span>${esc(S.mode || "—")}</span>
-      <span><span class="k">Runnable</span>${runnable}</span>
-      <span><span class="k">Blocked</span>${blocked}</span>
-      <span><span class="k">Completed</span>${completed}</span>
-    </div>
-    <div class="session-section">
+  const parseErrors = Number(h.parse_errors || 0);
+  const byKind = h.parse_errors_by_kind || {};
+  const kindEntries = Object.entries(byKind).filter(([, n]) => Number(n) > 0);
+
+  $("#session-body").innerHTML = `<div class="session-stack">
+    <div class="panel session-strip">${stripItems.join("")}</div>
+    <div class="panel session-section">
       <h2>Recent raids</h2>
-      ${raids ? `<table><thead><tr><th>Map</th><th>Side</th><th>Start</th><th>Duration</th><th>Outcome</th></tr></thead><tbody>${raids}</tbody></table>` : `<span class="faint">No raids parsed yet.</span>`}
+      ${raids ? `<table><thead><tr><th>Map</th><th>Side</th><th>Start</th><th>Duration</th><th>Outcome</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
     </div>
-    <div class="session-section">
-      <h2>Flea / insurance signals</h2>
-      ${sigs || `<span class="faint">None yet.</span>`}
+    <div class="panel session-section">
+      <h2>Flea and insurance signals</h2>
+      ${sigs || `<div class="empty-msg" style="padding:0">No flea or insurance signals yet.</div>`}
     </div>
-    <div class="session-section">
+    <div class="panel session-section">
       <h2>Parser health</h2>
-      <div class="health-line">Game version: <b>${esc(h.game_version || "?")}</b></div>
-      <div class="health-line">Parse errors: <b>${esc(h.parse_errors || 0)}</b></div>
-      <div class="health-line">Last event: <b>${esc(fmtTs(h.last_event_utc))}</b></div>
-      <div class="health-line">Unknown quest ids (dataset lag): <b>${unknown.length}</b></div>
-      ${unknown.length ? `<div class="faint mono" style="word-break:break-all;margin-top:4px">${unknown.map(esc).join(", ")}</div>` : ""}
-    </div>`;
+      ${h.game_version ? `<div class="health-line">Game version: <b class="num">${esc(h.game_version)}</b></div>` : ""}
+      <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b>${kindEntries.length ? ` (${kindEntries.map(([k, n]) => `${esc(k)} <span class="num">${esc(n)}</span>`).join(", ")})` : ""}</div>
+      ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : ""}
+      <div class="health-line ${unknown.length > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unknown.length}</b></div>
+    </div>
+  </div>`;
 }
 
-// ---------- Top bar wiring ----------
+// ---------- Global wiring ----------
+document.addEventListener("click", (e) => {
+  if (openStateKey && !e.target.closest(".state-picker")) {
+    openStateKey = null;
+    if (activeView === "dispatch") renderDispatch();
+    else if (activeView === "tasks") renderTasks();
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && openStateKey) {
+    openStateKey = null;
+    if (activeView === "dispatch") renderDispatch();
+    else if (activeView === "tasks") renderTasks();
+  }
+});
+
 document.querySelectorAll(".tb-nav button").forEach((b) => {
   b.addEventListener("click", () => {
     activeView = b.dataset.view;
+    openStateKey = null;
     renderTopBar();
   });
 });
@@ -1013,7 +1189,7 @@ $("#item-check").addEventListener("input", renderItemVerdict);
 $("#refresh").addEventListener("click", async () => {
   const btn = $("#refresh");
   btn.disabled = true;
-  btn.textContent = "…";
+  btn.textContent = "Refreshing…";
   try {
     S = await fetchSnapshot("/api/refresh", { method: "POST" });
     showError("");
