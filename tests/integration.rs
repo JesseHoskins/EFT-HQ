@@ -2255,3 +2255,321 @@ fn v15_patch_manual_preserves_meta_name_and_heals_hex_manual_name() {
         saved_manual["quests"][qid]["name"]
     );
 }
+
+#[test]
+fn v16_need_rep_auto_rule_v2_fixture_and_edge_cases() {
+    use eft_hq::meta::Meta;
+    use eft_hq::scoring::{compute_rep_toggles_with_state, Anchors};
+    use eft_hq::state::{build_snapshot, Cursor, Manual, TraderState};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    let root = tmpdir("v16-rep-v2");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 2,
+        "quests": {},
+        "items": {},
+        "traders": {
+            "54cb50c76803fa8b248b4571": "Prapor",
+            "54cb57776803fa99248b456e": "Therapist",
+            "579dc571d53a0658a154fbec": "Fence",
+            "58330581ace78e27b8b10cee": "Skier",
+            "5935c25fb3acc3127c3d8cd9": "Peacekeeper",
+            "5a7c2eca46aef81a7ca2145d": "Mechanic",
+            "5ac3b934156ae10c4430e83c": "Ragman",
+            "5c0647fdd443bc2504c2d371": "Jaeger",
+            "6617beeaa9cfa777ca915b7c": "Ref"
+        },
+        "trader_levels": {
+            "54cb50c76803fa8b248b4571": [
+                {"level": 1, "min_level": 0, "min_rep": 0.0},
+                {"level": 2, "min_level": 6, "min_rep": 0.7},
+                {"level": 3, "min_level": 21, "min_rep": 2.7},
+                {"level": 4, "min_level": 36, "min_rep": 7.9}
+            ],
+            "54cb57776803fa99248b456e": [
+                {"level": 1, "min_level": 0, "min_rep": 0.0},
+                {"level": 2, "min_level": 5, "min_rep": 0.6},
+                {"level": 3, "min_level": 18, "min_rep": 2.1},
+                {"level": 4, "min_level": 37, "min_rep": 5.8}
+            ],
+            "579dc571d53a0658a154fbec": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 1, "min_rep": 6.0}
+            ],
+            "58330581ace78e27b8b10cee": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 7, "min_rep": 0.6},
+                {"level": 3, "min_level": 22, "min_rep": 2.1},
+                {"level": 4, "min_level": 38, "min_rep": 5.8}
+            ],
+            "5935c25fb3acc3127c3d8cd9": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 8, "min_rep": 0.5},
+                {"level": 3, "min_level": 19, "min_rep": 2.2},
+                {"level": 4, "min_level": 37, "min_rep": 6.0}
+            ],
+            "5a7c2eca46aef81a7ca2145d": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 12, "min_rep": 0.6},
+                {"level": 3, "min_level": 26, "min_rep": 2.3},
+                {"level": 4, "min_level": 40, "min_rep": 7.6}
+            ],
+            "5ac3b934156ae10c4430e83c": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 12, "min_rep": 0.5},
+                {"level": 3, "min_level": 27, "min_rep": 2.0},
+                {"level": 4, "min_level": 42, "min_rep": 6.5}
+            ],
+            "5c0647fdd443bc2504c2d371": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 9, "min_rep": 0.6},
+                {"level": 3, "min_level": 17, "min_rep": 2.1},
+                {"level": 4, "min_level": 33, "min_rep": 7.3}
+            ],
+            "6617beeaa9cfa777ca915b7c": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 15, "min_rep": 0.25},
+                {"level": 3, "min_level": 25, "min_rep": 0.5},
+                {"level": 4, "min_level": 35, "min_rep": 1.2}
+            ]
+        },
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+    let anchors = Anchors::embedded_default();
+
+    let mut manual = Manual {
+        level: Some(17),
+        ..Default::default()
+    };
+    let set = |m: &mut Manual, t: &str, ll: i64, rep: f64| {
+        m.trader_state.insert(
+            t.into(),
+            TraderState {
+                ll: Some(ll),
+                rep: Some(rep),
+            },
+        );
+    };
+    set(&mut manual, "Prapor", 2, 0.70);
+    set(&mut manual, "Therapist", 2, 0.60);
+    set(&mut manual, "Fence", 1, 0.27); // must not crash
+    set(&mut manual, "Skier", 1, 0.20);
+    set(&mut manual, "Peacekeeper", 1, 0.40);
+    set(&mut manual, "Mechanic", 2, 0.60);
+    set(&mut manual, "Ragman", 2, 0.95);
+    set(&mut manual, "Jaeger", 2, 0.70);
+
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let toggles = snap["rep_toggles"].as_array().unwrap();
+    let find_t = |name: &str| toggles.iter().find(|t| t["trader"] == name).unwrap();
+
+    let on_set: std::collections::BTreeSet<&str> = toggles
+        .iter()
+        .filter(|t| t["auto_default"] == true)
+        .map(|t| t["trader"].as_str().unwrap())
+        .collect();
+    let expected: std::collections::BTreeSet<&str> = ["Therapist", "Peacekeeper", "Jaeger", "Skier"]
+        .into_iter()
+        .collect();
+    assert_eq!(on_set, expected, "unexpected auto ON set: {:?}", on_set);
+
+    // Exact resolved fields per fixture trader
+    assert_eq!(find_t("Prapor")["next_ll"], 3);
+    assert_eq!(find_t("Prapor")["level_gap"], 4);
+    assert_eq!(find_t("Prapor")["rep_gap"], 2.0);
+    assert_eq!(find_t("Prapor")["binding_gap"], "rep");
+    assert!(find_t("Prapor")["auto_reason"].is_null());
+
+    assert_eq!(find_t("Therapist")["next_ll"], 3);
+    assert_eq!(find_t("Therapist")["level_gap"], 1);
+    assert_eq!(find_t("Therapist")["rep_gap"], 1.5);
+    assert_eq!(find_t("Therapist")["binding_gap"], "rep");
+    assert_eq!(find_t("Therapist")["auto_reason"], "level");
+
+    assert_eq!(find_t("Skier")["next_ll"], 2);
+    assert_eq!(find_t("Skier")["level_gap"], -10);
+    assert_eq!(find_t("Skier")["rep_gap"], 0.4);
+    assert_eq!(find_t("Skier")["binding_gap"], "rep");
+    assert_eq!(find_t("Skier")["auto_reason"], "rep");
+
+    assert_eq!(find_t("Peacekeeper")["next_ll"], 2);
+    assert_eq!(find_t("Peacekeeper")["level_gap"], -9);
+    assert_eq!(find_t("Peacekeeper")["rep_gap"], 0.1);
+    assert_eq!(find_t("Peacekeeper")["binding_gap"], "rep");
+    assert_eq!(find_t("Peacekeeper")["auto_reason"], "rep");
+
+    assert_eq!(find_t("Mechanic")["next_ll"], 3);
+    assert_eq!(find_t("Mechanic")["level_gap"], 9);
+    assert_eq!(find_t("Mechanic")["rep_gap"], 1.7);
+    assert_eq!(find_t("Mechanic")["auto_default"], false);
+
+    assert_eq!(find_t("Ragman")["next_ll"], 3);
+    assert_eq!(find_t("Ragman")["level_gap"], 10);
+    assert_eq!(find_t("Ragman")["rep_gap"], 1.05);
+    assert_eq!(find_t("Ragman")["auto_default"], false);
+
+    assert_eq!(find_t("Jaeger")["next_ll"], 3);
+    assert_eq!(find_t("Jaeger")["auto_default"], true);
+    assert_eq!(find_t("Jaeger")["auto_reason"], "jaeger");
+
+    // Ref has no trader_state -> falls back to old rule (LL3 at L25, gap 8 -> OFF)
+    assert_eq!(find_t("Ref")["has_trader_state"], false);
+    assert_eq!(find_t("Ref")["next_ll"], 3);
+    assert!(find_t("Ref")["binding_gap"].is_null());
+    assert_eq!(find_t("Ref")["auto_default"], false);
+
+    // Edge cases: rep=None (level gate only) and ll=4 (no LL5 -> fallback)
+    let mut ts_edge = BTreeMap::new();
+    ts_edge.insert("Prapor".into(), TraderState { ll: Some(2), rep: None });
+    ts_edge.insert("Mechanic".into(), TraderState { ll: Some(4), rep: Some(7.6) });
+    let edge = compute_rep_toggles_with_state(17, &BTreeMap::new(), &ts_edge, &meta, &anchors);
+    let pr = edge.iter().find(|t| t.trader == "Prapor").unwrap();
+    assert!(pr.has_trader_state);
+    assert!(pr.rep_gap.is_none());
+    assert_eq!(pr.binding_gap.as_deref(), Some("level"));
+    assert!(!pr.auto_default);
+    let me = edge.iter().find(|t| t.trader == "Mechanic").unwrap();
+    assert!(!me.has_trader_state);
+
+    // Exact 0.50 rep boundary (floating-point safe) turns ON
+    let mut ts_bnd = BTreeMap::new();
+    ts_bnd.insert("Ragman".into(), TraderState { ll: Some(2), rep: Some(1.50) });
+    let bnd = compute_rep_toggles_with_state(17, &BTreeMap::new(), &ts_bnd, &meta, &anchors);
+    let rg = bnd.iter().find(|t| t.trader == "Ragman").unwrap();
+    assert_eq!(rg.rep_gap, Some(0.5));
+    assert!(rg.auto_default);
+    assert_eq!(rg.auto_reason.as_deref(), Some("rep"));
+}
+
+#[test]
+fn v16_patch_manual_trader_state_and_override_precedence() {
+    use eft_hq::state::Manual;
+    use serde_json::json;
+
+    let root = tmpdir("v16-patch");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let meta_json = json!({
+        "version": 2,
+        "quests": {},
+        "items": {},
+        "traders": {
+            "58330581ace78e27b8b10cee": "Skier",
+            "579dc571d53a0658a154fbec": "Fence"
+        },
+        "trader_levels": {
+            "58330581ace78e27b8b10cee": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 7, "min_rep": 0.6},
+                {"level": 3, "min_level": 22, "min_rep": 2.1},
+                {"level": 4, "min_level": 38, "min_rep": 5.8}
+            ],
+            "579dc571d53a0658a154fbec": [
+                {"level": 1, "min_level": 1, "min_rep": 0.0},
+                {"level": 2, "min_level": 1, "min_rep": 6.0}
+            ]
+        },
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::write(
+        data.join("manual.json"),
+        serde_json::to_vec(&Manual {
+            level: Some(17),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let port = 47994u16;
+    let child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = KillOnDrop(child);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/snapshot", None)) {
+            Ok(_) => break,
+            Err(_) => {
+                assert!(Instant::now() < deadline, "server did not come up");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+
+    // 1. Set Skier ll=1, rep=0.20 (+ Fence to verify no crash)
+    let (status, body) = http(
+        port,
+        "PATCH",
+        "/api/manual",
+        Some(r#"{"trader_state":{"Skier":{"ll":1,"rep":0.2},"Fence":{"ll":1,"rep":0.27}}}"#),
+    );
+    assert_eq!(status, 200);
+    let snap: Value = serde_json::from_str(&body).unwrap();
+    let skier = snap["rep_toggles"].as_array().unwrap().iter().find(|t| t["trader"] == "Skier").unwrap();
+    assert_eq!(skier["has_trader_state"], true);
+    assert_eq!(skier["next_ll"], 2);
+    assert_eq!(skier["rep_gap"], 0.4);
+    assert_eq!(skier["auto_default"], true);
+    assert_eq!(skier["need_rep"], true);
+
+    // 2. Partial update (rep only) preserves ll=1
+    let (status, body) = http(port, "PATCH", "/api/manual", Some(r#"{"trader_state":{"skier":{"rep":0.35}}}"#));
+    assert_eq!(status, 200);
+    let snap: Value = serde_json::from_str(&body).unwrap();
+    let skier = snap["rep_toggles"].as_array().unwrap().iter().find(|t| t["trader"] == "Skier").unwrap();
+    assert_eq!(skier["current_ll"], 1);
+    assert_eq!(skier["current_rep"], 0.35);
+    assert_eq!(skier["rep_gap"], 0.25);
+
+    // 3. Manual override OFF beats auto-v2 ON; reset (null) returns to auto-v2 ON
+    let (status, body) = http(port, "PATCH", "/api/manual", Some(r#"{"need_rep":{"Skier":false}}"#));
+    assert_eq!(status, 200);
+    let snap: Value = serde_json::from_str(&body).unwrap();
+    let skier = snap["rep_toggles"].as_array().unwrap().iter().find(|t| t["trader"] == "Skier").unwrap();
+    assert_eq!(skier["auto_default"], true);
+    assert_eq!(skier["need_rep"], false);
+    assert_eq!(skier["override"], false);
+
+    let (status, body) = http(port, "PATCH", "/api/manual", Some(r#"{"need_rep":{"Skier":null}}"#));
+    assert_eq!(status, 200);
+    let snap: Value = serde_json::from_str(&body).unwrap();
+    let skier = snap["rep_toggles"].as_array().unwrap().iter().find(|t| t["trader"] == "Skier").unwrap();
+    assert_eq!(skier["need_rep"], true);
+    assert!(skier["override"].is_null());
+
+    // 4. Clearing both ll and rep removes the trader_state entry cleanly
+    let (status, body) = http(port, "PATCH", "/api/manual", Some(r#"{"trader_state":{"Skier":{"ll":null,"rep":null}}}"#));
+    assert_eq!(status, 200);
+    let snap: Value = serde_json::from_str(&body).unwrap();
+    let skier = snap["rep_toggles"].as_array().unwrap().iter().find(|t| t["trader"] == "Skier").unwrap();
+    assert_eq!(skier["has_trader_state"], false);
+    let saved: Value = serde_json::from_slice(&fs::read(data.join("manual.json")).unwrap()).unwrap();
+    assert!(saved["trader_state"].get("Skier").is_none());
+
+    // 5. Invalid values rejected with 400
+    let (status, _) = http(port, "PATCH", "/api/manual", Some(r#"{"trader_state":{"Skier":{"ll":99}}}"#));
+    assert_eq!(status, 400);
+    let (status, _) = http(port, "PATCH", "/api/manual", Some(r#"{"trader_state":{"Skier":{"rep":"bad"}}}"#));
+    assert_eq!(status, 400);
+}

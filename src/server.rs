@@ -95,12 +95,13 @@ fn current_snapshot(cfg: &Config) -> Value {
 
 fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
     let has_need_rep = body.get("need_rep").is_some();
+    let has_trader_state = body.get("trader_state").is_some();
     let key_opt = body
         .get("key")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if key_opt.is_none() && !has_need_rep {
+    if key_opt.is_none() && !has_need_rep && !has_trader_state {
         return Err("missing key".to_string());
     }
     if let Some(k) = key_opt {
@@ -133,6 +134,51 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
         }
         Some(_) => return Err("invalid need_rep".to_string()),
     };
+    enum TraderStatePatch {
+        Clear,
+        Fields {
+            ll: Option<Option<i64>>,
+            rep: Option<Option<f64>>,
+        },
+    }
+    let trader_state_updates: Vec<(String, TraderStatePatch)> = match body.get("trader_state") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => {
+            let mut out = Vec::with_capacity(map.len());
+            for (trader, val) in map {
+                let t = trader.trim();
+                if t.is_empty() || t.len() > 64 {
+                    return Err("invalid trader in trader_state".to_string());
+                }
+                let patch = match val {
+                    Value::Null => TraderStatePatch::Clear,
+                    Value::Object(fields) => {
+                        let ll = match fields.get("ll") {
+                            None => None,
+                            Some(Value::Null) => Some(None),
+                            Some(v) => match v.as_i64() {
+                                Some(n) if (0..=10).contains(&n) => Some(Some(n)),
+                                _ => return Err("invalid ll in trader_state".to_string()),
+                            },
+                        };
+                        let rep = match fields.get("rep") {
+                            None => None,
+                            Some(Value::Null) => Some(None),
+                            Some(v) => match v.as_f64() {
+                                Some(x) if x.is_finite() && (-100.0..=100.0).contains(&x) => Some(Some(x)),
+                                _ => return Err("invalid rep in trader_state".to_string()),
+                            },
+                        };
+                        TraderStatePatch::Fields { ll, rep }
+                    }
+                    _ => return Err("invalid trader_state value".to_string()),
+                };
+                out.push((t.to_string(), patch));
+            }
+            out
+        }
+        Some(_) => return Err("invalid trader_state".to_string()),
+    };
     let tstate_update: Option<Option<String>> = match body.get("tstate") {
         None => None,
         Some(Value::Null) => Some(None),
@@ -164,6 +210,31 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
         }
         if let Some(b) = val {
             manual.need_rep.insert(trader, b);
+        }
+    }
+    for (trader, patch) in trader_state_updates {
+        let existing_key = manual
+            .trader_state
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&trader))
+            .cloned();
+        let mut entry = existing_key
+            .as_deref()
+            .and_then(|k| manual.trader_state.remove(k))
+            .unwrap_or_default();
+        match patch {
+            TraderStatePatch::Clear => {}
+            TraderStatePatch::Fields { ll, rep } => {
+                if let Some(new_ll) = ll {
+                    entry.ll = new_ll;
+                }
+                if let Some(new_rep) = rep {
+                    entry.rep = new_rep;
+                }
+                if entry.ll.is_some() || entry.rep.is_some() {
+                    manual.trader_state.insert(trader, entry);
+                }
+            }
         }
     }
     if let Some(key) = key_opt {

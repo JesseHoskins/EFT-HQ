@@ -21,7 +21,7 @@ use std::path::Path;
 
 use crate::meta::{Meta, QuestMeta, TraderLevel};
 use crate::parser;
-use crate::state::slugify;
+use crate::state::{slugify, TraderState};
 
 const DEFAULT_ANCHORS_JSON: &str = include_str!("../data/anchors.json");
 
@@ -130,6 +130,8 @@ pub struct RepCfg {
     pub value_off: f64,
     #[serde(default = "default_auto_within")]
     pub auto_within_levels: i64,
+    #[serde(default = "default_auto_within_rep")]
+    pub auto_within_rep: f64,
     #[serde(default = "default_always_on_traders")]
     pub always_on_traders: Vec<String>,
 }
@@ -146,6 +148,9 @@ fn default_rep_off() -> f64 {
 fn default_auto_within() -> i64 {
     3
 }
+fn default_auto_within_rep() -> f64 {
+    0.50
+}
 fn default_always_on_traders() -> Vec<String> {
     vec!["Jaeger".to_string()]
 }
@@ -157,6 +162,7 @@ impl Default for RepCfg {
             value_on: default_rep_on(),
             value_off: default_rep_off(),
             auto_within_levels: default_auto_within(),
+            auto_within_rep: default_auto_within_rep(),
             always_on_traders: default_always_on_traders(),
         }
     }
@@ -354,6 +360,13 @@ pub struct RepToggle {
     pub auto_default: bool,
     #[serde(rename = "override")]
     pub override_val: Option<bool>,
+    pub has_trader_state: bool,
+    pub current_ll: Option<i64>,
+    pub current_rep: Option<f64>,
+    pub level_gap: i64,
+    pub rep_gap: Option<f64>,
+    pub binding_gap: Option<String>,
+    pub auto_reason: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -413,6 +426,10 @@ pub fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
+pub fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
 /// Default `pvp-season` LL thresholds used when an older `tarkov-meta.json`
 /// cache lacks `trader_levels`.
 fn default_trader_levels(trader: &str) -> &'static [(i64, i64, f64)] {
@@ -456,6 +473,16 @@ pub fn compute_rep_toggles(
     meta: &Meta,
     anchors: &Anchors,
 ) -> Vec<RepToggle> {
+    compute_rep_toggles_with_state(player_level, manual_need_rep, &BTreeMap::new(), meta, anchors)
+}
+
+pub fn compute_rep_toggles_with_state(
+    player_level: i64,
+    manual_need_rep: &BTreeMap<String, bool>,
+    trader_state: &BTreeMap<String, TraderState>,
+    meta: &Meta,
+    anchors: &Anchors,
+) -> Vec<RepToggle> {
     let mut trader_names: Vec<String> = STANDARD_TRADERS.iter().map(|s| (*s).to_string()).collect();
     let mut extras: Vec<String> = meta
         .all_trader_levels()
@@ -472,18 +499,79 @@ pub fn compute_rep_toggles(
         if lvls.is_empty() {
             continue;
         }
-        // Pick the smallest LL >= 2 whose required player level >= L;
-        // if player is above all thresholds, pick the highest LL (already met).
-        let target = lvls
-            .iter()
-            .find(|l| l.min_level >= player_level)
-            .unwrap_or_else(|| lvls.last().unwrap());
         let always_on = anchors
             .rep
             .always_on_traders
             .iter()
             .any(|t| t.eq_ignore_ascii_case(&trader));
-        let auto_default = always_on || (target.min_level - player_level <= anchors.rep.auto_within_levels);
+        let ts = trader_state.get(&trader).or_else(|| {
+            trader_state
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&trader))
+                .map(|(_, v)| v)
+        });
+        let current_ll = ts.and_then(|s| s.ll);
+        let current_rep = ts.and_then(|s| s.rep);
+        let next_ll_target = current_ll.and_then(|ll| lvls.iter().find(|l| l.level == ll + 1));
+
+        let (target, has_trader_state, level_gap, rep_gap, binding_gap, auto_default, auto_reason) =
+            if let Some(t) = next_ll_target {
+                let lg = t.min_level - player_level;
+                let rg = current_rep.map(|r| round2(t.min_rep - r));
+                let rep_unmet = rg.map(|g| g > 1e-9).unwrap_or(false);
+                let lvl_unmet = lg > 0;
+                let bg = if rep_unmet {
+                    Some("rep".to_string())
+                } else if lvl_unmet {
+                    Some("level".to_string())
+                } else {
+                    Some("met".to_string())
+                };
+                let level_hit = lg <= anchors.rep.auto_within_levels;
+                let rep_hit = rg
+                    .map(|g| g <= anchors.rep.auto_within_rep + 1e-9)
+                    .unwrap_or(false);
+                let auto_on = always_on || level_hit || rep_hit;
+                let reason = if always_on {
+                    Some(if trader.eq_ignore_ascii_case("jaeger") {
+                        "jaeger".to_string()
+                    } else {
+                        "always_on".to_string()
+                    })
+                } else if lvl_unmet && level_hit && rep_hit {
+                    Some("level+rep".to_string())
+                } else if rep_hit {
+                    Some("rep".to_string())
+                } else if level_hit {
+                    Some("level".to_string())
+                } else {
+                    None
+                };
+                (t, true, lg, rg, bg, auto_on, reason)
+            } else {
+                // Fallback: smallest LL >= 2 whose required player level >= L;
+                // if player is above all thresholds, pick the highest LL.
+                let t = lvls
+                    .iter()
+                    .find(|l| l.min_level >= player_level)
+                    .unwrap_or_else(|| lvls.last().unwrap());
+                let lg = t.min_level - player_level;
+                let rg = current_rep.map(|r| round2(t.min_rep - r));
+                let auto_on = always_on || (lg <= anchors.rep.auto_within_levels);
+                let reason = if always_on {
+                    Some(if trader.eq_ignore_ascii_case("jaeger") {
+                        "jaeger".to_string()
+                    } else {
+                        "always_on".to_string()
+                    })
+                } else if auto_on {
+                    Some("fallback".to_string())
+                } else {
+                    None
+                };
+                (t, false, lg, rg, None, auto_on, reason)
+            };
+
         let override_val = manual_need_rep
             .get(&trader)
             .or_else(|| {
@@ -502,6 +590,13 @@ pub fn compute_rep_toggles(
             need_rep,
             auto_default,
             override_val,
+            has_trader_state,
+            current_ll,
+            current_rep,
+            level_gap,
+            rep_gap,
+            binding_gap,
+            auto_reason,
         });
     }
     out

@@ -311,6 +311,14 @@ pub struct ManualQuest {
     pub source: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct TraderState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ll: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rep: Option<f64>,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Manual {
     #[serde(default)]
@@ -319,6 +327,8 @@ pub struct Manual {
     pub level_updated_utc: Option<String>,
     #[serde(default)]
     pub need_rep: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trader_state: BTreeMap<String, TraderState>,
     #[serde(default)]
     pub quests: BTreeMap<String, ManualQuest>,
     #[serde(default)]
@@ -1227,8 +1237,14 @@ pub fn build_snapshot_with_anchors(
     };
     let player_level = level.0;
 
-    // v1.3 Goal-Driven Discounted Pull Scoring pass.
-    let rep_toggles = scoring::compute_rep_toggles(player_level, &manual.need_rep, meta, anchors);
+    // v1.3/v1.6 Goal-Driven Discounted Pull Scoring pass.
+    let rep_toggles = scoring::compute_rep_toggles_with_state(
+        player_level,
+        &manual.need_rep,
+        &manual.trader_state,
+        meta,
+        anchors,
+    );
     let forward_graph = scoring::build_forward_graph(meta);
     let mut quest_states: HashMap<String, String> = HashMap::new();
     let mut completed_keys: HashSet<String> = HashSet::new();
