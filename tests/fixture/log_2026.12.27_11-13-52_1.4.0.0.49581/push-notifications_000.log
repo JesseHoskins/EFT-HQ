@@ -1,0 +1,1137 @@
+2026-12-27 11:14:07.611|1.4.0.0.49581|Info|push-notifications|LobbyNotificationsChannel: establishing lobby websocket
+2026-12-27 11:15:10.696|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5935c25fb3acc3127c3d8cd9",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5935c25fb3acc3127c3d8cd9",
+    "type": 10,
+    "dt": 1798388110,
+    "text": "quest started",
+    "templateId": "6b29706ff23873d6d60fadc4 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 12:00:23.906|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5935c25fb3acc3127c3d8cd9",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5935c25fb3acc3127c3d8cd9",
+    "type": 10,
+    "dt": 1798390823,
+    "text": "quest started",
+    "templateId": "6b13eec0a832ab56bd9466c3 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 12:01:40.301|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5c0647fdd443bc2504c2d371",
+  "message": {
+    "_id": "6b3144732a86c906e30314d810",
+    "uid": "5c0647fdd443bc2504c2d371",
+    "type": 12,
+    "dt": 1798390899,
+    "text": "quest started",
+    "templateId": "600302d73b897b11364cd161 successMessageText",
+    "items": {
+      "stash": "6b3144732a86c906e30314d9",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 84080
+          },
+          "parentId": "6b3144732a86c906e30314d9",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 12:01:42.571|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5c0647fdd443bc2504c2d371",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5c0647fdd443bc2504c2d371",
+    "type": 10,
+    "dt": 1798390902,
+    "text": "quest started",
+    "templateId": "675c1cf4a757ddd00404f0a3 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 12:01:44.385|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5c0647fdd443bc2504c2d371",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5c0647fdd443bc2504c2d371",
+    "type": 10,
+    "dt": 1798390903,
+    "text": "quest started",
+    "templateId": "5d25e2c386f77443e7549029 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 12:01:46.526|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5c0647fdd443bc2504c2d371",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5c0647fdd443bc2504c2d371",
+    "type": 10,
+    "dt": 1798390906,
+    "text": "quest started",
+    "templateId": "5d25e44386f77409453bce7b description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 12:01:50.026|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5c0647fdd443bc2504c2d371",
+  "message": {
+    "_id": "6b31447dc246ce0d9909055910",
+    "uid": "5c0647fdd443bc2504c2d371",
+    "type": 10,
+    "dt": 1798390909,
+    "text": "quest started",
+    "templateId": "5bc4776586f774512d07cf05 description",
+    "items": {
+      "stash": "6b31447dc246ce0d9909055a",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae08f0a5acfc408fb1398a1",
+          "upd": {
+            "SpawnedInSession": true
+          },
+          "parentId": "6b31447dc246ce0d9909055a",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae0973a5acfc4001562206c",
+          "parentId": "6b31447dc246ce0d99090545",
+          "slotId": "mod_magazine",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae096d95acfc400185c2c81",
+          "parentId": "6b31447dc246ce0d99090545",
+          "slotId": "mod_stock",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae09bff5acfc4001562219d",
+          "parentId": "6b31447dc246ce0d99090545",
+          "slotId": "mod_barrel",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae099875acfc4001714e593",
+          "parentId": "6b31447dc246ce0d99090548",
+          "slotId": "mod_sight_front",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae099925acfc4001a5fc7b3",
+          "parentId": "6b31447dc246ce0d99090548",
+          "slotId": "mod_sight_rear",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae08f0a5acfc408fb1398a1",
+          "upd": {
+            "SpawnedInSession": true
+          },
+          "parentId": "6b31447dc246ce0d9909055a",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae0973a5acfc4001562206c",
+          "parentId": "6b31447dc246ce0d9909054b",
+          "slotId": "mod_magazine",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae096d95acfc400185c2c81",
+          "parentId": "6b31447dc246ce0d9909054b",
+          "slotId": "mod_stock",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae09bff5acfc4001562219d",
+          "parentId": "6b31447dc246ce0d9909054b",
+          "slotId": "mod_barrel",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae099875acfc4001714e593",
+          "parentId": "6b31447dc246ce0d9909054e",
+          "slotId": "mod_sight_front",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5ae099925acfc4001a5fc7b3",
+          "parentId": "6b31447dc246ce0d9909054e",
+          "slotId": "mod_sight_rear",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f7c9e189e6fb1a5e3ea78d",
+          "upd": {
+            "FireMode": {
+              "FireMode": "single"
+            }
+          },
+          "parentId": "6b31447dc246ce0d9909055a",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f4012adfc9f01a816adda1",
+          "parentId": "6b31447dc246ce0d99090551",
+          "slotId": "mod_barrel"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f7b85367ddd414173fdb36",
+          "parentId": "6b31447dc246ce0d99090552",
+          "slotId": "mod_handguard"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f7b234ea4ab34f2f59c3ec",
+          "parentId": "6b31447dc246ce0d99090551",
+          "slotId": "mod_stock"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f7c9e189e6fb1a5e3ea78d",
+          "upd": {
+            "FireMode": {
+              "FireMode": "single"
+            }
+          },
+          "parentId": "6b31447dc246ce0d9909055a",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f4012adfc9f01a816adda1",
+          "parentId": "6b31447dc246ce0d99090555",
+          "slotId": "mod_barrel"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f7b85367ddd414173fdb36",
+          "parentId": "6b31447dc246ce0d99090556",
+          "slotId": "mod_handguard"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "61f7b234ea4ab34f2f59c3ec",
+          "parentId": "6b31447dc246ce0d99090555",
+          "slotId": "mod_stock"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 12:01:56.412|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5ac3b934156ae10c4430e83c",
+  "message": {
+    "_id": "6b314483076928cce203f0d815",
+    "uid": "5ac3b934156ae10c4430e83c",
+    "type": 12,
+    "dt": 1798390915,
+    "text": "quest started",
+    "templateId": "60e71dc0a94be721b065bbfc successMessageText",
+    "items": {
+      "stash": "6b314483076928cce203f0d9",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 84080
+          },
+          "parentId": "6b314483076928cce203f0d9",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "590a3cd386f77436f20848cb",
+          "upd": {
+            "SpawnedInSession": true,
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b314483076928cce203f0d9",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "590a3cd386f77436f20848cb",
+          "upd": {
+            "SpawnedInSession": true,
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b314483076928cce203f0d9",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "590a3cd386f77436f20848cb",
+          "upd": {
+            "SpawnedInSession": true,
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b314483076928cce203f0d9",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 12:02:01.658|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb50c76803fa8b248b4571",
+  "message": {
+    "_id": "6b314489a418a298120db1e947",
+    "uid": "54cb50c76803fa8b248b4571",
+    "type": 12,
+    "dt": 1798390921,
+    "text": "quest started",
+    "templateId": "59674cd986f7744ab26e32f2 successMessageText",
+    "items": {
+      "stash": "6b314489a418a298120db1ea",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 84080
+          },
+          "parentId": "6b314489a418a298120db1ea",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 12:41:16.272|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5935c25fb3acc3127c3d8cd9",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5935c25fb3acc3127c3d8cd9",
+    "type": 10,
+    "dt": 1798393275,
+    "text": "quest started",
+    "templateId": "6b13eec0a832ab56bd9466c3 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 12:47:49.514|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5a7c2eca46aef81a7ca2145d",
+  "message": {
+    "_id": "6b314f44394da20afb04c93b27",
+    "uid": "5a7c2eca46aef81a7ca2145d",
+    "type": 12,
+    "dt": 1798393668,
+    "text": "quest started",
+    "templateId": "5ac23c6186f7741247042bad successMessageText",
+    "items": {
+      "stash": "6b314f44394da20afb04c93c",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 84080
+          },
+          "parentId": "6b314f44394da20afb04c93c",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 12:47:51.578|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5a7c2eca46aef81a7ca2145d",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5a7c2eca46aef81a7ca2145d",
+    "type": 10,
+    "dt": 1798393671,
+    "text": "quest started",
+    "templateId": "5ac3475486f7741d6224abd3 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 12:47:55.691|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5a7c2eca46aef81a7ca2145d",
+  "message": {
+    "_id": "6b314f4b109d9d1f2205970827",
+    "uid": "5a7c2eca46aef81a7ca2145d",
+    "type": 10,
+    "dt": 1798393675,
+    "text": "quest started",
+    "templateId": "6578ec473dbd035d04531a8d description",
+    "items": {
+      "stash": "6b314f4b109d9d1f22059709",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5991b51486f77447b112d44f",
+          "upd": {
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b314f4b109d9d1f22059709",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 12:47:57.244|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5a7c2eca46aef81a7ca2145d",
+  "message": {
+    "_id": "6b314f4c9640e46e53099b7e27",
+    "uid": "5a7c2eca46aef81a7ca2145d",
+    "type": 10,
+    "dt": 1798393676,
+    "text": "quest started",
+    "templateId": "5ac2426c86f774138762edfe description",
+    "items": {
+      "stash": "6b314f4c9640e46e53099b7f",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "57dc2fa62459775949412633",
+          "upd": {
+            "FireMode": {
+              "FireMode": "single"
+            },
+            "Foldable": {
+              "Folded": false
+            },
+            "SpawnedInSession": true
+          },
+          "parentId": "6b314f4c9640e46e53099b7f",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "57e3dba62459770f0c32322b",
+          "parentId": "6b314f4c9640e46e53099b76",
+          "slotId": "mod_pistol_grip",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "57dc347d245977596754e7a1",
+          "parentId": "6b314f4c9640e46e53099b76",
+          "slotId": "mod_stock",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "564ca99c4bdc2d16268b4589",
+          "parentId": "6b314f4c9640e46e53099b76",
+          "slotId": "mod_magazine",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "57dc324a24597759501edc20",
+          "parentId": "6b314f4c9640e46e53099b76",
+          "slotId": "mod_muzzle",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "57dc334d245977597164366f",
+          "parentId": "6b314f4c9640e46e53099b76",
+          "slotId": "mod_reciever",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "59d36a0086f7747e673f3946",
+          "parentId": "6b314f4c9640e46e53099b76",
+          "slotId": "mod_gas_block",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "57dc32dc245977596d4ef3d3",
+          "parentId": "6b314f4c9640e46e53099b7c",
+          "slotId": "mod_handguard",
+          "upd": {
+            "SpawnedInSession": true
+          }
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:29:20.965|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5c0647fdd443bc2504c2d371",
+  "message": {
+    "_id": "6b31590034013d7e4e06c2d310",
+    "uid": "5c0647fdd443bc2504c2d371",
+    "type": 12,
+    "dt": 1798396160,
+    "text": "quest started",
+    "templateId": "616052ea3054fc0e2c24ce6e successMessageText 5c0647fdd443bc2504c2d371 0",
+    "items": {
+      "stash": "6b31590034013d7e4e06c2d4",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 23188
+          },
+          "parentId": "6b31590034013d7e4e06c2d4",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "56e33680d2720be2748b4576",
+          "upd": {
+            "SpawnedInSession": true,
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b31590034013d7e4e06c2d4",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5df8a72c86f77412640e2e83",
+          "upd": {
+            "SpawnedInSession": true,
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b31590034013d7e4e06c2d4",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "6aede7f7493dd60fdd6aec84",
+          "upd": {
+            "SpawnedInSession": true,
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b31590034013d7e4e06c2d4",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:29:24.091|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5ac3b934156ae10c4430e83c",
+  "message": {
+    "_id": "6b3159033f55f6c2b503109c15",
+    "uid": "5ac3b934156ae10c4430e83c",
+    "type": 12,
+    "dt": 1798396163,
+    "text": "quest started",
+    "templateId": "675c085d59b0575973005f52 successMessageText",
+    "items": {
+      "stash": "6b3159033f55f6c2b503109d",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 173415
+          },
+          "parentId": "6b3159033f55f6c2b503109d",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:29:27.173|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5ac3b934156ae10c4430e83c",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5ac3b934156ae10c4430e83c",
+    "type": 10,
+    "dt": 1798396166,
+    "text": "quest started",
+    "templateId": "5ae4495086f77443c122bc40 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:29:45.655|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5935c25fb3acc3127c3d8cd9",
+  "message": {
+    "_id": "6b315919409cd96a390db39828",
+    "uid": "5935c25fb3acc3127c3d8cd9",
+    "type": 12,
+    "dt": 1798396185,
+    "text": "quest started",
+    "templateId": "5a27b7a786f774579c3eb376 successMessageText",
+    "items": {
+      "stash": "6b315919409cd96a390db399",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "569668774bdc2da2298b4568",
+          "upd": {
+            "StackObjectsCount": 473
+          },
+          "parentId": "6b315919409cd96a390db399",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:29:47.814|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5935c25fb3acc3127c3d8cd9",
+  "message": {
+    "_id": "6b31591b3a1404cd790b299b28",
+    "uid": "5935c25fb3acc3127c3d8cd9",
+    "type": 12,
+    "dt": 1798396187,
+    "text": "quest started",
+    "templateId": "6b29706ff23873d6d60fadc4 successMessageText",
+    "items": {
+      "stash": "6b31591b3a1404cd790b299c",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "6b24ebfbbd0564d449f9191d",
+          "upd": {
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b31591b3a1404cd790b299c",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "6b24ebfbbd0564d449f91902",
+          "upd": {
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b31591b3a1404cd790b299c",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:29:50.224|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5935c25fb3acc3127c3d8cd9",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5935c25fb3acc3127c3d8cd9",
+    "type": 10,
+    "dt": 1798396189,
+    "text": "quest started",
+    "templateId": "6b2a19f833ebb1d9dee77c13 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:13.051|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "6b315934ae61ab1f280ee59f23",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 12,
+    "dt": 1798396212,
+    "text": "quest started",
+    "templateId": "675c03d1f7da9792a405549a successMessageText",
+    "items": {
+      "stash": "6b315934ae61ab1f280ee5a0",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 84080
+          },
+          "parentId": "6b315934ae61ab1f280ee5a0",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:30:16.596|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "6b3159376dc05e078d0459e023",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 12,
+    "dt": 1798396215,
+    "text": "quest started",
+    "templateId": "5968eb3186f7741dde183a4d successMessageText",
+    "items": {
+      "stash": "6b3159376dc05e078d0459e1",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 84080
+          },
+          "parentId": "6b3159376dc05e078d0459e1",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:30:18.764|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 10,
+    "dt": 1798396218,
+    "text": "quest started",
+    "templateId": "6a5424ae135497b9df0c68be description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:20.285|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 10,
+    "dt": 1798396219,
+    "text": "quest started",
+    "templateId": "675c047fa46173572a0bd878 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:26.455|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 10,
+    "dt": 1798396225,
+    "text": "quest started",
+    "templateId": "669fa39ee749756c920d02c8 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:27.904|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 10,
+    "dt": 1798396227,
+    "text": "quest started",
+    "templateId": "59c9392986f7742f6923add2 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:29.650|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 10,
+    "dt": 1798396229,
+    "text": "quest started",
+    "templateId": "639135d89444fb141f4e6eea description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:30.976|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 10,
+    "dt": 1798396230,
+    "text": "quest started",
+    "templateId": "5a68661a86f774500f48afb0 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:33.561|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 10,
+    "dt": 1798396232,
+    "text": "quest started",
+    "templateId": "6b2a19f833ebb1d9dee77c22 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:30:59.058|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb57776803fa99248b456e",
+  "message": {
+    "_id": "6b31596292cbde56cd03ee5d23",
+    "uid": "54cb57776803fa99248b456e",
+    "type": 12,
+    "dt": 1798396258,
+    "text": "quest started",
+    "templateId": "6b2a19f833ebb1d9dee77c22 successMessageText",
+    "items": {
+      "stash": "6b31596292cbde56cd03ee5e",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "6b24ebfbbd0564d449f918e1",
+          "upd": {
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b31596292cbde56cd03ee5e",
+          "slotId": "main"
+        },
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "6b24ebfbbd0564d449f918f0",
+          "upd": {
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b31596292cbde56cd03ee5e",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:32:20.968|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb50c76803fa8b248b4571",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb50c76803fa8b248b4571",
+    "type": 10,
+    "dt": 1798396340,
+    "text": "quest started",
+    "templateId": "6b2a19f833ebb1d9dee77c1b description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:35:17.843|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb50c76803fa8b248b4571",
+  "message": {
+    "_id": "6b315a65d4c3ee56180676a847",
+    "uid": "54cb50c76803fa8b248b4571",
+    "type": 12,
+    "dt": 1798396517,
+    "text": "quest started",
+    "templateId": "5967530a86f77462ba22226b successMessageText",
+    "items": {
+      "stash": "6b315a65d4c3ee56180676a9",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "5449016a4bdc2d6f028b456f",
+          "upd": {
+            "StackObjectsCount": 84080
+          },
+          "parentId": "6b315a65d4c3ee56180676a9",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:35:20.460|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb50c76803fa8b248b4571",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb50c76803fa8b248b4571",
+    "type": 10,
+    "dt": 1798396519,
+    "text": "quest started",
+    "templateId": "5936da9e86f7742d65037edf description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:35:22.212|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb50c76803fa8b248b4571",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "54cb50c76803fa8b248b4571",
+    "type": 10,
+    "dt": 1798396521,
+    "text": "quest started",
+    "templateId": "657315e1dccd301f1301416a description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:35:23.947|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "54cb50c76803fa8b248b4571",
+  "message": {
+    "_id": "6b315a6b3c2fa7148a0d005e47",
+    "uid": "54cb50c76803fa8b248b4571",
+    "type": 10,
+    "dt": 1798396523,
+    "text": "quest started",
+    "templateId": "675c3507a06634b5110e3c18 description",
+    "items": {
+      "stash": "6b315a6b3c2fa7148a0d005f",
+      "data": [
+        {
+          "_id": "000000000000000000000000",
+          "_tpl": "6217726288ed9f0845317459",
+          "upd": {
+            "StackObjectsCount": 1
+          },
+          "parentId": "6b315a6b3c2fa7148a0d005f",
+          "slotId": "main"
+        }
+      ]
+    },
+    "maxStorageTime": 172800,
+    "profileChangeEvents": [],
+    "hasRewards": true
+  }
+}
+2026-12-27 13:37:48.688|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5ac3b934156ae10c4430e83c",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5ac3b934156ae10c4430e83c",
+    "type": 10,
+    "dt": 1798396668,
+    "text": "quest started",
+    "templateId": "6b2a19f833ebb1d9dee77c29 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
+2026-12-27 13:38:25.018|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived
+{
+  "type": "new_message",
+  "eventId": "000000000000000000000000",
+  "dialogId": "5c0647fdd443bc2504c2d371",
+  "message": {
+    "_id": "000000000000000000000000",
+    "uid": "5c0647fdd443bc2504c2d371",
+    "type": 10,
+    "dt": 1798396704,
+    "text": "quest started",
+    "templateId": "6b2a19f833ebb1d9dee77c30 description",
+    "hasRewards": false,
+    "maxStorageTime": 604800
+  }
+}
