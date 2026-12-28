@@ -3,42 +3,76 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EFT HQ — Season 2</title>
+<title>EFT HQ — Dispatch</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header>
-  <div class="brand">EFT&nbsp;HQ <span class="sub">Season 2 · UNTAR Control</span></div>
-  <div class="hstats">
-    <span id="h-level" title="PMC level">—</span>
-    <span id="h-mode" class="dim"></span>
+<header class="topbar">
+  <div class="tb-left">
+    <span class="brand" title="EFT HQ — Dispatch v1">EFT&nbsp;HQ</span>
+    <nav class="tb-nav" aria-label="Views">
+      <button type="button" data-view="dispatch" class="on">Dispatch</button>
+      <button type="button" data-view="tasks">Tasks</button>
+      <button type="button" data-view="session">Session</button>
+    </nav>
+  </div>
+
+  <div class="tb-search" role="search">
+    <input id="item-check" type="search" autocomplete="off" spellcheck="false"
+      placeholder="Item check (FiR keep / sell)…"
+      title="Client-side check against snapshot.radar (active + 1-step-ahead quests) and active quest fir_items">
+    <span id="item-verdict" class="verdict" aria-live="polite"></span>
+  </div>
+
+  <div class="tb-right">
+    <div class="lens-group" role="group" aria-label="Milestone lens"
+      title="Re-ranks matching milestone-chain quests to the top in amber. Never hides other runnable quests.">
+      <button type="button" data-lens="all" class="on">All</button>
+      <button type="button" data-lens="kappa">Kappa</button>
+      <button type="button" data-lens="lightkeeper">Lightkeeper</button>
+    </div>
+    <span id="h-last-raid" class="last-raid hidden" title="Most recent parsed raid"></span>
     <span id="h-health" class="health" title="Parser health">●</span>
-    <button id="refresh">↻ Refresh</button>
+    <button type="button" id="refresh" class="tb-btn" title="Run log digest and reload snapshot">Refresh</button>
   </div>
 </header>
-<nav>
-  <button data-view="next" class="on">Next Raid</button>
-  <button data-view="tasks">Task Cards</button>
-  <button data-view="radar">Keep Radar</button>
-  <button data-view="session">Session</button>
-</nav>
+
+<div id="err-bar" class="err-bar hidden" role="alert"></div>
+
 <main>
-  <section id="view-next" class="view on">
-    <div id="map-list"></div>
-    <div id="loadout" class="panel hidden"></div>
+  <section id="view-dispatch" class="view on">
+    <div class="dispatch-grid">
+      <aside class="rail" aria-label="Ranked maps">
+        <div class="rail-head">
+          <span>Map</span>
+          <span class="rail-head-nums" title="Runnable quests (active/failed minus blocked) · Sum of downstream unlock weights across runnable quests">Run / Unlk</span>
+        </div>
+        <div id="map-list" class="map-list"></div>
+      </aside>
+      <section class="stage" aria-label="Raid brief">
+        <div id="raid-brief" class="raid-brief"></div>
+      </section>
+    </div>
   </section>
+
   <section id="view-tasks" class="view">
-    <div id="task-list"></div>
+    <div class="subview-wrap">
+      <div class="subview-bar">
+        <span>Task Cards</span>
+        <span class="muted" id="tasks-meta"></span>
+      </div>
+      <div id="task-list" class="task-list"></div>
+    </div>
   </section>
-  <section id="view-radar" class="view">
-    <input id="radar-q" type="search" placeholder="Search items to keep…">
-    <div id="radar-list"></div>
-  </section>
+
   <section id="view-session" class="view">
-    <div id="session-body"></div>
+    <div class="subview-wrap">
+      <div id="session-body"></div>
+    </div>
   </section>
 </main>
-<footer id="foot" class="dim"></footer>
+
+<footer id="foot" class="foot"></footer>
 <script src="/app.js"></script>
 </body>
 </html>

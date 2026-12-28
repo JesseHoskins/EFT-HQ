@@ -136,4 +136,8 @@ impl Meta {
     pub fn all_quests(&self) -> impl Iterator<Item = (&String, &QuestMeta)> {
         self.quests.iter()
     }
+
+    pub fn all_overrides(&self) -> impl Iterator<Item = (&String, &QuestMeta)> {
+        self.overrides.iter()
+    }
 }

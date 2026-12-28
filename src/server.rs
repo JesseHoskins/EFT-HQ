@@ -69,6 +69,21 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
             return Err("note too long".to_string());
         }
     }
+    let tstate_update: Option<Option<String>> = match body.get("tstate") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Some(None)
+            } else if state::is_valid_tstate(trimmed) {
+                Some(Some(trimmed.to_string()))
+            } else {
+                return Err("invalid tstate".to_string());
+            }
+        }
+        Some(_) => return Err("invalid tstate".to_string()),
+    };
     let (mut manual, warn) = state::load_manual_with_warning(&cfg.data_dir);
     if let Some(w) = warn {
         eprintln!("warn: {}", w);
@@ -88,6 +103,9 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
         if let Some(done) = body.get("done").and_then(|v| v.as_bool()) {
             e.pct = Some(if done { 100 } else { 0 });
             e.state = Some(if done { "completed" } else { "active" }.to_string());
+        }
+        if let Some(ts) = tstate_update {
+            e.tstate = ts;
         }
         if let Some(n) = body.get("note").and_then(|v| v.as_str()) {
             e.note = Some(n.to_string());

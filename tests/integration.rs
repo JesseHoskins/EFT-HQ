@@ -528,3 +528,283 @@ fn medium_config_quarantine_and_incremental_output_ts() {
     assert!(evs.iter().any(|e| e["type"] == "level.observed" && e["data"]["level"] == 15));
     assert!(evs.iter().any(|e| e["type"] == "raid.match_over"));
 }
+
+// ---------- Dispatch v1 regression tests ----------
+
+#[test]
+fn dispatch_unlock_weight_transitive_diamond_cycle_and_overrides() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, compute_unlock_graph, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("unlock-graph");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    // Linear chain A -> B -> C -> D; diamond M -> {N, O} -> P; cycle X -> Y -> Z -> X;
+    // plus unknown prereq id on D and duplicate fir_items on A.
+    let meta_json = json!({
+        "version": 1,
+        "quests": {
+            "aaaaaaaaaaaaaaaaaaaaaaaa": {
+                "name": "Quest A", "map": "Customs", "requires": [],
+                "fir_items": [
+                    {"item": "111111111111111111111111", "name": "Bolt", "count": 2},
+                    {"item": "111111111111111111111111", "name": "Bolt", "count": 3}
+                ]
+            },
+            "bbbbbbbbbbbbbbbbbbbbbbbb": { "name": "Quest B", "map": "Customs", "requires": ["aaaaaaaaaaaaaaaaaaaaaaaa"] },
+            "cccccccccccccccccccccccc": { "name": "Quest C", "map": "Customs", "requires": ["bbbbbbbbbbbbbbbbbbbbbbbb"] },
+            "dddddddddddddddddddddddd": { "name": "Quest D", "map": "Customs", "requires": ["cccccccccccccccccccccccc", "999999999999999999999999"] },
+            "100000000000000000000001": { "name": "Diamond M", "map": "Woods", "requires": [] },
+            "100000000000000000000002": { "name": "Diamond N", "map": "Woods", "requires": ["100000000000000000000001"] },
+            "100000000000000000000003": { "name": "Diamond O", "map": "Woods", "requires": ["100000000000000000000001"] },
+            "100000000000000000000004": { "name": "Diamond P", "map": "Woods", "requires": ["100000000000000000000002", "100000000000000000000003"] },
+            "200000000000000000000001": { "name": "Cycle X", "requires": ["200000000000000000000003"] },
+            "200000000000000000000002": { "name": "Cycle Y", "requires": ["200000000000000000000001"] },
+            "200000000000000000000003": { "name": "Cycle Z", "requires": ["200000000000000000000002"] }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    let overrides_json = json!({
+        "quests": {
+            "ov-one": { "name": "Override One", "next": "ov-two" },
+            "ov-two": { "name": "Override Two", "next": "ov-three" },
+            "ov-three": { "name": "Override Three", "next": "does-not-exist" }
+        },
+        "traders": {}
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::write(data.join("season_overrides.json"), serde_json::to_vec(&overrides_json).unwrap()).unwrap();
+
+    let meta = Meta::load(&data);
+    let graph = compute_unlock_graph(&meta);
+
+    // Transitive chain
+    assert_eq!(graph.get("aaaaaaaaaaaaaaaaaaaaaaaa"), Some(&(3, Some("Quest B".to_string()))));
+    assert_eq!(graph.get("bbbbbbbbbbbbbbbbbbbbbbbb"), Some(&(2, Some("Quest C".to_string()))));
+    assert_eq!(graph.get("cccccccccccccccccccccccc"), Some(&(1, Some("Quest D".to_string()))));
+    assert_eq!(graph.get("dddddddddddddddddddddddd"), None);
+
+    // Diamond counts P once (3 unique downstream, not 4); tie-break alphabetical -> "Diamond N"
+    assert_eq!(graph.get("100000000000000000000001"), Some(&(3, Some("Diamond N".to_string()))));
+    assert_eq!(graph.get("100000000000000000000002"), Some(&(1, Some("Diamond P".to_string()))));
+    assert_eq!(graph.get("100000000000000000000003"), Some(&(1, Some("Diamond P".to_string()))));
+
+    // Cycle terminates and excludes self
+    assert_eq!(graph.get("200000000000000000000001"), Some(&(2, Some("Cycle Y".to_string()))));
+    assert_eq!(graph.get("200000000000000000000002"), Some(&(2, Some("Cycle Z".to_string()))));
+    assert_eq!(graph.get("200000000000000000000003"), Some(&(2, Some("Cycle X".to_string()))));
+
+    // Override `next` chain ignores dangling target
+    assert_eq!(graph.get("ov-one"), Some(&(2, Some("Override Two".to_string()))));
+    assert_eq!(graph.get("ov-two"), Some(&(1, Some("Override Three".to_string()))));
+    assert_eq!(graph.get("ov-three"), None);
+
+    // Snapshot echoes unlocks, next_name, and deduplicates fir_items (max count = 3)
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "aaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+        ManualQuest { state: Some("active".to_string()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "dddddddddddddddddddddddd".to_string(),
+        ManualQuest { state: Some("active".to_string()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "ov-one".to_string(),
+        ManualQuest { state: Some("active".to_string()), ..Default::default() },
+    );
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let qs = snap["quests"].as_array().unwrap();
+    let qa = qs.iter().find(|q| q["key"] == "aaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    assert_eq!(qa["unlocks"], 3);
+    assert_eq!(qa["next_name"], "Quest B");
+    let fir = qa["fir_items"].as_array().unwrap();
+    assert_eq!(fir.len(), 1);
+    assert_eq!(fir[0]["count"], 3);
+
+    let qd = qs.iter().find(|q| q["key"] == "dddddddddddddddddddddddd").unwrap();
+    assert_eq!(qd["unlocks"], 0);
+    assert!(qd.get("next_name").is_none());
+
+    let qo = qs.iter().find(|q| q["key"] == "ov-one").unwrap();
+    assert_eq!(qo["unlocks"], 2);
+    assert_eq!(qo["next_name"], "Override Two");
+}
+
+#[test]
+fn dispatch_blocked_excluded_from_map_runnable_counts() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("blocked-counts");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    // Customs has 1 runnable (unlocks 1), 1 blocked (unlocks 2), 1 completed.
+    // Woods has 2 runnable (unlocks 0). Woods should rank ahead of Customs by runnable count.
+    let meta_json = json!({
+        "version": 1,
+        "quests": {
+            "aaaaaaaaaaaaaaaaaaaaaaaa": { "name": "C Run", "map": "Customs", "requires": [] },
+            "bbbbbbbbbbbbbbbbbbbbbbbb": { "name": "C Down", "map": "Customs", "requires": ["aaaaaaaaaaaaaaaaaaaaaaaa"] },
+            "cccccccccccccccccccccccc": { "name": "C Block", "map": "Customs", "requires": [] },
+            "dddddddddddddddddddddddd": { "name": "C Block Child 1", "map": "Customs", "requires": ["cccccccccccccccccccccccc"] },
+            "eeeeeeeeeeeeeeeeeeeeeeee": { "name": "C Block Child 2", "map": "Customs", "requires": ["dddddddddddddddddddddddd"] },
+            "111111111111111111111111": { "name": "W Run 1", "map": "Woods", "requires": [] },
+            "222222222222222222222222": { "name": "W Run 2", "map": "Woods", "requires": [] }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    let meta = Meta::load(&data);
+
+    let mut manual = Manual::default();
+    manual.quests.insert(
+        "aaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        ManualQuest { state: Some("active".into()), tstate: Some("ready".into()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "bbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        ManualQuest { state: Some("completed".into()), pct: Some(100), ..Default::default() },
+    );
+    manual.quests.insert(
+        "cccccccccccccccccccccccc".into(),
+        ManualQuest { state: Some("active".into()), tstate: Some("blocked".into()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "111111111111111111111111".into(),
+        ManualQuest { state: Some("active".into()), ..Default::default() },
+    );
+    manual.quests.insert(
+        "222222222222222222222222".into(),
+        ManualQuest { state: Some("active".into()), tstate: Some("almost".into()), ..Default::default() },
+    );
+
+    let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+    let maps = snap["maps"].as_array().unwrap();
+    assert_eq!(maps.len(), 2);
+    assert_eq!(maps[0]["map"], "Woods");
+    assert_eq!(maps[0]["runnable"], 2);
+    assert_eq!(maps[0]["blocked"], 0);
+    assert_eq!(maps[1]["map"], "Customs");
+    assert_eq!(maps[1]["runnable"], 1);
+    assert_eq!(maps[1]["blocked"], 1);
+    // Blocked quest's unlock weight (2) must NOT inflate Customs' unlock_sum/unlock_max.
+    assert_eq!(maps[1]["unlock_sum"], 1);
+    assert_eq!(maps[1]["unlock_max"], 1);
+
+    // Blocked quest still appears in quests[] with tstate == "blocked".
+    let cblock = snap["quests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["key"] == "cccccccccccccccccccccccc")
+        .unwrap();
+    assert_eq!(cblock["tstate"], "blocked");
+}
+
+#[test]
+fn dispatch_tstate_patch_validation_and_persistence() {
+    let root = tmpdir("tstate-server");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    copy_dir(&fixture_logs(), &logs);
+    fs::create_dir_all(&data).unwrap();
+    seed_data(&data);
+
+    let port = 47992u16;
+    let child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = KillOnDrop(child);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/snapshot", None)) {
+            Ok((200, _)) => break,
+            _ => {
+                assert!(Instant::now() < deadline, "server did not come up");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+
+    // All 4 closed-list values succeed and echo in snapshot.
+    for val in ["ready", "almost", "turnin", "blocked"] {
+        let payload = format!(r#"{{"key":"small-things-big-help","tstate":"{}"}}"#, val);
+        let (status, body) = http(port, "PATCH", "/api/manual", Some(&payload));
+        assert_eq!(status, 200, "tstate={} should be accepted", val);
+        let snap: Value = serde_json::from_str(&body).unwrap();
+        let q = snap["quests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["name"] == "Small Things, Big Help")
+            .unwrap();
+        assert_eq!(q["tstate"], val);
+        assert_eq!(q["pct"], 66); // pct untouched by tstate patch
+    }
+
+    // Invalid values return 400 and leave persisted tstate unchanged.
+    for bad in [
+        r#"{"key":"small-things-big-help","tstate":"bogus"}"#,
+        r#"{"key":"small-things-big-help","tstate":"BLOCKED"}"#,
+        r#"{"key":"small-things-big-help","tstate":123}"#,
+        r#"{"key":"small-things-big-help","tstate":true}"#,
+    ] {
+        let (status, _) = http(port, "PATCH", "/api/manual", Some(bad));
+        assert_eq!(status, 400, "payload {} should be rejected", bad);
+    }
+
+    // Persists across reload from disk.
+    let reloaded = eft_hq::state::load_manual(&data);
+    assert_eq!(
+        reloaded.quests["small-things-big-help"].tstate.as_deref(),
+        Some("blocked")
+    );
+
+    // Clearing with empty string and null works.
+    let (status, body) = http(port, "PATCH", "/api/manual", Some(r#"{"key":"small-things-big-help","tstate":""}"#));
+    assert_eq!(status, 200);
+    let snap: Value = serde_json::from_str(&body).unwrap();
+    let q = snap["quests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["name"] == "Small Things, Big Help")
+        .unwrap();
+    assert!(q.get("tstate").is_none());
+
+    let (status, _) = http(port, "PATCH", "/api/manual", Some(r#"{"key":"small-things-big-help","tstate":"almost"}"#));
+    assert_eq!(status, 200);
+    let (status, body) = http(port, "PATCH", "/api/manual", Some(r#"{"key":"small-things-big-help","tstate":null}"#));
+    assert_eq!(status, 200);
+    let snap: Value = serde_json::from_str(&body).unwrap();
+    let q = snap["quests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["name"] == "Small Things, Big Help")
+        .unwrap();
+    assert!(q.get("tstate").is_none());
+    let reloaded = eft_hq::state::load_manual(&data);
+    assert!(reloaded.quests["small-things-big-help"].tstate.is_none());
+}

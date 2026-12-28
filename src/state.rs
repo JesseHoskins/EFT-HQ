@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -164,6 +164,12 @@ pub fn append_events(data_dir: &Path, evs: &[Event]) -> std::io::Result<()> {
 
 // ---------- manual.json ----------
 
+pub const VALID_TSTATES: &[&str] = &["ready", "almost", "blocked", "turnin"];
+
+pub fn is_valid_tstate(s: &str) -> bool {
+    VALID_TSTATES.contains(&s)
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct ManualQuest {
     #[serde(default)]
@@ -172,6 +178,8 @@ pub struct ManualQuest {
     pub pct: Option<i64>,
     #[serde(default)]
     pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tstate: Option<String>,
     #[serde(default)]
     pub map: Option<String>,
     #[serde(default)]
@@ -521,7 +529,105 @@ struct QuestAcc {
     trader: Option<String>,
 }
 
+/// Invert the prerequisite graph (`requires` + override `next`) into
+/// `quest_key -> (transitive_unlock_count, immediate_next_name)`.
+/// Cycle-safe via BFS with a visited set.
+pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<String>)> {
+    let resolve_node = |raw: &str| -> String {
+        if parser::is_24hex(raw) {
+            raw.to_string()
+        } else if let Some(id) = meta.id_for_slug(raw) {
+            id
+        } else {
+            raw.to_string()
+        }
+    };
+
+    // Pass 1: collect canonical display names (overrides win over meta).
+    let mut names: HashMap<String, String> = HashMap::new();
+    for (qid, qm) in meta.all_quests() {
+        names.insert(qid.clone(), qm.name.clone());
+    }
+    for (slug, qm) in meta.all_overrides() {
+        names.insert(resolve_node(slug), qm.name.clone());
+    }
+
+    // Pass 2: build forward adjacency map (prereq -> downstream quests).
+    let mut adj: HashMap<String, HashSet<String>> = HashMap::new();
+    for (qid, qm) in meta.all_quests() {
+        for req in &qm.requires {
+            let from = resolve_node(req);
+            if from != *qid {
+                adj.entry(from).or_default().insert(qid.clone());
+            }
+        }
+        if let Some(nxt) = &qm.next {
+            let to = resolve_node(nxt);
+            if to != *qid && names.contains_key(&to) {
+                adj.entry(qid.clone()).or_default().insert(to);
+            }
+        }
+    }
+    for (slug, qm) in meta.all_overrides() {
+        let node = resolve_node(slug);
+        for req in &qm.requires {
+            let from = resolve_node(req);
+            if from != node {
+                adj.entry(from).or_default().insert(node.clone());
+            }
+        }
+        if let Some(nxt) = &qm.next {
+            let to = resolve_node(nxt);
+            if to != node && names.contains_key(&to) {
+                adj.entry(node.clone()).or_default().insert(to);
+            }
+        }
+    }
+
+    // BFS transitive downstream count per node (cycle-safe, excludes self).
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for start in adj.keys() {
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut queue: VecDeque<&str> = VecDeque::new();
+        visited.insert(start.as_str());
+        queue.push_back(start.as_str());
+        while let Some(cur) = queue.pop_front() {
+            if let Some(kids) = adj.get(cur) {
+                for k in kids {
+                    if visited.insert(k.as_str()) {
+                        queue.push_back(k.as_str());
+                    }
+                }
+            }
+        }
+        counts.insert(start.clone(), visited.len().saturating_sub(1));
+    }
+
+    // Pick immediate next_name deterministically: highest transitive unlocks desc, then name asc.
+    let mut out: HashMap<String, (usize, Option<String>)> = HashMap::new();
+    for (node, kids) in &adj {
+        let count = counts.get(node).copied().unwrap_or(0);
+        let mut children: Vec<(&str, usize)> = kids
+            .iter()
+            .filter_map(|cid| {
+                let cname = names.get(cid)?.as_str();
+                if cname.is_empty() {
+                    return None;
+                }
+                let u = counts.get(cid).copied().unwrap_or(0);
+                Some((cname, u))
+            })
+            .collect();
+        children.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let next_name = children.first().map(|(n, _)| (*n).to_string());
+        out.insert(node.clone(), (count, next_name));
+    }
+    out
+}
+
 pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &Cursor) -> Value {
+    let unlock_graph = compute_unlock_graph(meta);
+
     // Log-derived quest states.
     let mut acc: HashMap<String, QuestAcc> = HashMap::new();
     let mut mode: Option<String> = None;
@@ -588,19 +694,27 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         let manual_ts = m.manual.as_ref().and_then(|q| q.updated_utc.as_deref()).and_then(timeutil::parse_iso).unwrap_or(0);
         let log_ts = m.log.as_ref().map(|x| x.1).unwrap_or(0);
         // Merge rule: a log "finished" beats any older manual %; otherwise the
-        // newer of (manual update, last log event) wins.
+        // newer of (manual update, last log event) wins (except note/tstate-only
+        // patches do not flip a log-completed or log-failed quest back to active).
         let (state, pct, source, updated): (String, Option<i64>, &str, i64) =
             if let Some((ls, lts, _)) = &m.log {
                 if ls == "completed" && *lts >= manual_ts {
                     ("completed".to_string(), Some(100), "log", *lts)
-                } else if m.manual.is_some() && manual_ts >= *lts {
-                    let mq = m.manual.as_ref().unwrap();
-                    let st = if mq.pct.map(|p| p >= 100).unwrap_or(false) {
-                        "completed".to_string()
+                } else if let Some(mq) = &m.manual {
+                    if manual_ts >= *lts {
+                        if (ls == "completed" || ls == "failed") && mq.state.is_none() && mq.pct.is_none() {
+                            (ls.clone(), if ls == "completed" { Some(100) } else { None }, "log", *lts)
+                        } else {
+                            let st = if mq.pct.map(|p| p >= 100).unwrap_or(false) {
+                                "completed".to_string()
+                            } else {
+                                mq.state.clone().unwrap_or_else(|| "active".to_string())
+                            };
+                            (st, mq.pct, "manual", manual_ts)
+                        }
                     } else {
-                        mq.state.clone().unwrap_or_else(|| "active".to_string())
-                    };
-                    (st, mq.pct, "manual", manual_ts)
+                        (ls.clone(), if ls == "completed" { Some(100) } else { None }, "log", *lts)
+                    }
                 } else {
                     (ls.clone(), if ls == "completed" { Some(100) } else { None }, "log", *lts)
                 }
@@ -650,13 +764,39 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                 q.insert("keys".into(), json!(qm.keys));
             }
             if !qm.fir_items.is_empty() {
-                q.insert("fir_items".into(), json!(qm.fir_items.iter().map(|f| json!({"item": f.item, "name": f.name, "count": f.count})).collect::<Vec<_>>()));
+                let mut dedup: Vec<(&str, &str, i64)> = Vec::new();
+                for f in &qm.fir_items {
+                    if let Some(existing) = dedup.iter_mut().find(|x| x.0 == f.item.as_str()) {
+                        if f.count > existing.2 {
+                            existing.2 = f.count;
+                        }
+                    } else {
+                        dedup.push((f.item.as_str(), f.name.as_str(), f.count));
+                    }
+                }
+                q.insert(
+                    "fir_items".into(),
+                    json!(dedup
+                        .into_iter()
+                        .map(|(item, name, count)| json!({"item": item, "name": name, "count": count}))
+                        .collect::<Vec<_>>()),
+                );
             }
+        }
+        let (unlocks, next_name) = unlock_graph.get(key).cloned().unwrap_or((0, None));
+        q.insert("unlocks".into(), json!(unlocks));
+        if let Some(nn) = next_name {
+            q.insert("next_name".into(), json!(nn));
         }
         if let Some(mq) = &m.manual {
             if let Some(n) = &mq.note {
                 if !n.is_empty() {
                     q.insert("note".into(), json!(n));
+                }
+            }
+            if let Some(ts) = &mq.tstate {
+                if is_valid_tstate(ts) {
+                    q.insert("tstate".into(), json!(ts));
                 }
             }
         }
@@ -843,12 +983,84 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         _ => (0, "none"),
     };
 
+    // Map-level runnable/unlock summary (blocked quests excluded from runnable counts).
+    struct MapAcc {
+        runnable: usize,
+        blocked: usize,
+        unlock_sum: usize,
+        unlock_max: usize,
+        last_raid_utc: Option<String>,
+    }
+    let mut map_acc: BTreeMap<String, MapAcc> = BTreeMap::new();
+    for q in &quest_list {
+        let st = q.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        if st != "active" && st != "failed" {
+            continue;
+        }
+        let mp = q
+            .get("map")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Any / Unknown")
+            .to_string();
+        let entry = map_acc.entry(mp).or_insert(MapAcc {
+            runnable: 0,
+            blocked: 0,
+            unlock_sum: 0,
+            unlock_max: 0,
+            last_raid_utc: None,
+        });
+        if q.get("tstate").and_then(|v| v.as_str()) == Some("blocked") {
+            entry.blocked += 1;
+        } else {
+            let u = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            entry.runnable += 1;
+            entry.unlock_sum += u;
+            entry.unlock_max = entry.unlock_max.max(u);
+        }
+    }
+    for r in &raids {
+        if let (Some(mp), Some(ts)) = (
+            r.get("map").and_then(|v| v.as_str()),
+            r.get("start_utc").and_then(|v| v.as_str()),
+        ) {
+            if let Some(entry) = map_acc.get_mut(mp) {
+                if entry.last_raid_utc.is_none() {
+                    entry.last_raid_utc = Some(ts.to_string());
+                }
+            }
+        }
+    }
+    let mut maps_vec: Vec<(String, MapAcc)> = map_acc.into_iter().collect();
+    maps_vec.sort_by(|a, b| {
+        b.1.runnable
+            .cmp(&a.1.runnable)
+            .then_with(|| b.1.unlock_sum.cmp(&a.1.unlock_sum))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let maps: Vec<Value> = maps_vec
+        .into_iter()
+        .map(|(mp, a)| {
+            let mut o = Map::new();
+            o.insert("map".into(), json!(mp));
+            o.insert("runnable".into(), json!(a.runnable));
+            o.insert("blocked".into(), json!(a.blocked));
+            o.insert("unlock_sum".into(), json!(a.unlock_sum));
+            o.insert("unlock_max".into(), json!(a.unlock_max));
+            if let Some(ts) = a.last_raid_utc {
+                o.insert("last_raid_utc".into(), json!(ts));
+            }
+            Value::Object(o)
+        })
+        .collect();
+
     let mut snap = json!({
         "v": 1,
         "generated_utc": timeutil::iso(timeutil::now()),
         "mode": mode,
         "level": {"value": level.0, "source": level.1},
         "quests": quest_list,
+        "maps": maps,
         "raids": raids,
         "signals": signals,
         "radar": radar,
@@ -861,12 +1073,36 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
     });
 
     // Enforce the 30 KB cap with staged trims.
-    for stage in 0..4 {
+    for stage in 0..5 {
         if serde_json::to_vec(&snap).map(|v| v.len()).unwrap_or(0) <= 30_000 {
             break;
         }
         match stage {
             0 => {
+                // First drop objectives from completed and Opportunistic-tier quests
+                // (no unlocks, no note, and not almost/turnin).
+                if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
+                    for q in qs.iter_mut() {
+                        let is_done = q.get("state").and_then(|v| v.as_str()) == Some("completed");
+                        let unlocks = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let has_note = q
+                            .get("note")
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                        let ts_high = matches!(
+                            q.get("tstate").and_then(|v| v.as_str()),
+                            Some("almost") | Some("turnin")
+                        );
+                        if is_done || !(unlocks > 0 || has_note || ts_high) {
+                            if let Some(o) = q.as_object_mut() {
+                                o.remove("objectives");
+                            }
+                        }
+                    }
+                }
+            }
+            1 => {
                 if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
                     for q in qs.iter_mut() {
                         if let Some(o) = q.get_mut("objectives").and_then(|v| v.as_array_mut()) {
@@ -875,7 +1111,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                     }
                 }
             }
-            1 => {
+            2 => {
                 if let Some(r) = snap.get_mut("radar").and_then(|v| v.as_array_mut()) {
                     r.truncate(40);
                 }
@@ -883,7 +1119,7 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
                     s.truncate(6);
                 }
             }
-            2 => {
+            3 => {
                 if let Some(r) = snap.get_mut("raids").and_then(|v| v.as_array_mut()) {
                     r.truncate(10);
                 }
