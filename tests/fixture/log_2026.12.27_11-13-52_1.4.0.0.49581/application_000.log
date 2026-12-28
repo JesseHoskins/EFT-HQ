@@ -1,0 +1,110 @@
+2026-12-27 11:14:02.869|1.4.0.0.49581|Info|application|Session mode: PvpSeason
+
+2026-12-27 11:14:15.652|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 11:14:15.652|1.4.0.0.49581|Info|application|CompleteSelectedProfile ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 11:20:24.906|1.4.0.0.49581|Debug|application|Matching with group id: 0
+
+2026-12-27 11:20:25.684|1.4.0.0.49581|Info|application|scene preset path:maps/shopping_mall.bundle rcid:Shopping_Mall.ScenesPreset.asset
+
+2026-12-27 11:20:35.946|1.4.0.0.49581|Info|application|GamePrepared:6.93 real:11.03 diff:4.1
+
+2026-12-27 11:20:35.946|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 0
+
+2026-12-27 11:20:35.946|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 2
+
+2026-12-27 11:20:36.165|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 3
+
+2026-12-27 11:20:36.165|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Profileid: 000000000000000000000000, Status: Busy, RaidMode: Online, Ip: 203.0.113.1, Port: 17004, Location: Interchange, Sid: FIXTURE_SID, GameMode: deathmatch, shortId: 5C6YY7'
+
+2026-12-27 11:20:36.167|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 4
+
+2026-12-27 11:20:36.168|1.4.0.0.49581|Info|application|GameCreated:7.16(0.23) real:11.26(0.23) diff:4.1
+
+2026-12-27 11:20:36.168|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 5
+
+2026-12-27 11:21:37.607|1.4.0.0.49581|Info|application|GameStarted:62.16(62.16) real:72.7(72.69) diff:10.53
+
+2026-12-27 11:21:37.618|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 6
+
+2026-12-27 11:58:16.811|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 11:58:17.508|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 11:58:17.508|1.4.0.0.49581|Info|application|CompleteSelectedProfile ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:00:20.240|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:00:20.240|1.4.0.0.49581|Info|application|CompleteSelectedProfile ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:17:37.285|1.4.0.0.49581|Debug|application|Matching with group id: 0
+
+2026-12-27 12:17:38.109|1.4.0.0.49581|Info|application|scene preset path:maps/shopping_mall.bundle rcid:Shopping_Mall.ScenesPreset.asset
+
+2026-12-27 12:17:46.981|1.4.0.0.49581|Info|application|GamePrepared:5.48 real:9.69 diff:4.2
+
+2026-12-27 12:17:46.981|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 0
+
+2026-12-27 12:17:46.981|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 2
+
+2026-12-27 12:17:47.226|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 3
+
+2026-12-27 12:17:47.226|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Profileid: 000000000000000000000000, Status: Busy, RaidMode: Online, Ip: 203.0.113.1, Port: 17002, Location: Interchange, Sid: FIXTURE_SID, GameMode: deathmatch, shortId: 5CTJ34'
+
+2026-12-27 12:17:47.226|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 4
+
+2026-12-27 12:17:47.227|1.4.0.0.49581|Info|application|GameCreated:5.73(0.25) real:9.94(0.25) diff:4.2
+
+2026-12-27 12:17:47.227|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 5
+
+2026-12-27 12:19:46.651|1.4.0.0.49581|Info|application|GameStarted:117.92(117.92) real:129.36(129.36) diff:11.44
+
+2026-12-27 12:19:46.662|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 6
+
+2026-12-27 12:40:54.612|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:40:55.542|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:40:55.543|1.4.0.0.49581|Info|application|CompleteSelectedProfile ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:41:12.698|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:41:12.698|1.4.0.0.49581|Info|application|CompleteSelectedProfile ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 12:52:22.165|1.4.0.0.49581|Debug|application|Matching with group id: 0
+
+2026-12-27 12:52:23.150|1.4.0.0.49581|Info|application|scene preset path:maps/customs_preset.bundle rcid:bigmap.scenespreset.asset
+
+2026-12-27 12:52:33.983|1.4.0.0.49581|Info|application|GamePrepared:7.43 real:11.81 diff:4.38
+
+2026-12-27 12:52:33.983|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 0
+
+2026-12-27 12:52:33.983|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 2
+
+2026-12-27 12:52:34.191|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 3
+
+2026-12-27 12:52:34.191|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Profileid: 000000000000000000000000, Status: Busy, RaidMode: Online, Ip: 203.0.113.1, Port: 17004, Location: bigmap, Sid: FIXTURE_SID, GameMode: deathmatch, shortId: 5CXMPK'
+
+2026-12-27 12:52:34.191|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 4
+
+2026-12-27 12:52:34.191|1.4.0.0.49581|Info|application|GameCreated:7.64(0.21) real:12.02(0.21) diff:4.38
+
+2026-12-27 12:52:34.191|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 5
+
+2026-12-27 12:53:35.387|1.4.0.0.49581|Info|application|GameStarting:61.62(10.27) real:73.22(11.21) diff:11.6
+
+2026-12-27 12:53:47.421|1.4.0.0.49581|Info|application|GameStarted:73.24(11.61) real:85.25(12.02) diff:12.01
+
+2026-12-27 12:53:47.433|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate 6
+
+2026-12-27 13:28:52.705|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 13:28:53.512|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 13:28:53.512|1.4.0.0.49581|Info|application|CompleteSelectedProfile ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 13:29:08.178|1.4.0.0.49581|Info|application|PrepareSelectedProfileLocally ProfileId:000000000000000000000000 AccountId:0
+
+2026-12-27 13:29:08.178|1.4.0.0.49581|Info|application|CompleteSelectedProfile ProfileId:000000000000000000000000 AccountId:0
+
