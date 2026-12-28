@@ -1,0 +1,442 @@
+{
+ "crafts": [],
+ "fetched_utc": "fixture",
+ "items": {},
+ "quests": {
+  "5936da9e86f7742d65037edf": {
+   "fir_items": [],
+   "keys": [
+    "Machinery key"
+   ],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "Background Check",
+   "objectives": [
+    "Locate and obtain the bronze pocket watch on Customs",
+    "Find Machinery key x1",
+    "Hand over the found item"
+   ],
+   "requires": [],
+   "trader": "Prapor",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Background_Check"
+  },
+  "59674cd986f7744ab26e32f2": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Woods",
+   "min_level": 0,
+   "name": "Shootout Picnic",
+   "objectives": [
+    "Eliminate any target on Woods, Ground Zero, Customs, or Interchange"
+   ],
+   "requires": [],
+   "trader": "Prapor",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Shootout_Picnic"
+  },
+  "5967530a86f77462ba22226b": {
+   "fir_items": [],
+   "keys": [
+    "Portable bunkhouse key"
+   ],
+   "map": null,
+   "min_level": 0,
+   "name": "Bad Rep Evidence",
+   "objectives": [
+    "Locate and obtain Secure Folder 0031 in one of the bunkhouses on Customs",
+    "Gain access to the locked room in the office hallway on the third floor on Factory",
+    "Find Portable bunkhouse key x1",
+    "Hand over the folder",
+    "Survive and extract from the location"
+   ],
+   "requires": [],
+   "trader": "Prapor",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Bad_Rep_Evidence"
+  },
+  "5968eb3186f7741dde183a4d": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "Blood in the Water",
+   "objectives": [
+    "Eliminate Scavs on Customs"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Blood_in_the_Water"
+  },
+  "59c9392986f7742f6923add2": {
+   "fir_items": [],
+   "keys": [],
+   "map": null,
+   "min_level": 5,
+   "name": "Aid Stations",
+   "objectives": [
+    "Find Dorm room 303 key x1",
+    "Find ZB-014 key x1",
+    "Find Military checkpoint key x1",
+    "Find Gas station storage room key x1",
+    "Hand over Dorm room 303 key x1",
+    "Hand over ZB-014 key x1"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Aid_Stations"
+  },
+  "5a27b7a786f774579c3eb376": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "Tigr Safari",
+   "objectives": [
+    "Locate and mark any UN Tigr vehicle with an MS2000 Marker on Customs"
+   ],
+   "requires": [],
+   "trader": "Peacekeeper",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Tigr_Safari"
+  },
+  "5a68661a86f774500f48afb0": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Shoreline",
+   "min_level": 0,
+   "name": "Health Care Privacy - Part 1",
+   "objectives": [
+    "Locate and mark the first ambulance with an MS2000 Marker on Shoreline",
+    "Locate and mark the second ambulance with an MS2000 Marker on Shoreline",
+    "Locate and mark the third ambulance with an MS2000 Marker on Shoreline",
+    "Locate and mark the fourth ambulance with an MS2000 Marker on Shoreline"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_1"
+  },
+  "5ac23c6186f7741247042bad": {
+   "fir_items": [],
+   "keys": [],
+   "map": null,
+   "min_level": 0,
+   "name": "Gunsmith - MP-133",
+   "objectives": [
+    "Modify an MP-133 to comply with the given specifications"
+   ],
+   "requires": [],
+   "trader": "Mechanic",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Gunsmith_-_MP-133"
+  },
+  "5ac2426c86f774138762edfe": {
+   "fir_items": [],
+   "keys": [],
+   "map": null,
+   "min_level": 0,
+   "name": "Gunsmith - AKS-74U",
+   "objectives": [
+    "Modify an AKS-74U to comply with the given specifications"
+   ],
+   "requires": [],
+   "trader": "Mechanic",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Gunsmith_-_AKS-74U"
+  },
+  "5ac3475486f7741d6224abd3": {
+   "fir_items": [],
+   "keys": [],
+   "map": null,
+   "min_level": 0,
+   "name": "Bad Habit",
+   "objectives": [
+    "Find Malboro Cigarettes or Strike Cigarettes or Wilston cigarettes x15 (FiR)",
+    "Hand over Wilston cigarettes or Malboro Cigarettes or Strike Cigarettes x15 (FiR)"
+   ],
+   "requires": [],
+   "trader": "Mechanic",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Bad_Habit"
+  },
+  "5ae4495086f77443c122bc40": {
+   "fir_items": [
+    {
+     "count": 1,
+     "item": "5ab8f20c86f7745cdb629fb2",
+     "name": "Ski hat with holes for eyes"
+    },
+    {
+     "count": 1,
+     "item": "5ab8f20c86f7745cdb629fb2",
+     "name": "Ski hat with holes for eyes"
+    },
+    {
+     "count": 1,
+     "item": "59e763f286f7742ee57895da",
+     "name": "Pilgrim tourist backpack"
+    },
+    {
+     "count": 1,
+     "item": "59e763f286f7742ee57895da",
+     "name": "Pilgrim tourist backpack"
+    }
+   ],
+   "keys": [],
+   "map": null,
+   "min_level": 0,
+   "name": "Sew it Good - Part 1",
+   "objectives": [
+    "Find Ski hat with holes for eyes x1 (FiR)",
+    "Hand over Ski hat with holes for eyes x1 (FiR)",
+    "Find Pilgrim tourist backpack x1 (FiR)",
+    "Hand over Pilgrim tourist backpack x1 (FiR)"
+   ],
+   "requires": [],
+   "trader": "Ragman",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Sew_it_Good_-_Part_1"
+  },
+  "5bc4776586f774512d07cf05": {
+   "fir_items": [],
+   "keys": [],
+   "map": null,
+   "min_level": 0,
+   "name": "The Tarkov Shooter - Part 1",
+   "objectives": [
+    "Eliminate Scavs from over 40 meters away with a bolt-action rifle with iron sights"
+   ],
+   "requires": [],
+   "trader": "Jaeger",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/The_Tarkov_Shooter_-_Part_1"
+  },
+  "5d25e2c386f77443e7549029": {
+   "fir_items": [
+    {
+     "count": 1,
+     "item": "5b3b713c5acfc4330140bd8d",
+     "name": "Tokarev TT-33 7.62x25 TT pistol (Golden)"
+    }
+   ],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "The Huntsman Path - Trophy",
+   "objectives": [
+    "Locate and neutralize Reshala",
+    "Hand over Tokarev TT-33 7.62x25 TT pistol (Golden) x1 (FiR)"
+   ],
+   "requires": [],
+   "trader": "Jaeger",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Trophy"
+  },
+  "5d25e44386f77409453bce7b": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "The Huntsman Path - Angry Watchman",
+   "objectives": [
+    "Eliminate PMC operatives in the Dorms area on Customs"
+   ],
+   "requires": [],
+   "trader": "Jaeger",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Angry_Watchman"
+  },
+  "600302d73b897b11364cd161": {
+   "fir_items": [],
+   "keys": [],
+   "map": null,
+   "min_level": 0,
+   "name": "All This Filth...",
+   "objectives": [
+    "Eliminate Scavs on Interchange, Ground Zero, Woods, or Customs"
+   ],
+   "requires": [],
+   "trader": "Jaeger",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/All_This_Filth..."
+  },
+  "60e71dc0a94be721b065bbfc": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Interchange",
+   "min_level": 0,
+   "name": "Long Line",
+   "objectives": [
+    "Eliminate PMC operatives on Interchange"
+   ],
+   "requires": [],
+   "trader": "Ragman",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Long_Line"
+  },
+  "639135d89444fb141f4e6eea": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Streets of Tarkov",
+   "min_level": 5,
+   "name": "Population Census",
+   "objectives": [
+    "Obtain the journal containing resident details on Streets of Tarkov",
+    "Hand over the journal"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Population_Census"
+  },
+  "657315e1dccd301f1301416a": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Ground Zero",
+   "min_level": 0,
+   "name": "Luxurious Life",
+   "objectives": [
+    "Locate the liquor store on Ground Zero",
+    "Locate and obtain the wine bottle in the store",
+    "Hand over the wine bottle"
+   ],
+   "requires": [],
+   "trader": "Prapor",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Luxurious_Life"
+  },
+  "6578ec473dbd035d04531a8d": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Woods",
+   "min_level": 0,
+   "name": "Steady Signal",
+   "objectives": [
+    "Mark any of the weather stations with an MS2000 Marker on Woods"
+   ],
+   "requires": [],
+   "trader": "Mechanic",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Steady_Signal"
+  },
+  "669fa39ee749756c920d02c8": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Factory",
+   "min_level": 5,
+   "name": "All Is Revealed",
+   "objectives": [
+    "Take a sample of the chemicals from the damaged tank container on Factory",
+    "Hand over the collected sample"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/All_Is_Revealed"
+  },
+  "675c03d1f7da9792a405549a": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "Abandoned Cargo",
+   "objectives": [
+    "Mark any of the special TerraGroup cargo boxes with an MS2000 Marker on Customs",
+    "Locate the first special TerraGroup cargo on Customs",
+    "Locate the second special TerraGroup cargo on Customs",
+    "Locate the third special TerraGroup cargo on Customs",
+    "Locate the fourth special TerraGroup cargo on Customs",
+    "Locate the fifth special TerraGroup cargo on Customs"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo"
+  },
+  "675c047fa46173572a0bd878": {
+   "fir_items": [],
+   "keys": [
+    "Company director's room key"
+   ],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "Shipment Tracking",
+   "objectives": [
+    "Locate and obtain the TerraGroup shipment lists on Customs",
+    "Hand over the found information"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Shipment_Tracking"
+  },
+  "675c085d59b0575973005f52": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 12,
+   "name": "Break the Deal",
+   "objectives": [
+    "Stash a DVL-10 sniper rifle at the specified spot on Customs",
+    "Stash a DVL-10 magazine at the specified spot on Customs",
+    "Stash an ELCAN SpecterDR scope at the specified spot on Customs",
+    "Stash a pack of any 7.62x51 ammo at the specified spot on Customs"
+   ],
+   "requires": [],
+   "trader": "Ragman",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Break_the_Deal"
+  },
+  "675c1cf4a757ddd00404f0a3": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "Work Smarter",
+   "objectives": [
+    "Locate the secret exfil on Customs",
+    "Find Note with code word Voron x1"
+   ],
+   "requires": [],
+   "trader": "Jaeger",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Work_Smarter"
+  },
+  "675c3507a06634b5110e3c18": {
+   "fir_items": [],
+   "keys": [],
+   "map": "Customs",
+   "min_level": 0,
+   "name": "Belka and Strelka",
+   "objectives": [
+    "Survive and extract from Customs through Railroad Passage (Flare)"
+   ],
+   "requires": [],
+   "trader": "Prapor",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Belka_and_Strelka"
+  },
+  "6a5424ae135497b9df0c68be": {
+   "fir_items": [
+    {
+     "count": 5,
+     "item": "5d1b3f2d86f774253763b735",
+     "name": "Disposable syringe"
+    },
+    {
+     "count": 5,
+     "item": "5d1b3f2d86f774253763b735",
+     "name": "Disposable syringe"
+    }
+   ],
+   "keys": [],
+   "map": null,
+   "min_level": 0,
+   "name": "Fall Ailment",
+   "objectives": [
+    "Find Disposable syringe x5 (FiR)",
+    "Hand over Disposable syringe x5 (FiR)"
+   ],
+   "requires": [],
+   "trader": "Therapist",
+   "wiki": "https://escapefromtarkov.fandom.com/wiki/Fall_Ailment"
+  }
+ },
+ "traders": {
+  "54cb50c76803fa8b248b4571": "Prapor",
+  "54cb57776803fa99248b456e": "Therapist",
+  "579dc571d53a0658a154fbec": "Fence",
+  "58330581ace78e27b8b10cee": "Skier",
+  "5935c25fb3acc3127c3d8cd9": "Peacekeeper",
+  "5a7c2eca46aef81a7ca2145d": "Mechanic",
+  "5ac3b934156ae10c4430e83c": "Ragman",
+  "5c0647fdd443bc2504c2d371": "Jaeger",
+  "638f541a29ffd1183d187f57": "Lightkeeper",
+  "656f0f98d80a697f855d34b1": "BTR Driver",
+  "6617beeaa9cfa777ca915b7c": "Ref",
+  "688246518448b05efd61d461": "Mr. Kerman",
+  "688246958448b05efd61d462": "Voevoda",
+  "68fe15910f29ba3fdbba9d54": "Taran",
+  "68fe15990f29ba3fdbba9d55": "Radio station",
+  "69e0d6cc77b63940375b9173": "Survivor"
+ },
+ "version": 1
+}
