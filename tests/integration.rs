@@ -102,9 +102,9 @@ fn fixture_digest_extracts_known_events() {
     assert!(raids.iter().all(|r| r["duration_s"].is_number()));
     let maps: Vec<&str> = raids.iter().map(|r| r["map"].as_str().unwrap()).collect();
     assert!(maps.contains(&"Customs") && maps.contains(&"Interchange"));
-    // Dataset-lag signal: 7 unidentified seasonal UNTAR ids (daily template excluded).
+    // Dataset-lag signal: 3 remaining unidentified seasonal ids (4 mapped in 7ea7b7e; daily template excluded).
     let unknown = snap["health"]["unknown_template_ids"].as_array().unwrap();
-    assert_eq!(unknown.len(), 7);
+    assert_eq!(unknown.len(), 3);
     assert!(!unknown.iter().any(|v| v == "616052ea3054fc0e2c24ce6e"));
     // Unidentified quests carry short_id and started_utc (from first quest.started).
     let unid_quests: Vec<&Value> = snap["quests"]
@@ -113,7 +113,7 @@ fn fixture_digest_extracts_known_events() {
         .iter()
         .filter(|q| q["unidentified"] == true)
         .collect();
-    assert_eq!(unid_quests.len(), 7);
+    assert_eq!(unid_quests.len(), 3);
     for uq in &unid_quests {
         assert_eq!(uq["short_id"].as_str().unwrap().len(), 6);
         assert!(uq["started_utc"].as_str().is_some());
