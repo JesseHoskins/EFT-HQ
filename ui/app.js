@@ -812,14 +812,57 @@ function renderRepToggleBar() {
       const isAuto = !!t.auto_default;
       const hasOverride = t.override !== null && t.override !== undefined;
       const isJaeger = trader === "Jaeger";
+      const hasV2 = t.has_trader_state === true;
       const llParts = [];
-      if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
-      if (t.next_level != null) llParts.push(`L${t.next_level}`);
+      if (hasV2) {
+        if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
+        if (t.binding_gap === "rep" && t.rep_gap != null && Number.isFinite(Number(t.rep_gap)) && Number(t.rep_gap) > 0) {
+          llParts.push(`${Number(t.rep_gap).toFixed(2)} rep to go`);
+        } else if (t.binding_gap === "level" && t.next_level != null) {
+          llParts.push(`LVL ${t.next_level}`);
+        } else if (t.binding_gap === "met") {
+          llParts.push("met");
+        } else if (t.next_level != null) {
+          llParts.push(`L${t.next_level}`);
+        }
+      } else {
+        if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
+        if (t.next_level != null) llParts.push(`L${t.next_level}`);
+      }
       const hint = llParts.join(" · ");
       const tipParts = [
         `${trader}: ${isOn ? "Need Rep ON" : "Need Rep OFF"}`,
-        isJaeger ? "Always ON by default (Jaeger)" : isAuto ? "Auto ON (within 3 levels)" : "Auto OFF",
       ];
+      if (hasV2) {
+        if (t.next_level != null) {
+          const lvlGap = Number(t.level_gap);
+          const lvlNote = Number.isFinite(lvlGap)
+            ? (lvlGap <= 0 ? "met" : `${lvlGap} lvl to go`)
+            : "";
+          tipParts.push(`LVL ${t.next_level}${lvlNote ? ` (${lvlNote})` : ""}`);
+        }
+        if (t.next_rep != null) {
+          const curRepStr = t.current_rep != null && Number.isFinite(Number(t.current_rep))
+            ? Number(t.current_rep).toFixed(2)
+            : "?";
+          const nextRepStr = Number(t.next_rep).toFixed(2);
+          const repGap = t.rep_gap != null ? Number(t.rep_gap) : NaN;
+          const repNote = Number.isFinite(repGap)
+            ? (repGap <= 0 ? "met" : `${repGap.toFixed(2)} rep to go`)
+            : "";
+          tipParts.push(`Rep ${curRepStr}/${nextRepStr}${repNote ? ` (${repNote})` : ""}`);
+        }
+        const reasonMap = {
+          jaeger: "Always ON by default (Jaeger)",
+          level: "Auto ON (level within 3)",
+          rep: "Auto ON (rep gap <= 0.50)",
+          "level+rep": "Auto ON (level within 3, rep gap <= 0.50)",
+          fallback: isAuto ? "Auto ON (fallback)" : "Auto OFF (fallback)",
+        };
+        tipParts.push(reasonMap[t.auto_reason] || (isAuto ? "Auto ON" : "Auto OFF"));
+      } else {
+        tipParts.push(isJaeger ? "Always ON by default (Jaeger)" : isAuto ? "Auto ON (within 3 levels)" : "Auto OFF");
+      }
       if (hasOverride) tipParts.push("Manual override (Shift+click or ↺ to reset)");
       const cls = [
         "rep-chip",
