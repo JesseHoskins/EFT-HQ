@@ -6,6 +6,94 @@
     "628f588ebb558574b2260fe5"
   ],
   "quests": {
+    "6b082d8218435408c90b9684": {
+      "map": null,
+      "name": "Reshaping the Market",
+      "next": null,
+      "objectives": [
+        "Community goal: turn in FULL fuel tanks (task card: 1M Expeditionary + 1M Metal tanks)",
+        "Flea Market unlocks at 8,000,000 liters community-wide"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b13e179f59dfc4a9f698e8d": {
+      "map": null,
+      "name": "Peace Begins with Me",
+      "next": "6b13ebdbf644adbfe16e57c1",
+      "objectives": [
+        "Eliminate 5 Scavs across 7 maps (bosses do not count)",
+        "Unlocks the UNTAR radio at Peacekeeper LL1 (€91) on accept"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b13ebdbf644adbfe16e57c1": {
+      "map": "Interchange",
+      "name": "Lay the Cable",
+      "next": "6b13eec0a832ab56bd9466c3",
+      "objectives": [
+        "Stash an Electronics/Energy item at the tables by the Ural truck, Customs transit (Interchange)",
+        "Stash an Electronics/Energy item at the UNTAR camp south of ULTRA (Interchange)",
+        "Stash an Electronics/Energy item at the UN Checkpoint extract shack, east of Big Red (Customs)",
+        "Stash an Electronics/Energy item at the shack at the UNTAR observation post above new gas station (Customs)",
+        "Do not attack UNTAR officers"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b13eec0a832ab56bd9466c3": {
+      "map": "Woods",
+      "name": "Rerouting…",
+      "next": "decapitate-the-hydra",
+      "objectives": [
+        "Obtain the UNTAR mobile unit intelligence on Woods (white UN SUV rear footwell, Scav Bunker — unconfirmed)",
+        "Hand over the intelligence",
+        "Eliminate 10 targets on Woods",
+        "Do not attack UNTAR officers"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b25cc79c2a8fe1c4a0c3054": {
+      "map": null,
+      "name": "Christmas Dinner",
+      "next": null,
+      "objectives": [
+        "Hand over 2 found-in-raid Salty Dog beef sausage",
+        "Hand over 2 found-in-raid Can of green peas",
+        "Hand over 1 found-in-raid Jar of DevilDog mayo",
+        "Hand over 1 found-in-raid Bottle of Tarkovskaya vodka",
+        "Hand over 1 found-in-raid Bottle of Dan Jackiel whiskey",
+        "Hand over 1 found-in-raid Jar of pickles"
+      ],
+      "trader": "Prapor"
+    },
+    "6b29706ff23873d6d60fadc4": {
+      "map": null,
+      "name": "Undesirable Elements",
+      "next": null,
+      "objectives": [
+        "Eliminate 30 Scavs with a 5.56 weapon (single-source, unconfirmed)"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b2a19f833ebb1d9dee77c13": {
+      "map": null,
+      "name": "A Package for Good People",
+      "next": null,
+      "objectives": [
+        "Assemble and hand over an HK G36 with a SilencerCo Hybrid 46 suppressor, Walther MRS reflex sight, and black Magpul RVG foregrip",
+        "Hand over any UNTAR helmet",
+        "Hand over any UNTAR body armor"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b2a19f833ebb1d9dee77c29": {
+      "map": null,
+      "name": "Shortage [WINTER DROPS 2027]",
+      "next": null,
+      "objectives": [
+        "Hand over 7 found-in-raid backpacks (any, in one piece)"
+      ],
+      "trader": "Ragman"
+    },
     "decapitate-the-hydra": {
       "map": null,
       "name": "Decapitate the Hydra",
@@ -56,7 +144,7 @@
         "Community goal: turn in FULL fuel tanks (task card: 1M Expeditionary + 1M Metal tanks)",
         "Flea Market unlocks at 8,000,000 liters community-wide"
       ],
-      "trader": null
+      "trader": "Peacekeeper"
     }
   },
   "traders": {}
