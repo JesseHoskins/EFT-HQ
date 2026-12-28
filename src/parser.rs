@@ -19,12 +19,23 @@ pub struct Event {
     pub ts: i64,
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     #[serde(default)]
     pub data: Value,
 }
 
 pub fn is_24hex(s: &str) -> bool {
     s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn is_valid_short_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub fn session_key(session: &str) -> String {
+    let hex = format!("{:x}", Sha256::digest(session.as_bytes()));
+    hex[..12].to_string()
 }
 
 fn event_id(session: &str, file: &str, offset: u64) -> String {
@@ -43,6 +54,7 @@ fn make_event(session: &str, file: &str, offset: u64, ts: i64, kind: &str, data:
         v: 1,
         ts,
         kind: kind.to_string(),
+        session: Some(session_key(session)),
         data,
     }
 }
@@ -117,6 +129,8 @@ fn brace_step(bytes: &[u8], depth: &mut i32, in_str: &mut bool, esc: &mut bool) 
 
 const FLEA_SOLD: &str = "5bdabfb886f7743e152e867e";
 const FLEA_EXPIRED: &str = "5bdabfe486f7743e1665df6e";
+const MAX_JSON_BLOCK_BYTES: usize = 512 * 1024;
+const MAX_JSON_BLOCK_LINES: usize = 2000;
 
 /// Recursively find the first "_tpl" value that is a 24-hex id (flea payloads).
 fn find_tpl(v: &Value, depth: usize) -> Option<String> {
@@ -161,6 +175,9 @@ pub fn parse_notifications(
     let mut consumed = 0usize;
     let mut i = 0usize;
     while i < lines.len() {
+        if i == lines.len() - 1 && !data.ends_with(b"\n") {
+            break; // trailing partial line: leave for next run
+        }
         let (line, len) = lines[i];
         if !is_header(line) {
             // Stray continuation line outside a record: skip it.
@@ -171,6 +188,7 @@ pub fn parse_notifications(
         let (naive_ts, msg) = match header_parts(line) {
             Some(x) => x,
             None => {
+                parse_errors += 1;
                 consumed += len;
                 i += 1;
                 continue;
@@ -183,20 +201,30 @@ pub fn parse_notifications(
         let mut j = i + 1;
         let mut block_len = 0usize;
         let mut complete = true;
-        if j < lines.len() && lines[j].0.iter().any(|b| !b" \t\r".contains(b)) && lines[j].0.trim_ascii_start().first() == Some(&b'{') {
+        let mut malformed = false;
+        if j < lines.len()
+            && lines[j].0.iter().any(|b| !b" \t\r".contains(b))
+            && lines[j].0.trim_ascii_start().first() == Some(&b'{')
+        {
             let (mut depth, mut in_str, mut esc) = (0i32, false, false);
             let mut k = j;
+            let mut lines_in_block = 0usize;
             loop {
-                if k >= lines.len() {
-                    complete = depth <= 0;
-                    break;
-                }
                 let (bl, blen) = lines[k];
                 brace_step(bl, &mut depth, &mut in_str, &mut esc);
                 block.extend_from_slice(bl);
                 block.push(b'\n');
                 block_len += blen;
+                lines_in_block += 1;
                 k += 1;
+                if depth < 0
+                    || block_len > MAX_JSON_BLOCK_BYTES
+                    || lines_in_block > MAX_JSON_BLOCK_LINES
+                {
+                    malformed = true;
+                    j = k;
+                    break;
+                }
                 if depth == 0 {
                     j = k;
                     break;
@@ -206,8 +234,14 @@ pub fn parse_notifications(
                     break;
                 }
             }
+            if malformed {
+                parse_errors += 1;
+                consumed += len + block_len;
+                i = j;
+                continue;
+            }
             if !complete {
-                break; // leave the whole record for the next run
+                break; // leave the incomplete record for the next run
             }
         }
         if block_len == 0 && msg.contains("ChatMessageReceived") && i == lines.len() - 1 {
@@ -233,11 +267,6 @@ pub fn parse_notifications(
         let mtype = m.get("type").and_then(|v| v.as_u64());
         let template = m.get("templateId").and_then(|v| v.as_str()).unwrap_or("");
         let dt = m.get("dt").and_then(|v| v.as_i64());
-        if let Some(dt) = dt {
-            if tz_anchor.is_none() {
-                tz_anchor = Some(dt - naive_ts);
-            }
-        }
         let ts = dt.unwrap_or(naive_ts + tz_correction);
         let trader = m
             .get("uid")
@@ -249,6 +278,9 @@ pub fn parse_notifications(
         if template.starts_with(FLEA_SOLD) || template.starts_with(FLEA_EXPIRED) {
             let kind = if template.starts_with(FLEA_SOLD) { "flea.sold" } else { "flea.expired" };
             let item = find_tpl(&m, 0);
+            if item.is_none() {
+                parse_errors += 1;
+            }
             let mut d = Map::new();
             if let Some(it) = item {
                 d.insert("item".into(), json!(it));
@@ -256,6 +288,15 @@ pub fn parse_notifications(
             events.push(make_event(session, file, rec_offset, ts, kind, Value::Object(d)));
             continue;
         }
+
+        // Anchor tz only from non-chat event types (2, 8, 10, 11, 12).
+        let anchor_tz = |anchor: &mut Option<i64>| {
+            if let Some(dt) = dt {
+                if anchor.is_none() {
+                    *anchor = Some(dt - naive_ts);
+                }
+            }
+        };
 
         match mtype {
             Some(10) | Some(11) | Some(12) => {
@@ -265,6 +306,7 @@ pub fn parse_notifications(
                     parse_errors += 1;
                     continue;
                 }
+                anchor_tz(&mut tz_anchor);
                 let kind = match mtype {
                     Some(10) => "quest.started",
                     Some(11) => "quest.failed",
@@ -278,6 +320,7 @@ pub fn parse_notifications(
                 events.push(make_event(session, file, rec_offset, ts, kind, Value::Object(d)));
             }
             Some(2) => {
+                anchor_tz(&mut tz_anchor);
                 let mut d = Map::new();
                 if let Some(t) = trader {
                     d.insert("trader".into(), json!(t));
@@ -285,6 +328,7 @@ pub fn parse_notifications(
                 events.push(make_event(session, file, rec_offset, ts, "insurance.purchased", Value::Object(d)));
             }
             Some(8) => {
+                anchor_tz(&mut tz_anchor);
                 // Insurance return vs failure notice: failure texts/templates say so.
                 let text = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
                 let failed = template.to_lowercase().contains("fail") || text.to_lowercase().contains("fail");
@@ -331,11 +375,34 @@ fn normalize_location(raw: &str) -> String {
     if let Some(m) = map_from_bundle(t) {
         return m.to_string();
     }
-    // Display names pass through if they are plain printable words.
-    if !t.is_empty() && t.len() <= 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || " _-()".contains(c)) {
-        t.to_string()
-    } else {
-        "Unknown".to_string()
+    match t.to_ascii_lowercase().as_str() {
+        "customs" => "Customs",
+        "interchange" => "Interchange",
+        "streets" | "streets of tarkov" => "Streets",
+        "factory" | "factory (day)" => "Factory (Day)",
+        "factory (night)" => "Factory (Night)",
+        "labs" | "the lab" => "Labs",
+        "labyrinth" => "Labyrinth",
+        "lighthouse" => "Lighthouse",
+        "reserve" => "Reserve",
+        "ground zero" => "Ground Zero",
+        "shoreline" => "Shoreline",
+        "woods" => "Woods",
+        "terminal" => "Terminal",
+        _ => "Unknown",
+    }
+    .to_string()
+}
+
+fn normalize_session_mode(raw: &str) -> Option<&'static str> {
+    match raw.to_ascii_lowercase().as_str() {
+        "pvp" => Some("Pvp"),
+        "pvpseason" => Some("PvpSeason"),
+        "pve" => Some("Pve"),
+        "pveseason" => Some("PveSeason"),
+        "arena" => Some("Arena"),
+        "regular" => Some("Regular"),
+        _ => None,
     }
 }
 
@@ -357,6 +424,7 @@ pub struct PendingRaid {
 pub struct LineOutcome {
     pub events: Vec<Event>,
     pub consumed: usize,
+    pub parse_errors: u64,
 }
 
 /// Parse application_*.log lines (raid lifecycle + session mode).
@@ -370,6 +438,7 @@ pub fn parse_application(
     seen_short_ids: &mut HashSet<String>,
 ) -> LineOutcome {
     let mut events = Vec::new();
+    let mut parse_errors = 0u64;
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
     for (idx, (line, len)) in lines.iter().enumerate() {
@@ -382,29 +451,46 @@ pub fn parse_application(
         }
         let (naive_ts, msg) = match header_parts(line) {
             Some(x) => x,
-            None => continue,
+            None => {
+                parse_errors += 1;
+                continue;
+            }
         };
         let ts = naive_ts + tz_correction;
         let off = base_offset + (consumed - len) as u64;
         if let Some(pos) = msg.find("Session mode:") {
-            let mode: String = msg[pos + 13..]
+            let raw_mode: String = msg[pos + 13..]
                 .trim_start()
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric())
                 .collect();
-            if !mode.is_empty() {
+            if let Some(mode) = normalize_session_mode(&raw_mode) {
                 events.push(make_event(session, file, off, ts, "session.mode", json!({ "mode": mode })));
+            } else {
+                parse_errors += 1;
             }
         } else if msg.contains("scene preset path:maps/") {
             if let Some(b) = field_after(&msg, "scene preset path:maps/") {
                 let bundle = b.split('.').next().unwrap_or(b);
                 if let Some(m) = map_from_bundle(bundle) {
                     pending.scene_map = Some(m.to_string());
+                } else {
+                    parse_errors += 1;
                 }
+            } else {
+                parse_errors += 1;
             }
         } else if msg.contains("TRACE-NetworkGameCreate profileStatus:") {
             let map = field_after(&msg, "Location:").map(normalize_location);
-            let short_id = field_after(&msg, "shortId:").map(|s| s.to_string());
+            let raw_short_id = field_after(&msg, "shortId:");
+            let short_id = match raw_short_id {
+                Some(s) if is_valid_short_id(s) => Some(s.to_string()),
+                Some(_) => {
+                    parse_errors += 1;
+                    None
+                }
+                None => None,
+            };
             if let Some(sid) = &short_id {
                 if !seen_short_ids.insert(sid.clone()) {
                     events.push(make_event(
@@ -445,12 +531,13 @@ pub fn parse_application(
             pending.short_id = None;
         }
     }
-    LineOutcome { events, consumed }
+    LineOutcome { events, consumed, parse_errors }
 }
 
 /// Parse network-connection_*.log lines: connect/disconnect raid boundaries.
 /// (No sample of this file was available in the Dec 27 uploads; the matcher is
-/// deliberately tolerant — any header line mentioning disconnect/connect.)
+/// deliberately tolerant — any proper header line mentioning disconnect/connect.
+/// Header lines that match neither are counted in parse_errors.)
 pub fn parse_network(
     session: &str,
     file: &str,
@@ -459,6 +546,7 @@ pub fn parse_network(
     tz_correction: i64,
 ) -> LineOutcome {
     let mut events = Vec::new();
+    let mut parse_errors = 0u64;
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
     for (idx, (line, len)) in lines.iter().enumerate() {
@@ -471,8 +559,15 @@ pub fn parse_network(
         }
         let (naive_ts, msg) = match header_parts(line) {
             Some(x) => x,
-            None => continue,
+            None => {
+                parse_errors += 1;
+                continue;
+            }
         };
+        if msg.trim().is_empty() {
+            parse_errors += 1;
+            continue;
+        }
         let off = base_offset + (consumed - len) as u64;
         let low = msg.to_lowercase();
         let kind = if low.contains("disconnect") {
@@ -480,16 +575,18 @@ pub fn parse_network(
         } else if low.contains("connect") {
             "net.connect"
         } else {
+            parse_errors += 1;
             continue;
         };
         events.push(make_event(session, file, off, naive_ts + tz_correction, kind, json!({})));
     }
-    LineOutcome { events, consumed }
+    LineOutcome { events, consumed, parse_errors }
 }
 
 pub struct OutputOutcome {
     pub events: Vec<Event>,
     pub consumed: usize,
+    pub parse_errors: u64,
 }
 
 /// Parse output_*.log with substring pre-filters ONLY. Lines are never copied
@@ -501,11 +598,12 @@ pub fn parse_output(
     data: &[u8],
     tz_correction: i64,
     level_max: &mut i64,
+    last_ts: &mut Option<i64>,
 ) -> OutputOutcome {
     let mut events = Vec::new();
+    let mut parse_errors = 0u64;
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
-    let mut last_ts: Option<i64> = None; // ts of most recent header line (fragments carry none)
     for (idx, (line, len)) in lines.iter().enumerate() {
         if idx == lines.len() - 1 && !data.ends_with(b"\n") {
             break;
@@ -514,11 +612,13 @@ pub fn parse_output(
         let off = base_offset + (consumed - len) as u64;
         if is_header(line) {
             if let Some((naive_ts, _)) = header_parts(line) {
-                last_ts = Some(naive_ts + tz_correction);
+                *last_ts = Some(naive_ts + tz_correction);
+            } else {
+                parse_errors += 1;
             }
         }
         if line.windows(25).any(|w| w == b"payloadType=userMatchOver") {
-            if let Some(ts) = last_ts {
+            if let Some(ts) = *last_ts {
                 events.push(make_event(session, file, off, ts, "raid.match_over", json!({})));
             }
             continue;
@@ -534,8 +634,8 @@ pub fn parse_output(
                     .collect();
                 if let Ok(n) = num.parse::<i64>() {
                     if n > *level_max && n <= 100 {
-                        *level_max = n;
-                        if let Some(ts) = last_ts {
+                        if let Some(ts) = *last_ts {
+                            *level_max = n;
                             events.push(make_event(
                                 session,
                                 file,
@@ -546,9 +646,11 @@ pub fn parse_output(
                             ));
                         }
                     }
+                } else {
+                    parse_errors += 1;
                 }
             }
         }
     }
-    OutputOutcome { events, consumed }
+    OutputOutcome { events, consumed, parse_errors }
 }

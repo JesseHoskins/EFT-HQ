@@ -2,8 +2,13 @@
 //! security boundary — no auth, no other interface is ever bound.
 
 use serde_json::{json, Value};
+use std::io::Read;
 use std::sync::Arc;
 use tiny_http::{Header, Method, Response, Server};
+
+const MAX_MANUAL_BODY_BYTES: usize = 16 * 1024;
+const MAX_MANUAL_KEY_LEN: usize = 128;
+const MAX_MANUAL_NOTE_LEN: usize = 1000;
 
 use crate::meta::Meta;
 use crate::state::{self, Config};
@@ -49,8 +54,25 @@ fn current_snapshot(cfg: &Config) -> Value {
 }
 
 fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
-    let key = body.get("key").and_then(|v| v.as_str()).ok_or("missing key")?.to_string();
-    let mut manual = state::load_manual(&cfg.data_dir);
+    let key = body
+        .get("key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("missing key")?;
+    if key.len() > MAX_MANUAL_KEY_LEN {
+        return Err("key too long".to_string());
+    }
+    let key = key.to_string();
+    if let Some(n) = body.get("note").and_then(|v| v.as_str()) {
+        if n.len() > MAX_MANUAL_NOTE_LEN {
+            return Err("note too long".to_string());
+        }
+    }
+    let (mut manual, warn) = state::load_manual_with_warning(&cfg.data_dir);
+    if let Some(w) = warn {
+        eprintln!("warn: {}", w);
+    }
     let now = timeutil::iso(timeutil::now());
     {
         let e = manual.quests.entry(key.clone()).or_default();
@@ -100,15 +122,24 @@ pub fn serve(cfg: Config) -> Result<(), String> {
                 Err(e) => json_response(500, &json!({ "error": e })),
             },
             (Method::Patch, "/api/manual") => {
-                let mut body = String::new();
-                let parsed = req
+                let mut body = Vec::new();
+                let read_res = req
                     .as_reader()
-                    .read_to_string(&mut body)
-                    .map_err(|e| e.to_string())
-                    .and_then(|_| serde_json::from_str::<Value>(&body).map_err(|e| e.to_string()));
-                match parsed.and_then(|b| patch_manual(&cfg, &b)) {
-                    Ok(snap) => json_response(200, &snap),
+                    .take((MAX_MANUAL_BODY_BYTES + 1) as u64)
+                    .read_to_end(&mut body)
+                    .map_err(|e| e.to_string());
+                match read_res {
                     Err(e) => json_response(400, &json!({ "error": e })),
+                    Ok(_) if body.len() > MAX_MANUAL_BODY_BYTES => {
+                        json_response(413, &json!({ "error": "body too large" }))
+                    }
+                    Ok(_) => match serde_json::from_slice::<Value>(&body)
+                        .map_err(|e| e.to_string())
+                        .and_then(|b| patch_manual(&cfg, &b))
+                    {
+                        Ok(snap) => json_response(200, &snap),
+                        Err(e) => json_response(400, &json!({ "error": e })),
+                    },
                 }
             }
             (Method::Get, "/favicon.ico") => text_response(404, "text/plain", ""),

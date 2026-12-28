@@ -275,3 +275,256 @@ fn server_api_end_to_end() {
     let (status, _) = http(port, "POST", "/api/refresh", None);
     assert_eq!(status, 200);
 }
+
+// ---------- REVIEW.md regression tests ----------
+
+#[test]
+fn high1_invalid_short_id_dropped_but_raid_kept() {
+    assert!(eft_hq::parser::is_valid_short_id("5C6YY7"));
+    assert!(eft_hq::parser::is_valid_short_id("A1-b2-C3"));
+    assert!(!eft_hq::parser::is_valid_short_id(""));
+    assert!(!eft_hq::parser::is_valid_short_id("12345678901234567")); // 17 chars
+    assert!(!eft_hq::parser::is_valid_short_id("evil/path"));
+
+    let root = tmpdir("high1");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    let session = logs.join("log_2099.01.02_00-00-00_1.4.0.0.1");
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&data).unwrap();
+
+    let app = "2099-01-02 10:00:00.000|1.4.0.0.1|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Location: bigmap, shortId: MYSECRETTOKEN12345'\n\
+               2099-01-02 10:01:00.000|1.4.0.0.1|Info|application|GameStarted:1.0 real:2.0\n\
+               2099-01-02 10:10:00.000|1.4.0.0.1|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Location: SecretMapValue, shortId: evil/path'\n\
+               2099-01-02 10:11:00.000|1.4.0.0.1|Info|application|GameStarted:1.0 real:2.0\n\
+               2099-01-02 10:12:00.000|1.4.0.0.1|Info|application|Session mode: NotARealMode123\n";
+    fs::write(session.join("application_000.log"), app).unwrap();
+
+    let report = run_digest(&cfg(&logs, &data)).unwrap();
+    assert!(report.parse_errors >= 3);
+    let evs = events(&data);
+    let starts: Vec<&Value> = evs.iter().filter(|e| e["type"] == "raid.started").collect();
+    assert_eq!(starts.len(), 2);
+    assert!(starts.iter().all(|e| e["data"]["short_id"].is_null()));
+    assert_eq!(starts[1]["data"]["map"], "Unknown");
+    assert_eq!(count_kind(&evs, "session.mode"), 0);
+
+    for f in ["events.ndjson", "snapshot.json", "cursor.json"] {
+        let raw = fs::read_to_string(data.join(f)).unwrap();
+        for secret in ["MYSECRETTOKEN12345", "evil/path", "SecretMapValue", "NotARealMode123"] {
+            assert!(!raw.contains(secret), "{} leaked into {}", secret, f);
+        }
+    }
+}
+
+#[test]
+fn high2_backend_notifications_never_opened() {
+    let root = tmpdir("high2");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    let session = logs.join("log_2099.01.03_00-00-00_1.4.0.0.1");
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&data).unwrap();
+
+    let bad = "2099-01-03 10:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n\
+               {\"message\":{\"uid\":\"5935c25fb3acc3127c3d8cd9\",\"type\":10,\"dt\":4102444860,\"templateId\":\"aaaaaaaaaaaaaaaaaaaaaaaa desc MYSECRET_BACKEND\"}}\n";
+    fs::write(session.join("backend-notifications_000.log"), bad).unwrap();
+    fs::write(session.join("BACKEND_notifications_000.log"), bad).unwrap();
+
+    let good = "2099-01-03 10:01:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n\
+                {\"message\":{\"uid\":\"5935c25fb3acc3127c3d8cd9\",\"type\":10,\"dt\":4102444920,\"templateId\":\"bbbbbbbbbbbbbbbbbbbbbbbb desc\"}}\n";
+    fs::write(session.join("PUSH-NOTIFICATIONS_000.log"), good).unwrap();
+
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let raw = fs::read_to_string(data.join("events.ndjson")).unwrap();
+    assert!(!raw.contains("aaaaaaaaaaaaaaaaaaaaaaaa"));
+    assert!(!raw.contains("MYSECRET_BACKEND"));
+    assert!(raw.contains("bbbbbbbbbbbbbbbbbbbbbbbb"));
+}
+
+#[test]
+fn high3_malformed_json_block_does_not_stall_notifications() {
+    let valid_rec = "2099-01-04 10:05:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n\
+                     {\"message\":{\"uid\":\"5935c25fb3acc3127c3d8cd9\",\"type\":10,\"dt\":4102445100,\"templateId\":\"222222222222222222222222 desc\"}}\n";
+
+    // Negative brace depth must count a parse error and continue to next record.
+    let neg = format!(
+        "2099-01-04 10:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n{{}}}}\n{}",
+        valid_rec
+    );
+    let out = eft_hq::parser::parse_notifications("s", "pn", 0, neg.as_bytes(), 0);
+    assert!(out.parse_errors >= 1);
+    assert_eq!(out.consumed, neg.len());
+    assert_eq!(out.events.len(), 1);
+    assert_eq!(out.events[0].data["quest"], "222222222222222222222222");
+
+    // Over-long unclosed JSON block (>2000 lines) must bail, count error, and continue.
+    let mut big = String::from(
+        "2099-01-04 10:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n{\n",
+    );
+    for _ in 0..2005 {
+        big.push_str("  \"x\": 1,\n");
+    }
+    big.push_str(valid_rec);
+    let out = eft_hq::parser::parse_notifications("s", "pn", 0, big.as_bytes(), 0);
+    assert!(out.parse_errors >= 1);
+    assert_eq!(out.consumed, big.len());
+    assert_eq!(out.events.len(), 1);
+
+    // Normal incomplete block at EOF must still wait (consumed == 0).
+    let partial = "2099-01-04 10:00:00.000|1.4.0.0.1|Info|push-notifications|Got notification | ChatMessageReceived\n{\n  \"a\": 1\n";
+    let out = eft_hq::parser::parse_notifications("s", "pn", 0, partial.as_bytes(), 0);
+    assert_eq!(out.parse_errors, 0);
+    assert_eq!(out.consumed, 0);
+}
+
+#[test]
+fn high4_read_prefix_error_preserves_cursor() {
+    let root = tmpdir("high4");
+    assert!(eft_hq::state::read_prefix(&root.join("does-not-exist.log"), 256).is_err());
+
+    let logs = root.join("logs");
+    let data = root.join("data");
+    let session_name = "log_2099.01.05_00-00-00_1.4.0.0.1";
+    let session = logs.join(session_name);
+    fs::create_dir_all(&session).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let app_path = session.join("application_000.log");
+    fs::write(
+        &app_path,
+        "2099-01-05 10:00:00.000|1.4.0.0.1|Info|application|Session mode: PvpSeason\n",
+    )
+    .unwrap();
+
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let key = format!("{}/application_000.log", session_name);
+    let c1 = eft_hq::state::load_cursor(&data);
+    let off1 = c1.files[&key].offset;
+    let hash1 = c1.files[&key].header_hash.clone();
+    assert!(off1 > 0);
+    assert!(!hash1.is_empty());
+
+    // Replace the file with a directory to force an I/O read/open error cross-platform.
+    fs::remove_file(&app_path).unwrap();
+    fs::create_dir(&app_path).unwrap();
+
+    let r2 = run_digest(&cfg(&logs, &data)).unwrap();
+    assert!(!r2.warnings.is_empty());
+    let c2 = eft_hq::state::load_cursor(&data);
+    assert_eq!(c2.files[&key].offset, off1);
+    assert_eq!(c2.files[&key].header_hash, hash1);
+}
+
+#[test]
+fn high5_network_parser_counts_unrecognized_headers() {
+    let raw = "2099-01-06 10:00:00.000|1.4.0.0.1|Info|network-connection|Connected to server\n\
+               2099-01-06 10:01:00.000|1.4.0.0.1|Info|network-connection|Heartbeat ok\n\
+               2099-01-06 10:02:00.000|Info|network-connection|Connected to server\n\
+               2099-01-06 10:15:00.000|1.4.0.0.1|Info|network-connection|Disconnected from server\n";
+    let out = eft_hq::parser::parse_network("s", "net", 0, raw.as_bytes(), 0);
+    assert_eq!(out.events.len(), 2);
+    assert_eq!(out.events[0].kind, "net.connect");
+    assert_eq!(out.events[1].kind, "net.disconnect");
+    assert_eq!(out.parse_errors, 2);
+}
+
+#[test]
+fn high6_raid_pairing_per_session_fallback_bound_reconnect() {
+    use eft_hq::meta::Meta;
+    use eft_hq::parser::Event;
+    use eft_hq::state::{build_snapshot, Cursor, Manual};
+    use serde_json::json;
+
+    let ev = |id: &str, sess: &str, ts: i64, kind: &str, data: Value| Event {
+        id: id.into(),
+        v: 1,
+        ts,
+        kind: kind.into(),
+        session: Some(sess.into()),
+        data,
+    };
+    let events = vec![
+        // Session A: normal match_over (must not disable disconnect fallback in Session B)
+        ev("a1", "A", 1000, "raid.started", json!({"map": "Customs", "side": "PMC"})),
+        ev("a2", "A", 1600, "raid.match_over", json!({})),
+        // Session B: net.disconnect fallback works per raid
+        ev("b1", "B", 2000, "raid.started", json!({"map": "Woods", "side": "PMC"})),
+        ev("b2", "B", 2500, "net.disconnect", json!({})),
+        // Session C: >3h end does not pair
+        ev("c1", "C", 3000, "raid.started", json!({"map": "Shoreline", "side": "PMC"})),
+        ev("c2", "C", 3000 + 4 * 3600, "raid.match_over", json!({})),
+        // Session D: reconnect continues same raid, skips mid-raid disconnect
+        ev("d1", "D", 4000, "raid.started", json!({"map": "Reserve", "side": "PMC", "short_id": "R1"})),
+        ev("d2", "D", 4200, "net.disconnect", json!({})),
+        ev("d3", "D", 4300, "raid.reconnected", json!({"short_id": "R1"})),
+        ev("d4", "D", 4900, "net.disconnect", json!({})),
+        // Session E: missed end on raid 1 does not steal raid 2's end
+        ev("e1", "E", 5000, "raid.started", json!({"map": "Interchange", "side": "PMC"})),
+        ev("e2", "E", 5500, "raid.started", json!({"map": "Labs", "side": "PMC"})),
+        ev("e3", "E", 6000, "raid.match_over", json!({})),
+    ];
+
+    let snap = build_snapshot(&events, &Manual::default(), &Meta::default(), &Cursor::default());
+    let raids = snap["raids"].as_array().unwrap();
+    let dur_for = |map: &str| {
+        raids
+            .iter()
+            .find(|r| r["map"] == map)
+            .unwrap()["duration_s"]
+            .clone()
+    };
+    assert_eq!(raids.len(), 6);
+    assert_eq!(dur_for("Customs"), json!(600));
+    assert_eq!(dur_for("Woods"), json!(500));
+    assert_eq!(dur_for("Shoreline"), Value::Null);
+    assert_eq!(dur_for("Reserve"), json!(900));
+    assert_eq!(dur_for("Interchange"), Value::Null);
+    assert_eq!(dur_for("Labs"), json!(500));
+}
+
+#[test]
+fn medium_config_quarantine_and_incremental_output_ts() {
+    let root = tmpdir("medium");
+    // Invalid --config JSON (unescaped Windows backslashes) must exit non-zero.
+    let bad_cfg = root.join("bad.json");
+    fs::write(&bad_cfg, r#"{"logs_dir": "C:\Battlestate\Logs"}"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args(["digest", "--config", bad_cfg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("config error"));
+
+    // Unreadable/missing logs_dir must return Err.
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+    assert!(run_digest(&cfg(&root.join("missing-logs"), &data)).is_err());
+
+    // Corrupt cursor.json is quarantined to cursor.json.corrupt-*.
+    let logs = root.join("logs");
+    let session = logs.join("log_2099.01.07_00-00-00_1.4.0.0.1");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(data.join("cursor.json"), "{not valid json").unwrap();
+    let output_log = session.join("output_000.log");
+    fs::write(
+        &output_log,
+        "2099-01-07 10:00:00.000|1.4.0.0.1|Info|output|push-notifications|Got notification\n",
+    )
+    .unwrap();
+    let r1 = run_digest(&cfg(&logs, &data)).unwrap();
+    assert!(r1.warnings.iter().any(|w| w.contains("cursor.json")));
+    assert!(fs::read_dir(&data)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("cursor.json.corrupt-")));
+
+    // Incremental output fragment without header still uses persisted last_ts.
+    let mut f = fs::OpenOptions::new().append(true).open(&output_log).unwrap();
+    f.write_all(b"    \"Level\": 15,\npayloadType=userMatchOver\n").unwrap();
+    drop(f);
+    let r2 = run_digest(&cfg(&logs, &data)).unwrap();
+    assert_eq!(r2.new_events, 2);
+    let evs = events(&data);
+    assert!(evs.iter().any(|e| e["type"] == "level.observed" && e["data"]["level"] == 15));
+    assert!(evs.iter().any(|e| e["type"] == "raid.match_over"));
+}

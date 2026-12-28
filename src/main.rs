@@ -22,26 +22,48 @@ fn main() {
     // Optional config file first (flags override it).
     while i < args.len() {
         if args[i] == "--config" {
-            if let Some(p) = args.get(i + 1) {
-                if let Ok(b) = std::fs::read(p) {
-                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b) {
-                        if let Some(s) = v.get("logs_dir").and_then(|x| x.as_str()) {
-                            cfg.logs_dir = Some(PathBuf::from(s));
-                        }
-                        if let Some(s) = v.get("data_dir").and_then(|x| x.as_str()) {
-                            cfg.data_dir = PathBuf::from(s);
-                        }
-                        if let Some(n) = v.get("port").and_then(|x| x.as_u64()) {
-                            cfg.port = n as u16;
-                        }
-                        if let Some(n) = v.get("utc_offset_minutes").and_then(|x| x.as_i64()) {
-                            cfg.utc_offset_minutes = Some(n);
-                        }
-                    }
+            let p = match args.get(i + 1) {
+                Some(p) => p,
+                None => {
+                    eprintln!("config error: --config requires a file path");
+                    exit(2);
                 }
-                i += 2;
-                continue;
+            };
+            let b = match std::fs::read(p) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("config error: cannot read {}: {}", p, e);
+                    exit(2);
+                }
+            };
+            let v: serde_json::Value = match serde_json::from_slice(&b) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!(
+                        "config error: invalid JSON in {} (hint: escape Windows backslashes as \\\\): {}",
+                        p, e
+                    );
+                    exit(2);
+                }
+            };
+            if !v.is_object() {
+                eprintln!("config error: {} must contain a JSON object", p);
+                exit(2);
             }
+            if let Some(s) = v.get("logs_dir").and_then(|x| x.as_str()) {
+                cfg.logs_dir = Some(PathBuf::from(s));
+            }
+            if let Some(s) = v.get("data_dir").and_then(|x| x.as_str()) {
+                cfg.data_dir = PathBuf::from(s);
+            }
+            if let Some(n) = v.get("port").and_then(|x| x.as_u64()) {
+                cfg.port = n as u16;
+            }
+            if let Some(n) = v.get("utc_offset_minutes").and_then(|x| x.as_i64()) {
+                cfg.utc_offset_minutes = Some(n);
+            }
+            i += 2;
+            continue;
         }
         i += 1;
     }
@@ -78,6 +100,9 @@ fn main() {
                 );
                 for (k, n) in &r.by_kind {
                     println!("  {} x{}", k, n);
+                }
+                for w in &r.warnings {
+                    eprintln!("warn: {}", w);
                 }
             }
             Err(e) => {

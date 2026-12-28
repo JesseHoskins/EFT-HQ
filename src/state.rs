@@ -32,6 +32,8 @@ impl Config {
 pub struct FileCursor {
     pub offset: u64,
     pub header_hash: String,
+    #[serde(default)]
+    pub last_ts: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -53,39 +55,97 @@ pub struct Cursor {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let fname = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!("{}.tmp.{}", fname, std::process::id()));
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    fs::rename(&tmp, path)
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(last_err.unwrap())
 }
 
-fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
-    fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+fn quarantine_corrupt(path: &Path) -> Option<String> {
+    let fname = path.file_name()?.to_string_lossy().to_string();
+    let backup = path.with_file_name(format!("{}.corrupt-{}", fname, timeutil::now()));
+    match fs::rename(path, &backup) {
+        Ok(()) => Some(format!(
+            "corrupt state file {} moved to {}",
+            fname,
+            backup.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        Err(e) => Some(format!("corrupt state file {} (quarantine rename failed: {})", fname, e)),
+    }
+}
+
+fn read_json_with_warning<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> (T, Option<String>) {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (T::default(), None),
+        Err(e) => {
+            let fname = path.file_name().unwrap_or_default().to_string_lossy();
+            return (T::default(), Some(format!("could not read {}: {}", fname, e)));
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => (v, None),
+        Err(_) => (T::default(), quarantine_corrupt(path)),
+    }
+}
+
+pub fn load_cursor_with_warning(data_dir: &Path) -> (Cursor, Option<String>) {
+    read_json_with_warning(&data_dir.join("cursor.json"))
 }
 
 pub fn load_cursor(data_dir: &Path) -> Cursor {
-    read_json(&data_dir.join("cursor.json"))
+    load_cursor_with_warning(data_dir).0
 }
 
 pub fn save_cursor(data_dir: &Path, c: &Cursor) -> std::io::Result<()> {
     atomic_write(&data_dir.join("cursor.json"), &serde_json::to_vec_pretty(c).unwrap())
 }
 
-pub fn load_events(data_dir: &Path) -> Vec<Event> {
-    let raw = match fs::read_to_string(data_dir.join("events.ndjson")) {
+pub fn load_events_with_warning(data_dir: &Path) -> (Vec<Event>, Option<String>) {
+    let path = data_dir.join("events.ndjson");
+    let raw = match fs::read_to_string(&path) {
         Ok(r) => r,
-        Err(_) => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
+        Err(e) => return (Vec::new(), Some(format!("could not read events.ndjson: {}", e))),
     };
-    raw.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+    let mut out = Vec::new();
+    let mut bad = 0u64;
+    for l in raw.lines() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Event>(l) {
+            Ok(ev) => out.push(ev),
+            Err(_) => bad += 1,
+        }
+    }
+    let warn = if bad > 0 {
+        Some(format!("events.ndjson had {} malformed line(s) skipped", bad))
+    } else {
+        None
+    };
+    (out, warn)
+}
+
+pub fn load_events(data_dir: &Path) -> Vec<Event> {
+    load_events_with_warning(data_dir).0
 }
 
 pub fn append_events(data_dir: &Path, evs: &[Event]) -> std::io::Result<()> {
@@ -134,8 +194,12 @@ pub struct Manual {
     pub notes: Vec<Value>,
 }
 
+pub fn load_manual_with_warning(data_dir: &Path) -> (Manual, Option<String>) {
+    read_json_with_warning(&data_dir.join("manual.json"))
+}
+
 pub fn load_manual(data_dir: &Path) -> Manual {
-    read_json(&data_dir.join("manual.json"))
+    load_manual_with_warning(data_dir).0
 }
 
 pub fn save_manual(data_dir: &Path, m: &Manual) -> std::io::Result<()> {
@@ -166,6 +230,7 @@ pub struct DigestReport {
     pub sessions_processed: usize,
     pub parse_errors: u64,
     pub by_kind: BTreeMap<String, usize>,
+    pub warnings: Vec<String>,
 }
 
 fn header_hash(bytes: &[u8]) -> String {
@@ -173,31 +238,50 @@ fn header_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(&bytes[..n]))
 }
 
+fn is_valid_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.contains('.')
+        && s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn file_kind(name: &str) -> Option<&'static str> {
-    if name.contains("notifications") {
+    let low = name.to_ascii_lowercase();
+    if low.starts_with("backend") {
+        return None; // backend_* is NEVER opened
+    }
+    if low.starts_with("push-notifications") {
         Some("notifications")
-    } else if name.starts_with("application") {
+    } else if low.starts_with("application") {
         Some("application")
-    } else if name.starts_with("network-connection") {
+    } else if low.starts_with("network-connection") {
         Some("network")
-    } else if name.starts_with("output") {
+    } else if low.starts_with("output") {
         Some("output")
     } else {
-        None // backend_* and anything else: never opened
+        None
     }
 }
 
 pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     let logs_dir = cfg.logs_dir.clone().ok_or("no logs dir configured (--logs-dir or config)")?;
+    let logs_rd = fs::read_dir(&logs_dir)
+        .map_err(|e| format!("cannot read logs_dir {}: {}", logs_dir.display(), e))?;
     fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
-    let mut cursor = load_cursor(&cfg.data_dir);
-    let existing = load_events(&cfg.data_dir);
+    let (mut cursor, cursor_warn) = load_cursor_with_warning(&cfg.data_dir);
+    let (existing, events_warn) = load_events_with_warning(&cfg.data_dir);
     let mut known: HashSet<String> = existing.iter().map(|e| e.id.clone()).collect();
     let mut report = DigestReport {
         total_events: existing.len(),
         parse_errors: cursor.parse_errors,
         ..Default::default()
     };
+    if let Some(w) = cursor_warn {
+        report.warnings.push(w);
+    }
+    if let Some(w) = events_warn {
+        report.warnings.push(w);
+    }
     let mut level_max = cursor.level_max.max(
         existing
             .iter()
@@ -208,12 +292,10 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     );
 
     let mut sessions: Vec<(String, PathBuf)> = Vec::new();
-    if let Ok(rd) = fs::read_dir(&logs_dir) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with("log_") && e.path().is_dir() {
-                sessions.push((name, e.path()));
-            }
+    for e in logs_rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("log_") && e.path().is_dir() {
+            sessions.push((name, e.path()));
         }
     }
     sessions.sort();
@@ -223,20 +305,25 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
         if cursor.sessions.get(session).map(|s| s.sealed).unwrap_or(false) {
             continue;
         }
+        let dir_rd = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                report.warnings.push(format!("cannot read session dir {}: {}", session, e));
+                continue;
+            }
+        };
         cursor.sessions.entry(session.clone()).or_default();
         if let Some(build) = session.rsplit('_').next() {
-            if build.contains('.') {
+            if is_valid_version(build) {
                 cursor.game_version = Some(build.to_string());
             }
         }
         report.sessions_processed += 1;
         let mut files: Vec<(String, PathBuf, &'static str)> = Vec::new();
-        if let Ok(rd) = fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if let Some(kind) = file_kind(&name) {
-                    files.push((name, e.path(), kind));
-                }
+        for e in dir_rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if let Some(kind) = file_kind(&name) {
+                files.push((name, e.path(), kind));
             }
         }
         // Deterministic order: notifications first (tz anchor), then the rest.
@@ -248,27 +335,21 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
         };
         files.sort_by_key(|(_, _, k)| order(k));
 
+        let mut session_had_err = false;
         for (fname, fpath, kind) in &files {
             let key = format!("{}/{}", session, fname);
-            let meta = match fs::metadata(fpath) {
-                Ok(m) => m,
-                Err(_) => continue,
+            let (base, data, mut last_ts) = {
+                let fc = cursor.files.entry(key.clone()).or_default();
+                match read_file_delta(fpath, fc) {
+                    Ok(Some((b, d))) => (b, d, fc.last_ts),
+                    Ok(None) => continue,
+                    Err(e) => {
+                        session_had_err = true;
+                        report.warnings.push(format!("skipping {}: {}", key, e));
+                        continue;
+                    }
+                }
             };
-            let fc = cursor.files.entry(key.clone()).or_default();
-            if meta.len() < fc.offset {
-                fc.offset = 0; // truncated/rotated
-            }
-            let head = read_prefix(fpath, 256);
-            let hh = header_hash(&head);
-            if fc.offset > 0 && !fc.header_hash.is_empty() && fc.header_hash != hh {
-                fc.offset = 0; // file replaced
-            }
-            fc.header_hash = hh;
-            if meta.len() == fc.offset {
-                continue;
-            }
-            let data = read_range(fpath, fc.offset, meta.len()).map_err(|e| e.to_string())?;
-            let base = fc.offset;
             let tz = cursor
                 .sessions
                 .get(session)
@@ -297,31 +378,39 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                     let sc = cursor.sessions.entry(session.clone()).or_default();
                     sc.pending = pending;
                     sc.seen_short_ids = seen.into_iter().collect();
+                    cursor.parse_errors += out.parse_errors;
                     new_events = out.events;
                     out.consumed
                 }
                 "network" => {
                     let out = parser::parse_network(session, fname, base, &data, tz);
+                    cursor.parse_errors += out.parse_errors;
                     new_events = out.events;
                     out.consumed
                 }
                 _ => {
-                    let out = parser::parse_output(session, fname, base, &data, tz, &mut level_max);
+                    let out = parser::parse_output(session, fname, base, &data, tz, &mut level_max, &mut last_ts);
+                    cursor.parse_errors += out.parse_errors;
                     new_events = out.events;
                     out.consumed
                 }
             };
             let fc = cursor.files.get_mut(&key).unwrap();
             fc.offset = base + consumed as u64;
+            fc.last_ts = last_ts;
+            let mut batch: Vec<Event> = Vec::new();
             for e in new_events {
                 if known.insert(e.id.clone()) {
                     *report.by_kind.entry(e.kind.clone()).or_default() += 1;
                     report.new_events += 1;
-                    append_events(&cfg.data_dir, std::slice::from_ref(&e)).map_err(|e| e.to_string())?;
+                    batch.push(e);
                 }
             }
+            if !batch.is_empty() {
+                append_events(&cfg.data_dir, &batch).map_err(|e| e.to_string())?;
+            }
         }
-        if newest.as_deref() != Some(session.as_str()) {
+        if !session_had_err && newest.as_deref() != Some(session.as_str()) {
             cursor.sessions.get_mut(session).unwrap().sealed = true;
         }
     }
@@ -332,32 +421,85 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     save_cursor(&cfg.data_dir, &cursor).map_err(|e| e.to_string())?;
 
     let events = load_events(&cfg.data_dir);
-    let manual = load_manual(&cfg.data_dir);
+    let (manual, manual_warn) = load_manual_with_warning(&cfg.data_dir);
+    if let Some(w) = manual_warn {
+        report.warnings.push(w);
+    }
     let meta = Meta::load(&cfg.data_dir);
     let snap = build_snapshot(&events, &manual, &meta, &cursor);
     write_snapshot(&cfg.data_dir, &snap).map_err(|e| e.to_string())?;
     Ok(report)
 }
 
-fn read_prefix(path: &Path, n: usize) -> Vec<u8> {
+pub fn read_prefix(path: &Path, n: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let mut f = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return Vec::new(),
-    };
+    let mut f = fs::File::open(path)?;
     let mut buf = vec![0u8; n];
-    let read = f.read(&mut buf).unwrap_or(0);
+    let read = f.read(&mut buf)?;
     buf.truncate(read);
-    buf
+    Ok(buf)
 }
 
-fn read_range(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
+fn read_file_delta(path: &Path, fc: &mut FileCursor) -> std::io::Result<Option<(u64, Vec<u8>)>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = fs::File::open(path)?;
-    f.seek(SeekFrom::Start(from))?;
-    let mut buf = vec![0u8; (to - from) as usize];
-    f.read_exact(&mut buf)?;
-    Ok(buf)
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let len = meta.len();
+    if len == 0 {
+        if fc.offset > 0 {
+            fc.offset = 0;
+            fc.header_hash.clear();
+            fc.last_ts = None;
+        }
+        return Ok(None);
+    }
+    let want = len.min(256) as usize;
+    let mut head = vec![0u8; want];
+    let mut got = 0usize;
+    while got < want {
+        let n = f.read(&mut head[got..])?;
+        if n == 0 {
+            break;
+        }
+        got += n;
+    }
+    head.truncate(got);
+    if head.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "empty read on non-empty file",
+        ));
+    }
+    let hh = header_hash(&head);
+    let mut base = fc.offset;
+    let mut reset_last_ts = false;
+    if len < base || (base > 0 && !fc.header_hash.is_empty() && fc.header_hash != hh) {
+        base = 0; // truncated/rotated or replaced
+        reset_last_ts = true;
+    }
+    if len == base {
+        fc.header_hash = hh;
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(base))?;
+    let mut data = Vec::new();
+    f.read_to_end(&mut data)?;
+    if data.is_empty() {
+        return Ok(None);
+    }
+    // Only mutate cursor after all I/O succeeded.
+    fc.header_hash = hh;
+    fc.offset = base;
+    if reset_last_ts {
+        fc.last_ts = None;
+    }
+    Ok(Some((base, data)))
 }
 
 // ---------- snapshot ----------
@@ -531,34 +673,93 @@ pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &C
         })
     });
 
-    // Raids: pair starts with match-overs (FIFO), net.disconnects as fallback.
-    let mut starts: Vec<&Event> = events.iter().filter(|e| e.kind == "raid.started").collect();
-    starts.sort_by_key(|e| e.ts);
-    let mut ends: Vec<i64> = events.iter().filter(|e| e.kind == "raid.match_over").map(|e| e.ts).collect();
-    if ends.is_empty() {
-        ends = events.iter().filter(|e| e.kind == "net.disconnect").map(|e| e.ts).collect();
-    }
-    ends.sort();
-    let mut used = vec![false; ends.len()];
-    let mut raids: Vec<Value> = Vec::new();
-    for s in &starts {
-        let mut dur = None;
-        for (i, et) in ends.iter().enumerate() {
-            if !used[i] && *et >= s.ts {
-                used[i] = true;
-                dur = Some(et - s.ts);
-                break;
-            }
+    // Raids: pair per session, per-raid net.disconnect fallback, max 3h duration,
+    // accounting for raid.reconnected as continuing the same raid.
+    const MAX_RAID_DURATION_S: i64 = 3 * 3600;
+    let mut by_session: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
+    for e in events {
+        if matches!(
+            e.kind.as_str(),
+            "raid.started" | "raid.reconnected" | "raid.match_over" | "net.disconnect"
+        ) {
+            by_session
+                .entry(e.session.as_deref().unwrap_or(""))
+                .or_default()
+                .push(e);
         }
-        raids.push(json!({
-            "map": s.data.get("map").and_then(|v| v.as_str()).unwrap_or("Unknown"),
-            "side": s.data.get("side").and_then(|v| v.as_str()).unwrap_or("Unknown"),
-            "start_utc": timeutil::iso(s.ts),
-            "duration_s": dur,
-            "outcome": Value::Null
-        }));
     }
-    raids.reverse();
+    let mut paired_raids: Vec<(i64, Value)> = Vec::new();
+    for sevs in by_session.values() {
+        let mut starts: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.started").collect();
+        starts.sort_by_key(|e| e.ts);
+        let mut reconnects: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.reconnected").collect();
+        reconnects.sort_by_key(|e| e.ts);
+        let mut match_overs: Vec<i64> = sevs
+            .iter()
+            .filter(|e| e.kind == "raid.match_over")
+            .map(|e| e.ts)
+            .collect();
+        match_overs.sort();
+        let mut disconnects: Vec<i64> = sevs
+            .iter()
+            .filter(|e| e.kind == "net.disconnect")
+            .map(|e| e.ts)
+            .collect();
+        disconnects.sort();
+        let mut used_mo = vec![false; match_overs.len()];
+        let mut used_dc = vec![false; disconnects.len()];
+        for (idx, s) in starts.iter().enumerate() {
+            let hard_max = s.ts + MAX_RAID_DURATION_S;
+            let upper = match starts.get(idx + 1) {
+                Some(next) => hard_max.min(next.ts),
+                None => hard_max,
+            };
+            let s_sid = s.data.get("short_id").and_then(|v| v.as_str());
+            let last_reconnect = reconnects
+                .iter()
+                .filter(|r| {
+                    r.ts >= s.ts
+                        && r.ts <= upper
+                        && match (s_sid, r.data.get("short_id").and_then(|v| v.as_str())) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => true,
+                        }
+                })
+                .map(|r| r.ts)
+                .max();
+            let min_dc_ts = last_reconnect.unwrap_or(s.ts);
+            let mut dur = None;
+            for (i, et) in match_overs.iter().enumerate() {
+                if !used_mo[i] && *et >= s.ts && *et <= upper {
+                    used_mo[i] = true;
+                    dur = Some(et - s.ts);
+                    break;
+                }
+            }
+            if dur.is_none() {
+                for (i, et) in disconnects.iter().enumerate() {
+                    if !used_dc[i] && *et >= min_dc_ts && *et <= upper {
+                        used_dc[i] = true;
+                        dur = Some(et - s.ts);
+                        break;
+                    }
+                }
+            }
+            paired_raids.push((
+                s.ts,
+                json!({
+                    "map": s.data.get("map").and_then(|v| v.as_str()).unwrap_or("Unknown"),
+                    "side": s.data.get("side").and_then(|v| v.as_str()).unwrap_or("Unknown"),
+                    "start_utc": timeutil::iso(s.ts),
+                    "duration_s": dur,
+                    "outcome": Value::Null
+                }),
+            ));
+        }
+    }
+    paired_raids.sort_by_key(|(ts, _)| *ts);
+    paired_raids.reverse();
+    let mut raids: Vec<Value> = paired_raids.into_iter().map(|(_, v)| v).collect();
     raids.truncate(15);
 
     // Recent flea / insurance signals.

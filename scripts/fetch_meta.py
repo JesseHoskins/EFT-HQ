@@ -41,8 +41,10 @@ def main():
         hideout = fetch("hideout")
         hideout_en = fetch("hideout_en", required=False)
     except Exception as e:
-        json.dump({"version": 1, "fetched_utc": None, "quests": {}, "items": {}, "crafts": [],
-                   "fetch_error": str(e)}, open(OUT, "w"))
+        os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        with open(OUT, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "fetched_utc": None, "quests": {}, "items": {},
+                       "traders": {}, "crafts": [], "fetch_error": str(e)}, f)
         print(f"meta fetch FAILED: {e}", file=sys.stderr)
         return 1
 
@@ -126,7 +128,8 @@ def main():
             "traders": {tid: trader_name(tid) for tid in traders},
             "crafts": crafts}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    json.dump(meta, open(OUT, "w"))
+    with open(OUT, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
     print(f"tarkov-meta.json: {len(quests)} quests, {len(meta['items'])} items, {len(crafts)} crafts")
     return 0
 
