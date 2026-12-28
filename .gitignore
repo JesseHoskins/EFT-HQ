@@ -2,5 +2,4 @@
 data/events.ndjson
 data/snapshot.json
 data/cursor.json
-data/tarkov-meta.json
 *.tmp
