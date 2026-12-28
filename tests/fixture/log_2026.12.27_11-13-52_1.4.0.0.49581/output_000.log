@@ -1,0 +1,15 @@
+2026-12-27 11:14:36.008|1.4.0.0.49581|Info|output|push-notifications|Got notification | GroupMatchInviteAccept
+    "Level": 13,
+2026-12-27 11:14:43.864|1.4.0.0.49581|Info|output|push-notifications|Got notification | GroupMatchInviteAccept
+    "Level": 12,
+2026-12-27 11:14:49.364|1.4.0.0.49581|Info|output|push-notifications|Got notification | GroupMatchInviteAccept
+    "Level": 3,
+2026-12-27 11:19:16.072|1.4.0.0.49581|Info|output|push-notifications|Got notification | GroupMatchInviteAccept
+    "Level": 13,
+2026-12-27 11:19:30.083|1.4.0.0.49581|Info|output|push-notifications|Got notification | GroupMatchRaidReady
+      "Level": 3,
+2026-12-27 11:19:30.083|1.4.0.0.49581|Info|output|push-notifications|Got notification | GroupMatchRaidReady
+        "Level": 3,
+2026-12-27 11:58:12.920|1.4.0.0.49581|Info|output|backend|WebSocketSharp - binary message received: type=Notification, trackingId=0000000000000000000000ff, payloadType=userMatchOver, payloadLength=392
+2026-12-27 12:40:44.916|1.4.0.0.49581|Info|output|backend|WebSocketSharp - binary message received: type=Notification, trackingId=0000000000000000000000ff, payloadType=userMatchOver, payloadLength=388
+2026-12-27 13:26:39.435|1.4.0.0.49581|Info|output|backend|WebSocketSharp - binary message received: type=Notification, trackingId=0000000000000000000000ff, payloadType=userMatchOver, payloadLength=386
