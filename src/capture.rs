@@ -11,8 +11,7 @@
 //!   with `TH32CS_SNAPPROCESS` fallback); never reads game memory or injects.
 //! - Raid gated: fully suspended (no WGC session, zero frames pulled) while a
 //!   raid is active per the log pipeline (`raid.started` until `raid.match_over`
-//!   or `net.disconnect`), with a belt-and-braces fallback suspending on the
-//!   first non-target frame after an accepted read.
+//!   or `net.disconnect`).
 //! - Rate limited to at most 1 frame every 2 seconds.
 //! - Every frame is immediately downscaled to a compact 160x90 thumbnail and
 //!   classified cheaply as `TRADING`, `STASH`, or `None`. Non-target frames are
@@ -648,21 +647,16 @@ impl ScreenStability {
 pub enum GateTransition {
     None,
     SuspendedLog,
-    SuspendedFrame,
     Resumed,
 }
 
 /// Tracks whether screen capture is currently suspended for an active raid.
 ///
-/// Primary trigger: `raid.started` in the log pipeline until resolved by a
-/// subsequent `raid.match_over` or `net.disconnect`.
-/// Belt-and-braces trigger: first frame classifying as neither `TRADING` nor
-/// `STASH` after an accepted read while not already suspended.
+/// Controlled solely by the log pipeline: `raid.started` suspends capture
+/// until resolved by a subsequent `raid.match_over` or `net.disconnect`.
 #[derive(Clone, Debug, Default)]
 pub struct RaidGate {
     log_active: bool,
-    frame_suspended: bool,
-    frame_suspend_end_ts: Option<i64>,
 }
 
 impl RaidGate {
@@ -671,54 +665,24 @@ impl RaidGate {
     }
 
     pub fn is_suspended(&self) -> bool {
-        self.log_active || self.frame_suspended
+        self.log_active
     }
 
     pub fn update_from_log(&mut self, raid: &state::RaidState) -> GateTransition {
         if raid.active {
-            if !self.is_suspended() {
+            if !self.log_active {
                 self.log_active = true;
                 return GateTransition::SuspendedLog;
             }
-            self.log_active = true;
             return GateTransition::None;
         }
 
         if self.log_active {
             self.log_active = false;
-            self.frame_suspended = false;
-            self.frame_suspend_end_ts = None;
             return GateTransition::Resumed;
         }
 
-        if self.frame_suspended {
-            let new_end = match (self.frame_suspend_end_ts, raid.last_end_ts) {
-                (Some(prev), Some(cur)) => cur > prev,
-                (None, Some(_)) => true,
-                _ => false,
-            };
-            if new_end {
-                self.frame_suspended = false;
-                self.frame_suspend_end_ts = None;
-                return GateTransition::Resumed;
-            }
-        }
-
         GateTransition::None
-    }
-
-    pub fn on_frame_classified(
-        &mut self,
-        screen: Option<ScreenKind>,
-        had_read: bool,
-        raid: &state::RaidState,
-    ) -> GateTransition {
-        if self.is_suspended() || !had_read || screen.is_some() {
-            return GateTransition::None;
-        }
-        self.frame_suspended = true;
-        self.frame_suspend_end_ts = raid.last_end_ts;
-        GateTransition::SuspendedFrame
     }
 }
 
@@ -892,7 +856,7 @@ impl CaptureController {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let slot = Arc::new(LatestSlot::new());
-        let had_read = Arc::new(AtomicBool::new(false));
+        let wallet_unconfirmed = Arc::new(AtomicBool::new(false));
 
         if let Ok(mut s) = self.status.lock() {
             s.running = true;
@@ -905,23 +869,26 @@ impl CaptureController {
         let ocr_slot = Arc::clone(&slot);
         let ocr_stop = Arc::clone(&stop);
         let ocr_status = Arc::clone(&self.status);
-        let ocr_had_read = Arc::clone(&had_read);
+        let ocr_wallet_unconfirmed = Arc::clone(&wallet_unconfirmed);
         let ocr_thread = std::thread::Builder::new()
             .name("eft-hq-ocr".to_string())
             .spawn(move || {
+                let mut wallet_confirmer = recognition::WalletConfirmer::new();
                 while let Some(item) = ocr_slot.take_blocking() {
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let outcome = recognition::process_capture_item(&ocr_cfg.data_dir, &item);
+                    let outcome = recognition::process_capture_item_with_confirmer(
+                        &ocr_cfg.data_dir,
+                        &item,
+                        &mut wallet_confirmer,
+                    );
+                    ocr_wallet_unconfirmed.store(outcome.wallet_unconfirmed, Ordering::Release);
                     if outcome.updated {
                         let _ = crate::server::rebuild_snapshot(&ocr_cfg);
                     }
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
-                    }
-                    if outcome.accepted {
-                        ocr_had_read.store(true, Ordering::Release);
                     }
                     if let Ok(mut s) = ocr_status.lock() {
                         s.ocr_backend = recognition::ocr_backend_name().to_string();
@@ -935,8 +902,10 @@ impl CaptureController {
                                 s.wallet = outcome.wallet;
                             }
                             s.last_error = None;
-                        } else if let Some(reason) = outcome.reason {
-                            s.last_error = Some(reason);
+                        } else if !outcome.wallet_unconfirmed {
+                            if let Some(reason) = outcome.reason {
+                                s.last_error = Some(reason);
+                            }
                         }
                     }
                 }
@@ -948,11 +917,17 @@ impl CaptureController {
         let cap_stop = Arc::clone(&stop);
         let cap_slot = Arc::clone(&slot);
         let cap_status = Arc::clone(&self.status);
-        let cap_had_read = Arc::clone(&had_read);
+        let cap_wallet_unconfirmed = Arc::clone(&wallet_unconfirmed);
         let capture_thread = std::thread::Builder::new()
             .name("eft-hq-capture".to_string())
             .spawn(move || {
-                platform::run_capture_loop(cap_cfg, cap_stop, cap_slot, cap_status, cap_had_read);
+                platform::run_capture_loop(
+                    cap_cfg,
+                    cap_stop,
+                    cap_slot,
+                    cap_status,
+                    cap_wallet_unconfirmed,
+                );
             })
             .ok();
 
@@ -1003,7 +978,7 @@ mod platform {
         stop: Arc<AtomicBool>,
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
-        _had_read: Arc<AtomicBool>,
+        _wallet_unconfirmed: Arc<AtomicBool>,
     ) {
         log_lifecycle(&cfg.data_dir, "worker started");
         if let Ok(mut s) = status.lock() {
@@ -1427,7 +1402,7 @@ mod platform {
         stop: Arc<AtomicBool>,
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
-        had_read: Arc<AtomicBool>,
+        wallet_unconfirmed: Arc<AtomicBool>,
     ) {
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         log_lifecycle(&cfg.data_dir, "worker started");
@@ -1437,28 +1412,31 @@ mod platform {
         let mut raid_gate = RaidGate::new();
         let mut last_tick = Instant::now() - CAPTURE_INTERVAL;
         let mut last_raid_poll = Instant::now() - RAID_POLL_INTERVAL;
-        let mut cached_raid = state::RaidState::default();
         let mut had_window = false;
         let mut last_screen_class: Option<Option<ScreenKind>> = None;
+        let mut wallet_retry_hash: Option<u64> = None;
 
         while !stop.load(Ordering::Acquire) {
             if last_raid_poll.elapsed() >= RAID_POLL_INTERVAL {
                 last_raid_poll = Instant::now();
-                cached_raid = state::poll_raid_state(&cfg);
+                let cached_raid = state::poll_raid_state(&cfg);
                 match raid_gate.update_from_log(&cached_raid) {
                     GateTransition::SuspendedLog => {
                         session = None;
                         stability = ScreenStability::new();
                         last_screen_class = None;
+                        wallet_retry_hash = None;
+                        wallet_unconfirmed.store(false, Ordering::Release);
                         log_lifecycle(&cfg.data_dir, "capture suspended: raid active");
                     }
                     GateTransition::Resumed => {
-                        had_read.store(false, Ordering::Release);
                         stability = ScreenStability::new();
                         last_screen_class = None;
+                        wallet_retry_hash = None;
+                        wallet_unconfirmed.store(false, Ordering::Release);
                         log_lifecycle(&cfg.data_dir, "capture resumed: raid ended");
                     }
-                    GateTransition::None | GateTransition::SuspendedFrame => {}
+                    GateTransition::None => {}
                 }
             }
 
@@ -1564,30 +1542,12 @@ mod platform {
                     }
                     last_screen_class = Some(screen_opt);
 
-                    // Belt-and-braces raid gate: if raid.started has not landed in logs yet
-                    // (or lands late), suspend on the first non-target frame after a read.
-                    if raid_gate.on_frame_classified(
-                        screen_opt,
-                        had_read.load(Ordering::Acquire),
-                        &cached_raid,
-                    ) == GateTransition::SuspendedFrame
-                    {
-                        session = None;
-                        stability = ScreenStability::new();
-                        last_screen_class = None;
-                        if let Ok(mut st) = status.lock() {
-                            st.raid_suspended = true;
-                        }
-                        log_lifecycle(
-                            &cfg.data_dir,
-                            "capture suspended: raid active (frame gate)",
-                        );
-                        continue;
-                    }
-
                     if let Some(screen) = stability.observe(screen_opt) {
                         let hash = region_hash(&frame, screen);
-                        if stability.should_submit(screen, hash) {
+                        let retry_once = wallet_unconfirmed.swap(false, Ordering::AcqRel)
+                            && wallet_retry_hash != Some(hash);
+                        if stability.should_submit(screen, hash) || retry_once {
+                            wallet_retry_hash = if retry_once { Some(hash) } else { None };
                             stability.mark_submitted(screen, hash);
                             slot.publish(CaptureWorkItem {
                                 screen,
@@ -1829,8 +1789,9 @@ mod tests {
     }
 
     #[test]
-    fn raid_gate_log_and_belt_and_braces_transitions() {
+    fn raid_gate_log_only_never_suspends_on_non_target_frames() {
         let mut gate = RaidGate::new();
+        let mut stability = ScreenStability::new();
         let idle = state::RaidState {
             active: false,
             last_start_ts: None,
@@ -1839,7 +1800,31 @@ mod tests {
         assert_eq!(gate.update_from_log(&idle), GateTransition::None);
         assert!(!gate.is_suspended());
 
-        // Primary log trigger: raid.started suspends until match_over/net.disconnect.
+        // Accepted TRADING read happens.
+        assert_eq!(stability.observe(Some(ScreenKind::Trading)), None);
+        assert_eq!(stability.observe(Some(ScreenKind::Trading)), Some(ScreenKind::Trading));
+        stability.mark_submitted(ScreenKind::Trading, 111);
+
+        // User leaves TRADING for Skills / Character / main menu (None) and Stash.
+        // Capture must NEVER suspend without a log event.
+        for _ in 0..10 {
+            assert_eq!(gate.update_from_log(&idle), GateTransition::None);
+            assert!(!gate.is_suspended());
+            assert_eq!(stability.observe(None), None);
+        }
+        assert_eq!(gate.update_from_log(&idle), GateTransition::None);
+        assert!(!gate.is_suspended());
+        assert_eq!(stability.observe(Some(ScreenKind::Stash)), None);
+        assert_eq!(stability.observe(Some(ScreenKind::Stash)), Some(ScreenKind::Stash));
+
+        // Returning to TRADING produces reads again without any log event.
+        assert_eq!(stability.observe(None), None);
+        assert_eq!(stability.observe(Some(ScreenKind::Trading)), None);
+        assert_eq!(stability.observe(Some(ScreenKind::Trading)), Some(ScreenKind::Trading));
+        assert!(stability.should_submit(ScreenKind::Trading, 222));
+        assert!(!gate.is_suspended());
+
+        // Primary log trigger: raid.started still suspends until match_over/net.disconnect.
         let active = state::RaidState {
             active: true,
             last_start_ts: Some(200),
@@ -1855,35 +1840,6 @@ mod tests {
             last_end_ts: Some(300),
         };
         assert_eq!(gate.update_from_log(&ended), GateTransition::Resumed);
-        assert!(!gate.is_suspended());
-
-        // Belt-and-braces trigger does NOT fire before a read.
-        assert_eq!(gate.on_frame_classified(None, false, &ended), GateTransition::None);
-        // After a read, STASH/TRADING do not suspend.
-        assert_eq!(
-            gate.on_frame_classified(Some(ScreenKind::Trading), true, &ended),
-            GateTransition::None
-        );
-        assert_eq!(
-            gate.on_frame_classified(Some(ScreenKind::Stash), true, &ended),
-            GateTransition::None
-        );
-        // First None frame after a read suspends immediately.
-        assert_eq!(
-            gate.on_frame_classified(None, true, &ended),
-            GateTransition::SuspendedFrame
-        );
-        assert!(gate.is_suspended());
-        // Does not resume on unchanged last_end_ts.
-        assert_eq!(gate.update_from_log(&ended), GateTransition::None);
-        assert!(gate.is_suspended());
-        // Resumes once a newer raid end event arrives.
-        let next_end = state::RaidState {
-            active: false,
-            last_start_ts: Some(400),
-            last_end_ts: Some(500),
-        };
-        assert_eq!(gate.update_from_log(&next_end), GateTransition::Resumed);
         assert!(!gate.is_suspended());
     }
 }

@@ -763,6 +763,7 @@ async function fetchCaptureStatus() {
   if (capturePollInFlight || capturePending) return;
   capturePollInFlight = true;
   try {
+    const prevReadUtc = S?.capture?.last_read_utc || captureStatus?.last_read_utc || null;
     const r = await fetch("/api/capture");
     if (!r.ok) return;
     const data = await r.json();
@@ -772,7 +773,9 @@ async function fetchCaptureStatus() {
       S.capture = data;
       if (data.wallet) S.wallet = data.wallet;
     }
-    if (activeView === "session") {
+    if (data.last_read_utc && data.last_read_utc !== prevReadUtc) {
+      await load();
+    } else if (activeView === "session") {
       renderCaptureSection();
     }
     syncCapturePolling();
@@ -1216,7 +1219,11 @@ function renderPlayerCluster() {
   const byKind = h.parse_errors_by_kind || {};
   const unknownCount = unidentifiedQuests().length;
 
-  const lvHtml = lv != null && lv > 0 ? `<span class="player-level">Level <span class="num">${esc(lv)}</span></span>` : `<span class="player-level muted">Player</span>`;
+  const lvSrc = S.level?.source || "";
+  const lvTip = lvSrc === "capture"
+    ? `Captured from Trading${S.level?.captured_utc ? ` (${fmtTs(S.level.captured_utc)})` : ""}`
+    : (lvSrc === "log" ? "From game logs" : (lvSrc === "manual" ? "Manual" : ""));
+  const lvHtml = lv != null && lv > 0 ? `<span class="player-level"${lvTip ? ` title="${esc(lvTip)}"` : ""}>Level <span class="num">${esc(lv)}</span></span>` : `<span class="player-level muted">Player</span>`;
   const modeHtml = mode ? `<span class="player-mode">${esc(mode)}</span>` : "";
 
   let raidHtml = "";

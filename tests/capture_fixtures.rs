@@ -58,6 +58,7 @@ mod fixture_tests {
         ];
         let expected_lls: [i64; 9] = [2, 2, 1, 1, 1, 2, 2, 2, 1];
         let expected_wallet = (3_884_008u64, 6_256u64, 1_197u64);
+        let expected_level = Some(17i64);
 
         let mut tested = 0usize;
         for fpath in fixtures {
@@ -113,11 +114,19 @@ mod fixture_tests {
                 expected_wallet,
                 if wallet_ok { "OK" } else { "MISS" }
             );
+            let level_ok = parsed.level == expected_level;
             println!(
-                "  SUMMARY: reps {}/9, lls {}/9, wallet {}",
+                "  LEVEL: {:?} (exp {:?}, {})",
+                parsed.level,
+                expected_level,
+                if level_ok { "OK" } else { "MISS" }
+            );
+            println!(
+                "  SUMMARY: reps {}/9, lls {}/9, wallet {}, level {}",
                 rep_ok,
                 ll_ok,
-                if wallet_ok { "OK" } else { "MISS" }
+                if wallet_ok { "OK" } else { "MISS" },
+                if level_ok { "OK" } else { "MISS" }
             );
             assert!(
                 rep_ok >= 7,
@@ -128,6 +137,7 @@ mod fixture_tests {
             assert_eq!(rep_ok, 9, "{}: expected 9/9 exact reps", fpath);
             assert_eq!(ll_ok, 9, "{}: expected 9/9 exact LLs", fpath);
             assert!(wallet_ok, "{}: wallet mismatch: {:?}", fpath, parsed.wallet);
+            assert_eq!(parsed.level, expected_level, "{}: level mismatch", fpath);
 
             // Also verify full-frame 2560x1440 placement (strip at top, dark content below).
             let (fw, fh) = (2560u32, 1440u32);
@@ -160,14 +170,16 @@ mod fixture_tests {
                 .map(|wl| (wl.rub, wl.eur, wl.usd) == expected_wallet)
                 .unwrap_or(false);
             println!(
-                "  1440p embedded: reps {}/9, lls {}/9, wallet {}",
+                "  1440p embedded: reps {}/9, lls {}/9, wallet {}, level {:?}",
                 f_rep_ok,
                 f_ll_ok,
-                if f_wallet_ok { "OK" } else { "MISS" }
+                if f_wallet_ok { "OK" } else { "MISS" },
+                fp.level
             );
             assert_eq!(f_rep_ok, 9, "{} (1440p): rep mismatch", fpath);
             assert_eq!(f_ll_ok, 9, "{} (1440p): ll mismatch", fpath);
             assert!(f_wallet_ok, "{} (1440p): wallet mismatch: {:?}", fpath, fp.wallet);
+            assert_eq!(fp.level, expected_level, "{} (1440p): level mismatch", fpath);
         }
 
         if tested == 0 {

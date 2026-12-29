@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::capture::{CaptureWorkItem, ScreenKind};
-use crate::state::{self, Manual, TraderState, Wallet};
+use crate::state::{self, CapturedLevel, Manual, TraderState, Wallet};
 
 /// Fixed order of traders in EFT's TRADING strip (left to right).
 pub const TRADERS: [&str; 9] = [
@@ -34,6 +34,15 @@ pub const MIN_TRADER_REPS: usize = 7;
 /// Maximum plausible trader reputation value.
 pub const MAX_REP: f64 = 10.0;
 
+/// Minimum valid player character level in EFT.
+pub const MIN_PLAYER_LEVEL: i64 = 1;
+
+/// Maximum valid player character level in EFT.
+pub const MAX_PLAYER_LEVEL: i64 = 79;
+
+/// Exact reason string written to capture.log when a changed wallet lacks two-read confirmation.
+pub const WALLET_NOT_CONFIRMED_REASON: &str = "wallet not confirmed";
+
 #[derive(Clone, Debug)]
 pub struct RecognitionOutcome {
     pub accepted: bool,
@@ -42,6 +51,8 @@ pub struct RecognitionOutcome {
     pub captured_utc: String,
     pub standings_captured_utc: Option<String>,
     pub wallet: Option<Wallet>,
+    pub wallet_unconfirmed: bool,
+    pub level: Option<i64>,
     pub reason: Option<String>,
 }
 
@@ -57,8 +68,55 @@ pub struct TraderReading {
 pub struct ParsedTrading {
     pub traders: Vec<TraderReading>,
     pub wallet: Option<Wallet>,
+    pub level: Option<i64>,
     pub reps_count: usize,
     pub lls_count: usize,
+}
+
+/// Requires two consecutive accepted reads to agree on all three wallet values
+/// exactly before any changed wallet (including the first-ever wallet) is written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WalletConfirmer {
+    pending: Option<(u64, u64, u64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalletConfirm {
+    /// No wallet was parsed in this read; clears any pending candidate.
+    Missing,
+    /// Matches the currently persisted wallet; no write needed; clears pending.
+    Unchanged,
+    /// Changed from persisted wallet and matches previous consecutive accepted read.
+    Confirmed,
+    /// Changed from persisted wallet without two-read agreement; must not write.
+    Unconfirmed,
+}
+
+impl WalletConfirmer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn check(&mut self, current: Option<&Wallet>, candidate: Option<&Wallet>) -> WalletConfirm {
+        let Some(w) = candidate else {
+            self.pending = None;
+            return WalletConfirm::Missing;
+        };
+        let cand = (w.rub, w.eur, w.usd);
+        if let Some(cur) = current {
+            if (cur.rub, cur.eur, cur.usd) == cand {
+                self.pending = None;
+                return WalletConfirm::Unchanged;
+            }
+        }
+        if self.pending == Some(cand) {
+            self.pending = None;
+            WalletConfirm::Confirmed
+        } else {
+            self.pending = Some(cand);
+            WalletConfirm::Unconfirmed
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1050,6 +1108,55 @@ fn clean_digits(s: &str) -> Option<String> {
     }
 }
 
+/// Parse the player's character level (`1..=79`) from the `Current attitude:` row
+/// of the TRADING screen (e.g., `"Current attitude: I LVL 17 0.20"`).
+///
+/// Explicitly ignores any `"Next Loyalty Level"` line and returns `None` when
+/// missing or out of bounds — never guesses.
+pub fn parse_player_level_text(raw: &str) -> Option<i64> {
+    for line in raw.lines() {
+        let low = line.to_ascii_lowercase();
+        if low.contains("next") || low.contains("loyalty") {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for (i, tok) in tokens.iter().enumerate() {
+            let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':');
+            let upper = trimmed.to_ascii_uppercase();
+            // Handle "LVL 17", "LV1 17", "LVI 17", or glued "LVL17" / "LVL:17".
+            let suffix_opt = if let Some(rest) = upper.strip_prefix("LVL") {
+                Some(rest.trim_start_matches(':'))
+            } else if let Some(rest) = upper.strip_prefix("LV1") {
+                Some(rest.trim_start_matches(':'))
+            } else if let Some(rest) = upper.strip_prefix("LVI") {
+                Some(rest.trim_start_matches(':'))
+            } else {
+                None
+            };
+            let Some(suffix) = suffix_opt else {
+                continue;
+            };
+            let cand = if !suffix.is_empty() {
+                suffix
+            } else if let Some(next) = tokens.get(i + 1) {
+                next.trim_matches(|c: char| c == ',' || c == '.')
+            } else {
+                continue;
+            };
+            if let Some(digits) = clean_digits(cand) {
+                if digits.len() <= 2 {
+                    if let Ok(lvl) = digits.parse::<i64>() {
+                        if (MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&lvl) {
+                            return Some(lvl);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Validate that a TRADING strip read yielded at least `MIN_TRADER_REPS` finite reps in `[0, 10]`.
 pub fn validate_trading_reps(readings: &[TraderReading]) -> Result<usize, String> {
     let mut count = 0usize;
@@ -1312,9 +1419,89 @@ fn recognize_bgra_with_engine(
                 None
             };
 
+            // 4. Player character level from the "Current attitude: [LL] LVL <N>" row
+            //    (strictly above the "Next Loyalty Level" row). Locate the bright LL
+            //    badge on that row and crop strictly the "LVL <N>" region immediately
+            //    to its right so neither the badge nor the spent column degrades OCR.
+            //    An unreadable level never blocks the TRADING read.
+            let att_y0 = (layout.strip_y0 as f32 + 132.0 * s).round().max(0.0) as u32;
+            let att_h = (36.0 * s).round().max(18.0) as u32;
+            let att_x0 = (width as f32 * 0.72).round().max(0.0) as u32;
+            let att_x1 = (width as f32 * 0.92).round().min(width as f32) as u32;
+            let level = {
+                let mut badge_right: Option<u32> = None;
+                let y_end = att_y0.saturating_add(att_h).min(height);
+                let min_col_bright = (14.0 * s).round().max(6.0) as u32;
+                let max_inner_gap = (6.0 * s).round().max(3.0) as u32;
+                let mut x = att_x0;
+                let mut in_badge = false;
+                let mut last_bright_x = 0u32;
+                while x < att_x1 {
+                    let mut cnt = 0u32;
+                    for y in att_y0..y_end {
+                        if px_luma(bgra, width, x, y) >= 165 {
+                            cnt += 1;
+                        }
+                    }
+                    if cnt >= min_col_bright {
+                        if !in_badge {
+                            in_badge = true;
+                        }
+                        last_bright_x = x;
+                    } else if in_badge && x.saturating_sub(last_bright_x) > max_inner_gap {
+                        badge_right = Some(last_bright_x);
+                        break;
+                    }
+                    x += 1;
+                }
+                if badge_right.is_none() && in_badge {
+                    badge_right = Some(last_bright_x);
+                }
+
+                let mut parsed_level = None;
+                // Primary: tight crop immediately right of the LL badge ("LVL <N>").
+                if let Some(bx) = badge_right {
+                    let lx0 = bx.saturating_add((3.0 * s).round().max(2.0) as u32).min(width);
+                    let lw = (90.0 * s).round().max(36.0) as u32;
+                    let level_rect = Rect {
+                        x: lx0,
+                        y: att_y0,
+                        w: lw.min(width.saturating_sub(lx0)),
+                        h: att_h,
+                    };
+                    let (lcrop, lcw, lch) =
+                        preprocess_crop_for_ocr(bgra, width, height, level_rect, 4, 20, 70, 210);
+                    if lcw > 0 && lch > 0 {
+                        if let Ok(text) = engine.recognize_bgra(&lcrop, lcw, lch) {
+                            parsed_level = parse_player_level_text(&text);
+                        }
+                    }
+                }
+                // Fallback: full "Current attitude" line (excluding Next Loyalty Level below).
+                if parsed_level.is_none() {
+                    let fb_x0 = (width as f32 * 0.74).round().max(0.0) as u32;
+                    let fb_x1 = (width as f32 * 0.985).round().min(width as f32) as u32;
+                    let level_rect = Rect {
+                        x: fb_x0,
+                        y: att_y0,
+                        w: fb_x1.saturating_sub(fb_x0),
+                        h: att_h,
+                    };
+                    let (lcrop, lcw, lch) =
+                        preprocess_crop_for_ocr(bgra, width, height, level_rect, 3, 18, 70, 210);
+                    if lcw > 0 && lch > 0 {
+                        if let Ok(text) = engine.recognize_bgra(&lcrop, lcw, lch) {
+                            parsed_level = parse_player_level_text(&text);
+                        }
+                    }
+                }
+                parsed_level
+            };
+
             Ok(FrameRead::Trading(ParsedTrading {
                 traders,
                 wallet,
+                level,
                 reps_count,
                 lls_count,
             }))
@@ -1411,6 +1598,19 @@ pub fn apply_trading_to_manual(
     parsed: &ParsedTrading,
     captured_utc: &str,
 ) -> (bool, bool) {
+    let (sc, wc, _lc) = apply_trading_to_manual_full(manual, parsed, captured_utc, true);
+    (sc, wc)
+}
+
+/// Apply a validated TRADING read to `manual`, returning
+/// `(standings_changed, wallet_changed, level_changed)`.
+/// When `write_wallet` is `false`, `manual.wallet` is left untouched.
+pub fn apply_trading_to_manual_full(
+    manual: &mut Manual,
+    parsed: &ParsedTrading,
+    captured_utc: &str,
+    write_wallet: bool,
+) -> (bool, bool, bool) {
     let mut standings_changed = false;
     for r in &parsed.traders {
         // Never touch a trader if neither rep nor ll was read (e.g. locked Ref with None/None).
@@ -1450,13 +1650,43 @@ pub fn apply_trading_to_manual(
         }
     }
 
-    let wallet_changed = if let Some(w) = &parsed.wallet {
-        apply_wallet_to_manual(manual, w, captured_utc)
+    let wallet_changed = if write_wallet {
+        if let Some(w) = &parsed.wallet {
+            apply_wallet_to_manual(manual, w, captured_utc)
+        } else {
+            false
+        }
     } else {
         false
     };
 
-    (standings_changed, wallet_changed)
+    let level_changed = if let Some(lv) = parsed.level {
+        apply_captured_level_to_manual(manual, lv, captured_utc)
+    } else {
+        false
+    };
+
+    (standings_changed, wallet_changed, level_changed)
+}
+
+/// Apply a sanity-checked captured player level (`1..=79`) to `manual.level_captured`.
+/// Returns `true` iff the stored captured level value changed.
+pub fn apply_captured_level_to_manual(
+    manual: &mut Manual,
+    level: i64,
+    captured_utc: &str,
+) -> bool {
+    if !(MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&level) {
+        return false;
+    }
+    let changed = manual.level_captured.as_ref().map(|c| c.value) != Some(level);
+    if changed {
+        manual.level_captured = Some(CapturedLevel {
+            value: level,
+            captured_utc: Some(captured_utc.to_string()),
+        });
+    }
+    changed
 }
 
 /// Apply a validated wallet read to `manual`.
@@ -1492,12 +1722,213 @@ fn summarize_traders(traders: &[TraderReading]) -> String {
         .join(" ")
 }
 
+/// Process an already-parsed TRADING read against `<data_dir>/manual.json` and
+/// `<data_dir>/capture.log` using two-read wallet confirmation.
+pub fn apply_trading_read_to_dir(
+    data_dir: &Path,
+    parsed: &ParsedTrading,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
+    let captured_utc = captured_utc.to_string();
+    if let Err(reason) = validate_trading_reps(&parsed.traders) {
+        append_capture_log(
+            data_dir,
+            &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+        );
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Trading,
+            captured_utc,
+            standings_captured_utc: None,
+            wallet: None,
+            wallet_unconfirmed: false,
+            level: None,
+            reason: Some(reason),
+        };
+    }
+
+    let mut manual = state::load_manual(data_dir);
+    let wallet_check = wallet_confirmer.check(manual.wallet.as_ref(), parsed.wallet.as_ref());
+    let write_wallet = wallet_check == WalletConfirm::Confirmed;
+    let wallet_unconfirmed = wallet_check == WalletConfirm::Unconfirmed;
+
+    let (standings_changed, wallet_changed, level_changed) =
+        apply_trading_to_manual_full(&mut manual, parsed, &captured_utc, write_wallet);
+    let updated = standings_changed || wallet_changed || level_changed;
+    if updated {
+        if let Err(e) = state::save_manual(data_dir, &manual) {
+            let reason = format!("save manual.json failed: {}", e);
+            append_capture_log(
+                data_dir,
+                &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+            );
+            return RecognitionOutcome {
+                accepted: false,
+                updated: false,
+                screen: ScreenKind::Trading,
+                captured_utc,
+                standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                wallet: manual.wallet.clone(),
+                wallet_unconfirmed: false,
+                level: manual.level_captured.as_ref().map(|c| c.value),
+                reason: Some(reason),
+            };
+        }
+    }
+
+    if wallet_unconfirmed {
+        if let Some(w) = &parsed.wallet {
+            append_capture_log(
+                data_dir,
+                &format!(
+                    "{} TRADING DISCARDED reason=\"{}\" candidate=RUB:{},EUR:{},USD:{}",
+                    captured_utc, WALLET_NOT_CONFIRMED_REASON, w.rub, w.eur, w.usd
+                ),
+            );
+        }
+    }
+
+    let level_summary = match parsed.level {
+        Some(lv) if (MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&lv) => format!("level={}", lv),
+        _ => "level=MISSING".to_string(),
+    };
+    let wallet_summary = match (&parsed.wallet, wallet_check) {
+        (Some(w), WalletConfirm::Unconfirmed) => {
+            format!("wallet=UNCONFIRMED(RUB:{},EUR:{},USD:{})", w.rub, w.eur, w.usd)
+        }
+        (Some(w), _) => format!("wallet=RUB:{},EUR:{},USD:{}", w.rub, w.eur, w.usd),
+        (None, _) => "wallet=UNREAD".to_string(),
+    };
+    append_capture_log(
+        data_dir,
+        &format!(
+            "{} TRADING ACCEPTED reps={}/{} lls={}/{} {} changed={} {} {}",
+            captured_utc,
+            parsed.reps_count,
+            TRADERS.len(),
+            parsed.lls_count,
+            TRADERS.len(),
+            level_summary,
+            updated,
+            summarize_traders(&parsed.traders),
+            wallet_summary
+        ),
+    );
+
+    RecognitionOutcome {
+        accepted: true,
+        updated,
+        screen: ScreenKind::Trading,
+        captured_utc,
+        standings_captured_utc: state::latest_standings_captured_utc(&manual),
+        wallet: manual.wallet.clone(),
+        wallet_unconfirmed,
+        level: manual.level_captured.as_ref().map(|c| c.value),
+        reason: if wallet_unconfirmed {
+            Some(WALLET_NOT_CONFIRMED_REASON.to_string())
+        } else {
+            None
+        },
+    }
+}
+
+/// Process an already-parsed STASH wallet read against `<data_dir>/manual.json`
+/// and `<data_dir>/capture.log` using two-read wallet confirmation.
+pub fn apply_stash_read_to_dir(
+    data_dir: &Path,
+    wallet: &Wallet,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
+    let captured_utc = captured_utc.to_string();
+    let mut manual = state::load_manual(data_dir);
+    let wallet_check = wallet_confirmer.check(manual.wallet.as_ref(), Some(wallet));
+    if wallet_check == WalletConfirm::Unconfirmed {
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} STASH DISCARDED reason=\"{}\" candidate=RUB:{},EUR:{},USD:{}",
+                captured_utc, WALLET_NOT_CONFIRMED_REASON, wallet.rub, wallet.eur, wallet.usd
+            ),
+        );
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Stash,
+            captured_utc,
+            standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            wallet: manual.wallet.clone(),
+            wallet_unconfirmed: true,
+            level: manual.level_captured.as_ref().map(|c| c.value),
+            reason: Some(WALLET_NOT_CONFIRMED_REASON.to_string()),
+        };
+    }
+
+    let updated = if wallet_check == WalletConfirm::Confirmed {
+        apply_wallet_to_manual(&mut manual, wallet, &captured_utc)
+    } else {
+        false
+    };
+    if updated {
+        if let Err(e) = state::save_manual(data_dir, &manual) {
+            let reason = format!("save manual.json failed: {}", e);
+            append_capture_log(
+                data_dir,
+                &format!("{} STASH DISCARDED reason=\"{}\"", captured_utc, reason),
+            );
+            return RecognitionOutcome {
+                accepted: false,
+                updated: false,
+                screen: ScreenKind::Stash,
+                captured_utc,
+                standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                wallet: manual.wallet.clone(),
+                wallet_unconfirmed: false,
+                level: manual.level_captured.as_ref().map(|c| c.value),
+                reason: Some(reason),
+            };
+        }
+    }
+
+    append_capture_log(
+        data_dir,
+        &format!(
+            "{} STASH ACCEPTED changed={} wallet=RUB:{},EUR:{},USD:{}",
+            captured_utc, updated, wallet.rub, wallet.eur, wallet.usd
+        ),
+    );
+
+    RecognitionOutcome {
+        accepted: true,
+        updated,
+        screen: ScreenKind::Stash,
+        captured_utc,
+        standings_captured_utc: state::latest_standings_captured_utc(&manual),
+        wallet: manual.wallet.clone(),
+        wallet_unconfirmed: false,
+        level: manual.level_captured.as_ref().map(|c| c.value),
+        reason: None,
+    }
+}
+
+/// Entry point called by tests or single-shot callers without a persistent confirmer.
+pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> RecognitionOutcome {
+    let mut confirmer = WalletConfirmer::new();
+    process_capture_item_with_confirmer(data_dir, item, &mut confirmer)
+}
+
 /// Entry point called by the capture OCR worker thread.
 ///
-/// Validates reads, atomically persists `manual.json` ONLY when values actually
-/// change, and appends one summary line to `<data_dir>/capture.log` for every
-/// accepted or discarded read.
-pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> RecognitionOutcome {
+/// Validates reads, enforces two-read wallet confirmation, atomically persists
+/// `manual.json` ONLY when values actually change, and appends summary lines to
+/// `<data_dir>/capture.log` for every accepted or discarded read.
+pub fn process_capture_item_with_confirmer(
+    data_dir: &Path,
+    item: &CaptureWorkItem,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
     let captured_utc = item.captured_utc.clone();
     match item.screen {
         ScreenKind::Trading => {
@@ -1519,78 +1950,13 @@ pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> Recognit
                         captured_utc,
                         standings_captured_utc: None,
                         wallet: None,
+                        wallet_unconfirmed: false,
+                        level: None,
                         reason: Some(reason),
                     };
                 }
             };
-
-            if let Err(reason) = validate_trading_reps(&parsed.traders) {
-                append_capture_log(
-                    data_dir,
-                    &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
-                );
-                return RecognitionOutcome {
-                    accepted: false,
-                    updated: false,
-                    screen: ScreenKind::Trading,
-                    captured_utc,
-                    standings_captured_utc: None,
-                    wallet: None,
-                    reason: Some(reason),
-                };
-            }
-
-            let mut manual = state::load_manual(data_dir);
-            let (standings_changed, wallet_changed) =
-                apply_trading_to_manual(&mut manual, &parsed, &captured_utc);
-            let updated = standings_changed || wallet_changed;
-            if updated {
-                if let Err(e) = state::save_manual(data_dir, &manual) {
-                    let reason = format!("save manual.json failed: {}", e);
-                    append_capture_log(
-                        data_dir,
-                        &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
-                    );
-                    return RecognitionOutcome {
-                        accepted: false,
-                        updated: false,
-                        screen: ScreenKind::Trading,
-                        captured_utc,
-                        standings_captured_utc: state::latest_standings_captured_utc(&manual),
-                        wallet: manual.wallet.clone(),
-                        reason: Some(reason),
-                    };
-                }
-            }
-
-            let wallet_summary = match &parsed.wallet {
-                Some(w) => format!("wallet=RUB:{},EUR:{},USD:{}", w.rub, w.eur, w.usd),
-                None => "wallet=UNREAD".to_string(),
-            };
-            append_capture_log(
-                data_dir,
-                &format!(
-                    "{} TRADING ACCEPTED reps={}/{} lls={}/{} changed={} {} {}",
-                    captured_utc,
-                    parsed.reps_count,
-                    TRADERS.len(),
-                    parsed.lls_count,
-                    TRADERS.len(),
-                    updated,
-                    summarize_traders(&parsed.traders),
-                    wallet_summary
-                ),
-            );
-
-            RecognitionOutcome {
-                accepted: true,
-                updated,
-                screen: ScreenKind::Trading,
-                captured_utc,
-                standings_captured_utc: state::latest_standings_captured_utc(&manual),
-                wallet: manual.wallet.clone(),
-                reason: None,
-            }
+            apply_trading_read_to_dir(data_dir, &parsed, &captured_utc, wallet_confirmer)
         }
         ScreenKind::Stash => {
             let wallet = match recognize_stash_frame(
@@ -1611,49 +1977,13 @@ pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> Recognit
                         captured_utc,
                         standings_captured_utc: None,
                         wallet: None,
+                        wallet_unconfirmed: false,
+                        level: None,
                         reason: Some(reason),
                     };
                 }
             };
-
-            let mut manual = state::load_manual(data_dir);
-            let updated = apply_wallet_to_manual(&mut manual, &wallet, &captured_utc);
-            if updated {
-                if let Err(e) = state::save_manual(data_dir, &manual) {
-                    let reason = format!("save manual.json failed: {}", e);
-                    append_capture_log(
-                        data_dir,
-                        &format!("{} STASH DISCARDED reason=\"{}\"", captured_utc, reason),
-                    );
-                    return RecognitionOutcome {
-                        accepted: false,
-                        updated: false,
-                        screen: ScreenKind::Stash,
-                        captured_utc,
-                        standings_captured_utc: state::latest_standings_captured_utc(&manual),
-                        wallet: manual.wallet.clone(),
-                        reason: Some(reason),
-                    };
-                }
-            }
-
-            append_capture_log(
-                data_dir,
-                &format!(
-                    "{} STASH ACCEPTED changed={} wallet=RUB:{},EUR:{},USD:{}",
-                    captured_utc, updated, wallet.rub, wallet.eur, wallet.usd
-                ),
-            );
-
-            RecognitionOutcome {
-                accepted: true,
-                updated,
-                screen: ScreenKind::Stash,
-                captured_utc,
-                standings_captured_utc: state::latest_standings_captured_utc(&manual),
-                wallet: manual.wallet.clone(),
-                reason: None,
-            }
+            apply_stash_read_to_dir(data_dir, &wallet, &captured_utc, wallet_confirmer)
         }
     }
 }
@@ -1735,6 +2065,7 @@ mod tests {
                 TraderReading { trader: "Ref".into(), ll: Some(1), rep: None, locked: true },
             ],
             wallet: Some(Wallet { rub: 100, eur: 20, usd: 5, captured_utc: None }),
+            level: Some(17),
             reps_count: 1,
             lls_count: 1,
         };
@@ -1747,14 +2078,216 @@ mod tests {
         let rf = manual.trader_state.get("Ref").unwrap();
         assert_eq!(rf.ll, Some(1));
         assert_eq!(rf.rep, None);
+        assert_eq!(
+            manual.level_captured.as_ref().map(|c| (c.value, c.captured_utc.as_deref())),
+            Some((17, Some("2026-12-28T01:00:00Z")))
+        );
 
         // Re-applying identical values reports NO change.
-        let (sc2, wc2) = apply_trading_to_manual(&mut manual, &parsed, "2026-12-28T02:00:00Z");
-        assert!(!sc2 && !wc2);
+        let (sc2, wc2, lc2) = apply_trading_to_manual_full(&mut manual, &parsed, "2026-12-28T02:00:00Z", true);
+        assert!(!sc2 && !wc2 && !lc2);
         assert_eq!(
             manual.trader_state.get("Prapor").unwrap().captured_utc.as_deref(),
             Some("2026-12-28T01:00:00Z")
         );
+    }
+
+    #[test]
+    fn parse_player_level_checks_bounds_and_ignores_next_ll() {
+        assert_eq!(parse_player_level_text("Current attitude: I LVL 17 0.20 616.7k (spent)"), Some(17));
+        assert_eq!(parse_player_level_text("Current attitude: LVL 1"), Some(1));
+        assert_eq!(parse_player_level_text("Current attitude: LVL 79"), Some(79));
+        assert_eq!(parse_player_level_text("Current attitude: LVL17"), Some(17));
+        assert_eq!(parse_player_level_text("Current attitude: LVL:17"), Some(17));
+        assert_eq!(parse_player_level_text("Current attitude: LV1 17"), Some(17));
+        assert_eq!(parse_player_level_text("Current attitude: LVL 0"), None);
+        assert_eq!(parse_player_level_text("Current attitude: LVL 80"), None);
+        assert_eq!(parse_player_level_text("Current attitude: LVL 170"), None);
+        assert_eq!(parse_player_level_text("Next Loyalty Level: II LVL 7 0.60"), None);
+        assert_eq!(parse_player_level_text("Current attitude: garbage"), None);
+        assert_eq!(parse_player_level_text(""), None);
+    }
+
+    #[test]
+    fn wallet_confirmer_6952_6_6952_never_writes_6_and_requires_two_reads_for_first_and_change() {
+        let dir = std::env::temp_dir().join(format!("eft-hq-wallet-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mk_wallet = |rub, eur, usd| Wallet {
+            rub,
+            eur,
+            usd,
+            captured_utc: None,
+        };
+        let mk_trading = |wallet: Option<Wallet>, level: Option<i64>| ParsedTrading {
+            traders: TRADERS
+                .iter()
+                .take(8)
+                .map(|&name| TraderReading {
+                    trader: name.to_string(),
+                    ll: Some(2),
+                    rep: Some(0.60),
+                    locked: false,
+                })
+                .collect(),
+            wallet,
+            level,
+            reps_count: 8,
+            lls_count: 8,
+        };
+
+        let mut confirmer = WalletConfirmer::new();
+        let w_6952 = mk_wallet(3_884_008, 6952, 1197);
+        let w_6 = mk_wallet(3_884_008, 6, 1197);
+        let w_6256 = mk_wallet(3_884_008, 6256, 1197);
+
+        // First-ever wallet (no prior value) needs two consecutive agreeing reads.
+        let r1 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:00Z", &mut confirmer);
+        assert!(r1.accepted);
+        assert!(r1.wallet_unconfirmed);
+        assert_eq!(state::load_manual(&dir).wallet, None);
+
+        // Second consecutive read confirms 6952 and writes it.
+        let r2 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:02Z", &mut confirmer);
+        assert!(r2.accepted);
+        assert!(!r2.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((3_884_008, 6952, 1197))
+        );
+
+        // Regression sequence: 6952 -> 6 -> 6952 must NEVER write 6.
+        let r3 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:04Z", &mut confirmer);
+        assert!(r3.accepted && !r3.wallet_unconfirmed && !r3.updated);
+
+        let r4 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6.clone()), Some(17)), "2026-12-28T01:00:06Z", &mut confirmer);
+        assert!(r4.accepted && r4.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| w.eur),
+            Some(6952),
+            "single EUR:6 read must NOT overwrite EUR:6952"
+        );
+
+        let r5 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:08Z", &mut confirmer);
+        assert!(r5.accepted && !r5.wallet_unconfirmed && !r5.updated);
+        assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
+
+        // Repeating 6 once more still must NOT write (pending was cleared by 6952).
+        let r6 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6.clone()), Some(17)), "2026-12-28T01:00:10Z", &mut confirmer);
+        assert!(r6.wallet_unconfirmed);
+        assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
+
+        // Missing wallet between two identical changed reads must NOT confirm.
+        let r7 = apply_trading_read_to_dir(&dir, &mk_trading(None, None), "2026-12-28T01:00:12Z", &mut confirmer);
+        assert!(r7.accepted);
+        let r8 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6.clone()), None), "2026-12-28T01:00:14Z", &mut confirmer);
+        assert!(r8.wallet_unconfirmed);
+        assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
+
+        // Legitimate change confirmed by two consecutive reads (6256 -> 6256) IS written.
+        let r9 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:16Z", &mut confirmer);
+        assert!(r9.wallet_unconfirmed);
+        assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
+        let r10 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:18Z", &mut confirmer);
+        assert!(!r10.wallet_unconfirmed && r10.updated);
+        assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6256));
+
+        // Stash path uses the exact same rule.
+        let s1 = apply_stash_read_to_dir(&dir, &w_6, "2026-12-28T01:00:20Z", &mut confirmer);
+        assert!(!s1.accepted && s1.wallet_unconfirmed && !s1.updated);
+        assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6256));
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("TRADING DISCARDED reason=\"wallet not confirmed\""));
+        assert!(log.contains("STASH DISCARDED reason=\"wallet not confirmed\""));
+        assert!(log.contains("level=17"));
+        assert!(log.contains("level=MISSING"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trading_read_with_missing_level_still_writes_standings_and_wallet() {
+        let dir = std::env::temp_dir().join(format!("eft-hq-missing-lvl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let parsed = ParsedTrading {
+            traders: TRADERS
+                .iter()
+                .take(8)
+                .map(|&name| TraderReading {
+                    trader: name.to_string(),
+                    ll: Some(2),
+                    rep: Some(0.55),
+                    locked: false,
+                })
+                .collect(),
+            wallet: Some(Wallet { rub: 500, eur: 10, usd: 2, captured_utc: None }),
+            level: None,
+            reps_count: 8,
+            lls_count: 8,
+        };
+        let mut confirmer = WalletConfirmer::new();
+        let r1 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-28T01:00:00Z", &mut confirmer);
+        assert!(r1.accepted && r1.updated);
+        let r2 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-28T01:00:02Z", &mut confirmer);
+        assert!(r2.accepted && r2.updated);
+
+        let manual = state::load_manual(&dir);
+        assert_eq!(manual.trader_state.len(), 8);
+        assert_eq!(manual.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((500, 10, 2)));
+        assert_eq!(manual.level_captured, None);
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("level=MISSING"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_level_picks_newest_of_log_captured_and_manual() {
+        use crate::meta::Meta;
+        use crate::parser::Event;
+        use crate::state::{build_snapshot, Cursor};
+        use serde_json::json;
+
+        let mk_ev = |ts: i64, lv: i64| Event {
+            id: format!("ev-{}", ts),
+            v: 1,
+            ts,
+            kind: "level.observed".into(),
+            session: Some("s1".into()),
+            data: json!({ "level": lv }),
+        };
+
+        let mut manual = Manual {
+            level: Some(16),
+            level_updated_utc: Some("2026-12-28T10:00:00Z".into()),
+            level_captured: Some(CapturedLevel {
+                value: 17,
+                captured_utc: Some("2026-12-28T11:00:00Z".into()),
+            }),
+            ..Default::default()
+        };
+        let log_old = vec![mk_ev(crate::timeutil::parse_iso("2026-12-28T09:00:00Z").unwrap(), 15)];
+        let snap1 = build_snapshot(&log_old, &manual, &Meta::default(), &Cursor::default());
+        assert_eq!(snap1["level"]["value"], 17);
+        assert_eq!(snap1["level"]["source"], "capture");
+
+        // Newer log observation wins.
+        let log_new = vec![mk_ev(crate::timeutil::parse_iso("2026-12-28T12:00:00Z").unwrap(), 18)];
+        let snap2 = build_snapshot(&log_new, &manual, &Meta::default(), &Cursor::default());
+        assert_eq!(snap2["level"]["value"], 18);
+        assert_eq!(snap2["level"]["source"], "log");
+
+        // Newer manual override wins.
+        manual.level = Some(19);
+        manual.level_updated_utc = Some("2026-12-28T13:00:00Z".into());
+        let snap3 = build_snapshot(&log_new, &manual, &Meta::default(), &Cursor::default());
+        assert_eq!(snap3["level"]["value"], 19);
+        assert_eq!(snap3["level"]["source"], "manual");
     }
 
     #[test]

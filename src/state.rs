@@ -336,12 +336,21 @@ pub struct Wallet {
     pub captured_utc: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct CapturedLevel {
+    pub value: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_utc: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Manual {
     #[serde(default)]
     pub level: Option<i64>,
     #[serde(default)]
     pub level_updated_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_captured: Option<CapturedLevel>,
     #[serde(default)]
     pub need_rep: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -869,14 +878,22 @@ pub fn build_snapshot_with_anchors(
     let mut acc: HashMap<String, QuestAcc> = HashMap::new();
     let mut daily_events: Vec<&Event> = Vec::new();
     let mut mode: Option<String> = None;
-    let mut level_log: Option<i64> = None;
+    let mut level_log: Option<(i64, i64)> = None;
     let mut last_event_ts = 0i64;
     for e in events {
         last_event_ts = last_event_ts.max(e.ts);
         match e.kind.as_str() {
             "session.mode" => mode = e.data.get("mode").and_then(|v| v.as_str()).map(|s| s.to_string()),
             "level.observed" => {
-                level_log = Some(level_log.unwrap_or(0).max(e.data.get("level").and_then(|v| v.as_i64()).unwrap_or(0)))
+                if let Some(lv) = e.data.get("level").and_then(|v| v.as_i64()) {
+                    if lv > 0 {
+                        level_log = match level_log {
+                            Some((prev_lv, prev_ts)) if prev_ts > e.ts => Some((prev_lv, prev_ts)),
+                            Some((prev_lv, prev_ts)) if prev_ts == e.ts => Some((prev_lv.max(lv), prev_ts)),
+                            _ => Some((lv, e.ts)),
+                        };
+                    }
+                }
             }
             "quest.started" | "quest.failed" | "quest.finished" => {
                 if let Some(q) = e.data.get("quest").and_then(|v| v.as_str()) {
@@ -1257,12 +1274,37 @@ pub fn build_snapshot_with_anchors(
         quest_list.push(Value::Object(q));
     }
 
-    // Player level (used by rep toggles, horizon H(gate, L), and hard level gates).
-    let level = match (manual.level, level_log) {
-        (Some(ml), Some(ll)) if ll > ml => (ll, "log"),
-        (Some(ml), _) => (ml, "manual"),
-        (None, Some(ll)) => (ll, "log"),
-        _ => (0, "none"),
+    // Player level: newest of (log level.observed, captured level, manual level).
+    let level = {
+        let mut candidates: Vec<(i64, i64, u8, &'static str, Option<String>)> = Vec::new();
+        if let Some((ll, lts)) = level_log {
+            candidates.push((ll, lts, 0, "log", None));
+        }
+        if let Some(ml) = manual.level {
+            if ml > 0 {
+                let mts = manual
+                    .level_updated_utc
+                    .as_deref()
+                    .and_then(timeutil::parse_iso)
+                    .unwrap_or(0);
+                candidates.push((ml, mts, 1, "manual", manual.level_updated_utc.clone()));
+            }
+        }
+        if let Some(cl) = &manual.level_captured {
+            if (1..=79).contains(&cl.value) {
+                let cts = cl
+                    .captured_utc
+                    .as_deref()
+                    .and_then(timeutil::parse_iso)
+                    .unwrap_or(0);
+                candidates.push((cl.value, cts, 2, "capture", cl.captured_utc.clone()));
+            }
+        }
+        candidates
+            .into_iter()
+            .max_by_key(|&(val, ts, rank, _, _)| (ts, rank, val))
+            .map(|(val, _, _, src, ts)| (val, src, ts))
+            .unwrap_or((0, "none", None))
     };
     let player_level = level.0;
 
@@ -1935,11 +1977,15 @@ pub fn build_snapshot_with_anchors(
         .collect();
 
     let standings_captured_utc = latest_standings_captured_utc(manual);
+    let level_json = match &level.2 {
+        Some(ts) if level.1 == "capture" => json!({"value": level.0, "source": level.1, "captured_utc": ts}),
+        _ => json!({"value": level.0, "source": level.1}),
+    };
     let mut snap = json!({
         "v": 1,
         "generated_utc": timeutil::iso(timeutil::now()),
         "mode": mode,
-        "level": {"value": level.0, "source": level.1},
+        "level": level_json,
         "wallet": manual.wallet,
         "standings_captured_utc": standings_captured_utc,
         "quests": quest_list,
