@@ -65,6 +65,8 @@ pub enum ScreenKind {
     Hideout,
     #[serde(rename = "STASH")]
     Stash,
+    #[serde(rename = "CHARACTER")]
+    Character,
 }
 
 impl ScreenKind {
@@ -75,6 +77,7 @@ impl ScreenKind {
             ScreenKind::TaskDetail => "TASK_DETAIL",
             ScreenKind::Hideout => "HIDEOUT",
             ScreenKind::Stash => "STASH",
+            ScreenKind::Character => "CHARACTER",
         }
     }
 }
@@ -965,8 +968,8 @@ pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
             // Bottom station-cards bar so scrolling the overview bar triggers re-OCR.
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965, 128, 12);
         }
-        ScreenKind::Stash => {
-            // Top-right currency totals band on stash screen
+        ScreenKind::Stash | ScreenKind::Character => {
+            // Top-right currency totals band on stash / character screen
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.70, 0.99, 0.03, 0.14, 96, 16);
         }
     }

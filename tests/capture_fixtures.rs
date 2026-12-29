@@ -128,12 +128,6 @@ mod fixture_tests {
                 if wallet_ok { "OK" } else { "MISS" },
                 if level_ok { "OK" } else { "MISS" }
             );
-            assert!(
-                rep_ok >= 7,
-                "{}: expected >= 7/9 exact reps, got {}/9",
-                fpath,
-                rep_ok
-            );
             assert_eq!(rep_ok, 9, "{}: expected 9/9 exact reps", fpath);
             assert_eq!(ll_ok, 9, "{}: expected 9/9 exact LLs", fpath);
             assert!(wallet_ok, "{}: wallet mismatch: {:?}", fpath, parsed.wallet);
@@ -647,6 +641,327 @@ mod fixture_tests {
             manual.hideout_statuses.get("Cultist Circle").map(|s| s.status.as_str()),
             Some(HIDEOUT_STATUS_LOCKED)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Cross-platform v2.2.2 mosaic integration fixtures (do not require gitignored PNGs).
+mod mosaic_v222_tests {
+    use eft_hq::capture::ScreenKind;
+    use eft_hq::recognition::{
+        apply_character_wallet_read_to_dir, apply_single_trader_read_to_dir,
+        apply_stash_partial_read_to_dir_with_ocr, apply_trading_read_to_dir, ParsedTrading,
+        PartialWallet, TraderReading, WalletConfirmer, TRADERS, WALLET_SUSPECTED_TRUNCATION_REASON,
+    };
+    use eft_hq::state::{self, Manual, TraderState, Wallet};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "eft-hq-mosaic-{}-{}-{}",
+            label,
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn seed_all_nine_traders_and_wallet(dir: &std::path::Path) {
+        let mut manual = Manual::default();
+        for (i, &name) in TRADERS.iter().enumerate() {
+            manual.trader_state.insert(
+                name.to_string(),
+                TraderState {
+                    ll: Some(2),
+                    rep: Some(0.20 + i as f64 * 0.05),
+                    captured_utc: Some("2026-12-29T18:00:00Z".into()),
+                },
+            );
+        }
+        manual.wallet = Some(Wallet {
+            rub: 5_117_600,
+            eur: 6_960,
+            usd: 2_254,
+            captured_utc: Some("2026-12-29T18:44:28Z".into()),
+        });
+        state::save_manual(dir, &manual).unwrap();
+    }
+
+    #[test]
+    fn mosaic_three_of_nine_with_clean_wallet_writes_wallet_and_three_traders_only() {
+        let dir = temp_dir("3of9-clean-wallet");
+        seed_all_nine_traders_and_wallet(&dir);
+
+        let parsed = ParsedTrading {
+            traders: vec![
+                TraderReading { trader: "Prapor".into(), ll: Some(2), rep: Some(0.90), locked: false },
+                TraderReading { trader: "Therapist".into(), ll: Some(2), rep: Some(0.80), locked: false },
+                TraderReading { trader: "Skier".into(), ll: Some(1), rep: Some(0.35), locked: false },
+            ],
+            wallet: Some(Wallet {
+                rub: 5_250_000,
+                eur: 7_000,
+                usd: 2_300,
+                captured_utc: None,
+            }),
+            wallet_raw_ocr: Some("P 5 250 000 e 7 000 s 2 300".into()),
+            level: None,
+            reps_count: 3,
+            lls_count: 3,
+        };
+
+        let mut wc = WalletConfirmer::new();
+        // Read 1 writes the 3 legible traders immediately; wallet awaits confirmation.
+        let r1 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T20:23:15Z", &mut wc);
+        assert!(r1.accepted && r1.updated && r1.wallet_unconfirmed);
+        let m1 = state::load_manual(&dir);
+        assert_eq!(m1.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_117_600, 6_960, 2_254)));
+        assert_eq!(m1.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T18:44:28Z"));
+        assert_eq!(m1.trader_state.get("Prapor").unwrap().rep, Some(0.90));
+        assert_eq!(m1.trader_state.get("Prapor").unwrap().captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
+        assert_eq!(m1.trader_state.get("Therapist").unwrap().rep, Some(0.80));
+        assert_eq!(m1.trader_state.get("Therapist").unwrap().captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
+        assert_eq!(m1.trader_state.get("Skier").unwrap().rep, Some(0.35));
+        assert_eq!(m1.trader_state.get("Skier").unwrap().captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
+
+        // Read 2 confirms the clean wallet while leaving the 6 unparsed traders untouched.
+        let r2 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T20:23:17Z", &mut wc);
+        assert!(r2.accepted && r2.updated && !r2.wallet_unconfirmed);
+        let m2 = state::load_manual(&dir);
+        assert_eq!(m2.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_250_000, 7_000, 2_300)));
+        assert_eq!(m2.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T20:23:17Z"));
+
+        for (i, &name) in TRADERS.iter().enumerate() {
+            let ts = m2.trader_state.get(name).unwrap();
+            if matches!(name, "Prapor" | "Therapist" | "Skier") {
+                assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
+            } else {
+                assert_eq!(ts.rep, Some(0.20 + i as f64 * 0.05));
+                assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T18:00:00Z"));
+            }
+        }
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("TRADING ACCEPTED reps=3/9"));
+        assert!(log.contains("standings_changed=true"));
+        assert!(log.contains("wallet_changed=true"));
+        assert!(!log.contains("minimum 7 required"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mosaic_nine_of_nine_with_corrupt_wallet_writes_standings_only() {
+        let dir = temp_dir("9of9-corrupt-wallet");
+        seed_all_nine_traders_and_wallet(&dir);
+
+        let parsed = ParsedTrading {
+            traders: TRADERS
+                .iter()
+                .enumerate()
+                .map(|(i, &name)| TraderReading {
+                    trader: name.to_string(),
+                    ll: Some(3),
+                    rep: Some(0.50 + i as f64 * 0.05),
+                    locked: false,
+                })
+                .collect(),
+            // Truncated RUB (5_117) and EUR (6) plus truncated USD (2) must all be rejected.
+            wallet: Some(Wallet { rub: 5_117, eur: 6, usd: 2, captured_utc: None }),
+            wallet_raw_ocr: Some("P 5 117 e 6 s 2".into()),
+            level: None,
+            reps_count: 9,
+            lls_count: 9,
+        };
+
+        let mut wc = WalletConfirmer::new();
+        for ts in ["2026-12-29T20:24:00Z", "2026-12-29T20:24:02Z"] {
+            let out = apply_trading_read_to_dir(&dir, &parsed, ts, &mut wc);
+            assert!(out.accepted);
+            assert!(!out.wallet_unconfirmed);
+            assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
+        }
+
+        let m = state::load_manual(&dir);
+        // Wallet completely untouched.
+        assert_eq!(m.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_117_600, 6_960, 2_254)));
+        assert_eq!(m.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T18:44:28Z"));
+        // All 9 standings updated to frame 1's timestamp.
+        for (i, &name) in TRADERS.iter().enumerate() {
+            let ts = m.trader_state.get(name).unwrap();
+            assert_eq!(ts.ll, Some(3));
+            assert_eq!(ts.rep, Some(0.50 + i as f64 * 0.05));
+            assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T20:24:00Z"));
+        }
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("TRADING ACCEPTED reps=9/9"));
+        assert!(log.contains("standings_changed=true wallet_changed=false"));
+        assert!(log.contains("suspected truncation"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mosaic_single_trader_screen_updates_only_that_trader() {
+        let dir = temp_dir("single-trader");
+        seed_all_nine_traders_and_wallet(&dir);
+
+        let reading = TraderReading {
+            trader: "Therapist".into(),
+            ll: Some(3),
+            rep: Some(0.80),
+            locked: false,
+        };
+        let mut wc = WalletConfirmer::new();
+        let out = apply_single_trader_read_to_dir(
+            &dir,
+            &reading,
+            None,
+            None,
+            None,
+            "2026-12-29T20:25:00Z",
+            &mut wc,
+        );
+        assert!(out.accepted && out.updated);
+
+        let m = state::load_manual(&dir);
+        let th = m.trader_state.get("Therapist").unwrap();
+        assert_eq!(th.ll, Some(3));
+        assert_eq!(th.rep, Some(0.80));
+        assert_eq!(th.captured_utc.as_deref(), Some("2026-12-29T20:25:00Z"));
+
+        // Every other trader and wallet stays untouched with original timestamps.
+        for (i, &name) in TRADERS.iter().enumerate() {
+            if name == "Therapist" {
+                continue;
+            }
+            let ts = m.trader_state.get(name).unwrap();
+            assert_eq!(ts.ll, Some(2));
+            assert_eq!(ts.rep, Some(0.20 + i as f64 * 0.05));
+            assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T18:00:00Z"));
+        }
+        assert_eq!(m.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T18:44:28Z"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mosaic_character_screen_wallet_updates_with_zero_traders() {
+        let dir = temp_dir("character-wallet");
+        // Start with existing wallet and ZERO trader entries.
+        let mut manual = Manual::default();
+        manual.wallet = Some(Wallet {
+            rub: 5_117_600,
+            eur: 6_960,
+            usd: 2_254,
+            captured_utc: Some("2026-12-29T18:44:28Z".into()),
+        });
+        state::save_manual(&dir, &manual).unwrap();
+
+        let partial = PartialWallet {
+            rub: Some(5_400_000),
+            eur: Some(6_960),
+            usd: Some(2_400),
+        };
+        let mut wc = WalletConfirmer::new();
+        let o1 = apply_character_wallet_read_to_dir(
+            &dir,
+            &partial,
+            Some("P 5 400 000 e 6 960 s 2 400"),
+            "2026-12-29T20:26:00Z",
+            &mut wc,
+        );
+        assert!(!o1.accepted && o1.wallet_unconfirmed && !o1.updated);
+        assert_eq!(o1.screen, ScreenKind::Character);
+
+        let o2 = apply_character_wallet_read_to_dir(
+            &dir,
+            &partial,
+            Some("P 5 400 000 e 6 960 s 2 400"),
+            "2026-12-29T20:26:02Z",
+            &mut wc,
+        );
+        assert!(o2.accepted && o2.updated && !o2.wallet_unconfirmed);
+        let m = state::load_manual(&dir);
+        assert!(m.trader_state.is_empty());
+        assert_eq!(m.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_400_000, 6_960, 2_400)));
+        assert_eq!(m.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T20:26:02Z"));
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("CHARACTER ACCEPTED"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mosaic_zero_of_nine_with_clean_wallet_and_stash_still_update_independently() {
+        let dir = temp_dir("0of9-clean-wallet");
+        seed_all_nine_traders_and_wallet(&dir);
+
+        let zero_reps = ParsedTrading {
+            traders: Vec::new(),
+            wallet: Some(Wallet {
+                rub: 5_300_000,
+                eur: 6_960,
+                usd: 2_254,
+                captured_utc: None,
+            }),
+            wallet_raw_ocr: Some("P 5 300 000 e 6 960 s 2 254".into()),
+            level: None,
+            reps_count: 0,
+            lls_count: 0,
+        };
+        let mut wc = WalletConfirmer::new();
+        let r1 = apply_trading_read_to_dir(&dir, &zero_reps, "2026-12-29T20:27:00Z", &mut wc);
+        assert!(!r1.accepted && r1.wallet_unconfirmed && !r1.updated);
+        let r2 = apply_trading_read_to_dir(&dir, &zero_reps, "2026-12-29T20:27:02Z", &mut wc);
+        assert!(r2.accepted && r2.updated && !r2.wallet_unconfirmed);
+
+        let m = state::load_manual(&dir);
+        assert_eq!(m.wallet.as_ref().map(|w| w.rub), Some(5_300_000));
+        assert_eq!(m.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T20:27:02Z"));
+        for &name in &TRADERS {
+            assert_eq!(
+                m.trader_state.get(name).unwrap().captured_utc.as_deref(),
+                Some("2026-12-29T18:00:00Z")
+            );
+        }
+
+        // Stash screen partial currency update (RUB only) preserves EUR & USD.
+        let p_rub = PartialWallet { rub: Some(5_310_000), eur: None, usd: None };
+        let _ = apply_stash_partial_read_to_dir_with_ocr(&dir, &p_rub, Some("P 5 310 000"), "2026-12-29T20:27:04Z", &mut wc);
+        let s2 = apply_stash_partial_read_to_dir_with_ocr(&dir, &p_rub, Some("P 5 310 000"), "2026-12-29T20:27:06Z", &mut wc);
+        assert!(s2.accepted && s2.updated);
+        let m2 = state::load_manual(&dir);
+        assert_eq!(m2.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_310_000, 6_960, 2_254)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mosaic_level_updates_independently_of_standings_and_wallet() {
+        let dir = temp_dir("level-independent");
+        seed_all_nine_traders_and_wallet(&dir);
+
+        let level_only = ParsedTrading {
+            traders: Vec::new(),
+            wallet: None,
+            wallet_raw_ocr: None,
+            level: Some(21),
+            reps_count: 0,
+            lls_count: 0,
+        };
+        let mut wc = WalletConfirmer::new();
+        let out = apply_trading_read_to_dir(&dir, &level_only, "2026-12-29T20:28:00Z", &mut wc);
+        assert!(out.accepted && out.updated);
+        assert_eq!(out.level, Some(21));
+
+        let m = state::load_manual(&dir);
+        assert_eq!(m.level_captured.as_ref().map(|c| c.value), Some(21));
+        assert_eq!(m.level_captured.as_ref().and_then(|c| c.captured_utc.as_deref()), Some("2026-12-29T20:28:00Z"));
+        assert_eq!(m.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T18:44:28Z"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

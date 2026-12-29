@@ -30,9 +30,6 @@ pub const TRADERS: [&str; 9] = [
     "Ref",
 ];
 
-/// Minimum number of trader reps required to accept a TRADING strip read.
-pub const MIN_TRADER_REPS: usize = 7;
-
 /// Maximum plausible trader reputation value.
 pub const MAX_REP: f64 = 10.0;
 
@@ -1774,26 +1771,39 @@ pub fn parse_player_level_text(raw: &str) -> Option<i64> {
     None
 }
 
-/// Validate that a TRADING strip read yielded at least `MIN_TRADER_REPS` finite reps in `[0, 10]`.
-pub fn validate_trading_reps(readings: &[TraderReading]) -> Result<usize, String> {
-    let mut count = 0usize;
+/// Validate a single trader reputation value (finite and in `[0.0, MAX_REP]`).
+pub fn is_valid_rep_value(rep: f64) -> bool {
+    rep.is_finite() && (0.0..=MAX_REP).contains(&rep)
+}
+
+/// Validate a single trader loyalty level (`1..=4`).
+pub fn is_valid_ll_value(ll: i64) -> bool {
+    (1..=4).contains(&ll)
+}
+
+/// Partition trader readings into valid and invalid entries on a per-trader basis.
+/// Never rejects a frame due to low trader count or another trader's bad value.
+pub fn partition_valid_trader_readings(
+    readings: &[TraderReading],
+) -> (Vec<TraderReading>, Vec<(TraderReading, String)>) {
+    let mut valid = Vec::new();
+    let mut invalid = Vec::new();
     for r in readings {
         if let Some(rep) = r.rep {
-            if !rep.is_finite() || !(0.0..=MAX_REP).contains(&rep) {
-                return Err(format!("invalid rep for {}: {}", r.trader, rep));
+            if !is_valid_rep_value(rep) {
+                invalid.push((r.clone(), format!("invalid rep for {}: {}", r.trader, rep)));
+                continue;
             }
-            count += 1;
         }
+        if let Some(ll) = r.ll {
+            if !is_valid_ll_value(ll) {
+                invalid.push((r.clone(), format!("invalid ll for {}: {}", r.trader, ll)));
+                continue;
+            }
+        }
+        valid.push(r.clone());
     }
-    if count < MIN_TRADER_REPS {
-        return Err(format!(
-            "only {}/{} trader reps parsed (minimum {} required)",
-            count,
-            TRADERS.len(),
-            MIN_TRADER_REPS
-        ));
-    }
-    Ok(count)
+    (valid, invalid)
 }
 
 // ---------- Quest title & trader text parsing (pure, cross-platform) ----------
@@ -3361,10 +3371,11 @@ fn recognize_bgra_with_engine(
                 raw_ocr,
             }))
         }
-        ScreenKind::Stash => {
-            // STASH screen currency totals live in the top-right band (position varies
-            // slightly by resolution/aspect ratio, so scan a widened proportional ROI
-            // reaching all the way to the top and right edges).
+        ScreenKind::Stash | ScreenKind::Character => {
+            // STASH and CHARACTER screen currency totals live in the top-right band
+            // (position varies slightly by resolution/aspect ratio, so scan a widened
+            // proportional ROI reaching all the way to the top and right edges).
+            let label = screen.as_str();
             let rx = ((width as u64) * 55 / 100) as u32;
             let ry = 0;
             let rw = width.saturating_sub(rx);
@@ -3374,7 +3385,10 @@ fn recognize_bgra_with_engine(
             let rect = Rect { x: rx, y: ry, w: rw, h: rh };
             let (crop, cw, ch) = preprocess_crop_for_ocr(bgra, width, height, rect, 2, 16, 70, 210);
             if cw == 0 || ch == 0 {
-                return Err(RecognizeError::discard("empty STASH wallet ROI", None));
+                return Err(RecognizeError::discard(
+                    format!("empty {} wallet ROI", label),
+                    None,
+                ));
             }
             let text = engine
                 .recognize_bgra(&crop, cw, ch)
@@ -3382,7 +3396,7 @@ fn recognize_bgra_with_engine(
             let partial = parse_wallet_partial_text(&text);
             if partial.is_empty() {
                 return Err(RecognizeError::discard(
-                    "could not parse RUB/EUR/USD wallet totals from STASH region",
+                    format!("could not parse RUB/EUR/USD wallet totals from {} region", label),
                     Some(text.clone()),
                 ));
             }
@@ -3410,12 +3424,22 @@ fn recognize_trading_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result
 }
 
 #[cfg(windows)]
-fn recognize_stash_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result<(PartialWallet, Option<String>), RecognizeError> {
+fn recognize_wallet_only_frame_inner(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    screen: ScreenKind,
+) -> Result<(PartialWallet, Option<String>), RecognizeError> {
     let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
-    match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Stash, &engine)? {
+    match recognize_bgra_with_engine(width, height, bgra, screen, &engine)? {
         FrameRead::Stash(w, raw_ocr) => Ok((w, raw_ocr)),
         _ => unreachable!(),
     }
+}
+
+#[cfg(windows)]
+fn recognize_stash_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result<(PartialWallet, Option<String>), RecognizeError> {
+    recognize_wallet_only_frame_inner(width, height, bgra, ScreenKind::Stash)
 }
 
 #[cfg(windows)]
@@ -3446,6 +3470,16 @@ fn recognize_tasks_list_frame_inner(
 
 #[cfg(not(windows))]
 fn recognize_trading_frame_inner(_width: u32, _height: u32, _bgra: &[u8]) -> Result<ParsedTrading, RecognizeError> {
+    Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
+}
+
+#[cfg(not(windows))]
+fn recognize_wallet_only_frame_inner(
+    _width: u32,
+    _height: u32,
+    _bgra: &[u8],
+    _screen: ScreenKind,
+) -> Result<(PartialWallet, Option<String>), RecognizeError> {
     Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
 }
 
@@ -3731,6 +3765,17 @@ pub fn apply_trading_to_manual_full(
         if r.rep.is_none() && r.ll.is_none() {
             continue;
         }
+        // Per-trader defense-in-depth bounds check: skip only the bad reading.
+        if let Some(rep) = r.rep {
+            if !is_valid_rep_value(rep) {
+                continue;
+            }
+        }
+        if let Some(ll) = r.ll {
+            if !is_valid_ll_value(ll) {
+                continue;
+            }
+        }
         let existing_key = manual
             .trader_state
             .keys()
@@ -4004,55 +4049,120 @@ fn summarize_traders(traders: &[TraderReading]) -> String {
         .join(" ")
 }
 
-/// Process an already-parsed TRADING read against `<data_dir>/manual.json` and
-/// `<data_dir>/capture.log` using independent per-currency two-read confirmation.
+/// Process an already-parsed TRADING (or single-trader / trade-screen) read against
+/// `<data_dir>/manual.json` and `<data_dir>/capture.log` using the v2.2.2 mosaic model:
+/// - NO minimum trader-count frame gate (even 0/9 or 1/9 traders is valid).
+/// - Each trader reading is validated and merged independently without wiping others.
+/// - Wallet is validated and confirmed independently per currency regardless of trader count.
+/// - Player level is validated and applied independently of standings and wallet.
 pub fn apply_trading_read_to_dir(
     data_dir: &Path,
     parsed: &ParsedTrading,
     captured_utc: &str,
     wallet_confirmer: &mut WalletConfirmer,
 ) -> RecognitionOutcome {
-    let captured_utc = captured_utc.to_string();
+    apply_mosaic_read_to_dir(data_dir, ScreenKind::Trading, parsed, captured_utc, wallet_confirmer)
+}
+
+/// Apply a single trader standing reading (e.g. from a trader's own screen or trade screen)
+/// to `manual.json` without touching any other trader. Wallet and level are also applied
+/// independently if present.
+pub fn apply_single_trader_read_to_dir(
+    data_dir: &Path,
+    reading: &TraderReading,
+    wallet: Option<&PartialWallet>,
+    wallet_raw_ocr: Option<&str>,
+    level: Option<i64>,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
+    let parsed = ParsedTrading {
+        traders: vec![reading.clone()],
+        wallet: wallet.and_then(PartialWallet::as_wallet),
+        wallet_raw_ocr: wallet_raw_ocr.map(str::to_string),
+        level,
+        reps_count: usize::from(reading.rep.is_some()),
+        lls_count: usize::from(reading.ll.is_some()),
+    };
+    let effective_wallet = wallet.copied().unwrap_or_default();
+    apply_mosaic_read_to_dir_with_partial(
+        data_dir,
+        ScreenKind::Trading,
+        &parsed,
+        &effective_wallet,
+        captured_utc,
+        wallet_confirmer,
+    )
+}
+
+fn apply_mosaic_read_to_dir(
+    data_dir: &Path,
+    screen: ScreenKind,
+    parsed: &ParsedTrading,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
     let partial = effective_partial_wallet(parsed);
-    if let Err(reason) = validate_trading_reps(&parsed.traders) {
-        let ocr_part = if partial.is_empty() {
-            parsed
-                .wallet_raw_ocr
-                .as_deref()
-                .map(|t| format!(" wallet_ocr=\"{}\"", format_ocr_snippet(t)))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+    apply_mosaic_read_to_dir_with_partial(
+        data_dir,
+        screen,
+        parsed,
+        &partial,
+        captured_utc,
+        wallet_confirmer,
+    )
+}
+
+fn apply_mosaic_read_to_dir_with_partial(
+    data_dir: &Path,
+    screen: ScreenKind,
+    parsed: &ParsedTrading,
+    partial: &PartialWallet,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
+    let captured_utc = captured_utc.to_string();
+    let screen_label = screen.as_str();
+    let (valid_traders, invalid_traders) = partition_valid_trader_readings(&parsed.traders);
+    for (bad, reason) in &invalid_traders {
         append_capture_log(
             data_dir,
-            &format!("{} TRADING DISCARDED reason=\"{}\"{}", captured_utc, reason, ocr_part),
+            &format!(
+                "{} {} DISCARDED family=standings trader={} reason=\"{}\"",
+                captured_utc, screen_label, bad.trader, reason
+            ),
         );
-        return RecognitionOutcome {
-            accepted: false,
-            updated: false,
-            screen: ScreenKind::Trading,
-            captured_utc,
-            standings_captured_utc: None,
-            hideout_captured_utc: None,
-            wallet: None,
-            wallet_unconfirmed: false,
-            is_worker_error: false,
-            level: None,
-            reason: Some(reason),
-        };
     }
 
+    let valid_reps_count = valid_traders.iter().filter(|r| r.rep.is_some()).count();
+    let valid_lls_count = valid_traders.iter().filter(|r| r.ll.is_some()).count();
+    let has_standings_read = valid_traders
+        .iter()
+        .any(|r| r.rep.is_some() || r.ll.is_some());
+    let has_wallet_read = !partial.is_empty();
+    let valid_level = parsed
+        .level
+        .filter(|&lv| (MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&lv));
+
     let mut manual = state::load_manual(data_dir);
-    let partial_opt = (!partial.is_empty()).then_some(&partial);
+    let partial_opt = has_wallet_read.then_some(partial);
     let triple = wallet_confirmer.check_partial(manual.wallet.as_ref(), partial_opt);
     let wallet_unconfirmed = triple.any_unconfirmed();
     let wallet_truncated = triple.any_truncated();
 
+    let filtered = ParsedTrading {
+        traders: valid_traders,
+        wallet: None,
+        wallet_raw_ocr: parsed.wallet_raw_ocr.clone(),
+        level: valid_level,
+        reps_count: valid_reps_count,
+        lls_count: valid_lls_count,
+    };
+
     let (standings_changed, _ignored_wallet_changed, level_changed) =
-        apply_trading_to_manual_full(&mut manual, parsed, &captured_utc, false);
+        apply_trading_to_manual_full(&mut manual, &filtered, &captured_utc, false);
     let wallet_changed = if triple.any_confirmed() {
-        apply_partial_wallet_to_manual(&mut manual, &partial, triple, &captured_utc)
+        apply_partial_wallet_to_manual(&mut manual, partial, triple, &captured_utc)
     } else {
         false
     };
@@ -4062,12 +4172,12 @@ pub fn apply_trading_read_to_dir(
             let reason = format!("save manual.json failed: {}", e);
             append_capture_log(
                 data_dir,
-                &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+                &format!("{} {} DISCARDED reason=\"{}\"", captured_utc, screen_label, reason),
             );
             return RecognitionOutcome {
                 accepted: false,
                 updated: false,
-                screen: ScreenKind::Trading,
+                screen,
                 captured_utc,
                 standings_captured_utc: state::latest_standings_captured_utc(&manual),
                 hideout_captured_utc: None,
@@ -4083,29 +4193,100 @@ pub fn apply_trading_read_to_dir(
     log_per_currency_wallet_discards(
         data_dir,
         &captured_utc,
-        "TRADING",
-        &partial,
+        screen_label,
+        partial,
         triple,
         parsed.wallet_raw_ocr.as_deref(),
     );
 
-    let level_summary = match parsed.level {
-        Some(lv) if (MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&lv) => format!("level={}", lv),
-        _ => "level=MISSING".to_string(),
+    if !has_standings_read && !has_wallet_read && valid_level.is_none() {
+        let reason = if !invalid_traders.is_empty() {
+            invalid_traders[0].1.clone()
+        } else {
+            "no legible standings, wallet, or level parsed".to_string()
+        };
+        let ocr_part = parsed
+            .wallet_raw_ocr
+            .as_deref()
+            .map(|t| format!(" wallet_ocr=\"{}\"", format_ocr_snippet(t)))
+            .unwrap_or_default();
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} {} DISCARDED reason=\"{}\" reps={}/{} lls={}/{} level=MISSING{}",
+                captured_utc,
+                screen_label,
+                reason,
+                valid_reps_count,
+                TRADERS.len(),
+                valid_lls_count,
+                TRADERS.len(),
+                ocr_part
+            ),
+        );
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen,
+            captured_utc,
+            standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            hideout_captured_utc: None,
+            wallet: manual.wallet.clone(),
+            wallet_unconfirmed: false,
+            is_worker_error: false,
+            level: manual.level_captured.as_ref().map(|c| c.value),
+            reason: Some(reason),
+        };
+    }
+
+    // If only the wallet was legible on this frame and it did not confirm or was truncated,
+    // surface accepted=false (matching STASH/CHARACTER) while preserving wallet_unconfirmed
+    // so the capture worker retries the next frame.
+    if !updated
+        && !has_standings_read
+        && valid_level.is_none()
+        && (wallet_truncated || wallet_unconfirmed)
+    {
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen,
+            captured_utc,
+            standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            hideout_captured_utc: None,
+            wallet: manual.wallet.clone(),
+            wallet_unconfirmed,
+            is_worker_error: false,
+            level: manual.level_captured.as_ref().map(|c| c.value),
+            reason: if wallet_truncated {
+                Some(WALLET_SUSPECTED_TRUNCATION_REASON.to_string())
+            } else {
+                Some(WALLET_NOT_CONFIRMED_REASON.to_string())
+            },
+        };
+    }
+
+    let level_summary = match valid_level {
+        Some(lv) => format!("level={}", lv),
+        None => "level=MISSING".to_string(),
     };
-    let wallet_summary = format_wallet_summary(&partial, triple);
+    let wallet_summary = format_wallet_summary(partial, triple);
     append_capture_log(
         data_dir,
         &format!(
-            "{} TRADING ACCEPTED reps={}/{} lls={}/{} {} changed={} {} {}",
+            "{} {} ACCEPTED reps={}/{} lls={}/{} {} standings_changed={} wallet_changed={} level_changed={} changed={} {} {}",
             captured_utc,
-            parsed.reps_count,
+            screen_label,
+            valid_reps_count,
             TRADERS.len(),
-            parsed.lls_count,
+            valid_lls_count,
             TRADERS.len(),
             level_summary,
+            standings_changed,
+            wallet_changed,
+            level_changed,
             updated,
-            summarize_traders(&parsed.traders),
+            summarize_traders(&filtered.traders),
             wallet_summary
         ),
     );
@@ -4113,7 +4294,7 @@ pub fn apply_trading_read_to_dir(
     RecognitionOutcome {
         accepted: true,
         updated,
-        screen: ScreenKind::Trading,
+        screen,
         captured_utc,
         standings_captured_utc: state::latest_standings_captured_utc(&manual),
         hideout_captured_utc: None,
@@ -4170,7 +4351,46 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
     captured_utc: &str,
     wallet_confirmer: &mut WalletConfirmer,
 ) -> RecognitionOutcome {
+    apply_wallet_only_read_to_dir(
+        data_dir,
+        ScreenKind::Stash,
+        partial,
+        raw_ocr,
+        captured_utc,
+        wallet_confirmer,
+    )
+}
+
+/// Process an already-parsed partial CHARACTER screen wallet read with independent
+/// per-currency confirmation, truncation guards, persistence, and logging.
+/// Requires zero trader data.
+pub fn apply_character_wallet_read_to_dir(
+    data_dir: &Path,
+    partial: &PartialWallet,
+    raw_ocr: Option<&str>,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
+    apply_wallet_only_read_to_dir(
+        data_dir,
+        ScreenKind::Character,
+        partial,
+        raw_ocr,
+        captured_utc,
+        wallet_confirmer,
+    )
+}
+
+fn apply_wallet_only_read_to_dir(
+    data_dir: &Path,
+    screen: ScreenKind,
+    partial: &PartialWallet,
+    raw_ocr: Option<&str>,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
     let captured_utc = captured_utc.to_string();
+    let screen_label = screen.as_str();
     let mut manual = state::load_manual(data_dir);
     let partial_opt = (!partial.is_empty()).then_some(partial);
     let triple = wallet_confirmer.check_partial(manual.wallet.as_ref(), partial_opt);
@@ -4187,12 +4407,12 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
             let reason = format!("save manual.json failed: {}", e);
             append_capture_log(
                 data_dir,
-                &format!("{} STASH DISCARDED reason=\"{}\"", captured_utc, reason),
+                &format!("{} {} DISCARDED reason=\"{}\"", captured_utc, screen_label, reason),
             );
             return RecognitionOutcome {
                 accepted: false,
                 updated: false,
-                screen: ScreenKind::Stash,
+                screen,
                 captured_utc,
                 standings_captured_utc: state::latest_standings_captured_utc(&manual),
                 hideout_captured_utc: None,
@@ -4208,7 +4428,7 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
     log_per_currency_wallet_discards(
         data_dir,
         &captured_utc,
-        "STASH",
+        screen_label,
         partial,
         triple,
         raw_ocr,
@@ -4218,7 +4438,7 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
         return RecognitionOutcome {
             accepted: false,
             updated: false,
-            screen: ScreenKind::Stash,
+            screen,
             captured_utc,
             standings_captured_utc: state::latest_standings_captured_utc(&manual),
             hideout_captured_utc: None,
@@ -4233,7 +4453,7 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
         return RecognitionOutcome {
             accepted: false,
             updated: false,
-            screen: ScreenKind::Stash,
+            screen,
             captured_utc,
             standings_captured_utc: state::latest_standings_captured_utc(&manual),
             hideout_captured_utc: None,
@@ -4248,8 +4468,9 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
     append_capture_log(
         data_dir,
         &format!(
-            "{} STASH ACCEPTED changed={} {}",
+            "{} {} ACCEPTED changed={} {}",
             captured_utc,
+            screen_label,
             updated,
             format_wallet_summary(partial, triple)
         ),
@@ -4258,7 +4479,7 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
     RecognitionOutcome {
         accepted: true,
         updated,
-        screen: ScreenKind::Stash,
+        screen,
         captured_utc,
         standings_captured_utc: state::latest_standings_captured_utc(&manual),
         hideout_captured_utc: None,
@@ -4924,11 +5145,14 @@ pub fn process_capture_item_with_all_confirmers(
                 hideout_confirmer,
             )
         }
-        ScreenKind::Stash => {
-            let (wallet, raw_ocr) = match recognize_stash_frame_inner(
+        ScreenKind::Stash | ScreenKind::Character => {
+            let screen = item.screen;
+            let screen_label = screen.as_str();
+            let (wallet, raw_ocr) = match recognize_wallet_only_frame_inner(
                 item.frame.width,
                 item.frame.height,
                 &item.frame.bgra,
+                screen,
             ) {
                 Ok(pair) => pair,
                 Err(err) => {
@@ -4939,12 +5163,12 @@ pub fn process_capture_item_with_all_confirmers(
                         .unwrap_or_default();
                     append_capture_log(
                         data_dir,
-                        &format!("{} STASH DISCARDED reason=\"{}\"{}", captured_utc, err.reason, ocr_part),
+                        &format!("{} {} DISCARDED reason=\"{}\"{}", captured_utc, screen_label, err.reason, ocr_part),
                     );
                     return RecognitionOutcome {
                         accepted: false,
                         updated: false,
-                        screen: ScreenKind::Stash,
+                        screen,
                         captured_utc,
                         standings_captured_utc: None,
                         hideout_captured_utc: None,
@@ -4956,8 +5180,9 @@ pub fn process_capture_item_with_all_confirmers(
                     };
                 }
             };
-            apply_stash_partial_read_to_dir_with_ocr(
+            apply_wallet_only_read_to_dir(
                 data_dir,
+                screen,
                 &wallet,
                 raw_ocr.as_deref(),
                 &captured_utc,
@@ -5059,7 +5284,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_trading_requires_at_least_seven_reps() {
+    fn per_trader_validation_rejects_bad_values_without_frame_gate() {
         let mk = |reps: &[Option<f64>]| -> Vec<TraderReading> {
             TRADERS
                 .iter()
@@ -5073,14 +5298,19 @@ mod tests {
                 .collect()
         };
 
-        let six = mk(&[Some(0.7), Some(0.6), Some(0.27), Some(0.2), Some(0.4), Some(0.6), None, None, None]);
-        assert!(validate_trading_reps(&six).is_err());
+        // Even 1/9 or 3/9 valid traders pass cleanly — no >=7/9 frame gate.
+        let three = mk(&[Some(0.7), Some(0.6), Some(0.27), None, None, None, None, None, None]);
+        let (v3, bad3) = partition_valid_trader_readings(&three);
+        assert_eq!(v3.len(), 9);
+        assert_eq!(v3.iter().filter(|r| r.rep.is_some()).count(), 3);
+        assert!(bad3.is_empty());
 
-        let seven = mk(&[Some(0.7), Some(0.6), Some(0.27), Some(0.2), Some(0.4), Some(0.6), Some(0.95), None, None]);
-        assert_eq!(validate_trading_reps(&seven).unwrap(), 7);
-
+        // Single out-of-range rep is filtered individually; all other 7 valid traders remain.
         let bad_val = mk(&[Some(12.5), Some(0.6), Some(0.27), Some(0.2), Some(0.4), Some(0.6), Some(0.95), Some(0.7), None]);
-        assert!(validate_trading_reps(&bad_val).is_err());
+        let (v_bad, bad) = partition_valid_trader_readings(&bad_val);
+        assert_eq!(bad.len(), 1);
+        assert_eq!(bad[0].0.trader, "Prapor");
+        assert_eq!(v_bad.iter().filter(|r| r.rep.is_some()).count(), 7);
     }
 
     #[test]
@@ -5417,7 +5647,8 @@ mod tests {
         let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
         assert!(log.contains("TRADING DISCARDED reason=\"could not parse RUB/EUR/USD wallet totals from TRADING region\" ocr=\"WEIGHT 34.2 / 60.0 'NO RUB'\""));
 
-        // Rep validation discard must also carry wallet_ocr and NOT be flagged as worker error.
+        // Partial 3/9 standings read is ACCEPTED under the v2.2.2 mosaic model
+        // (no >=7/9 gate), logging wallet parse failure independently without worker error.
         let low_reps = ParsedTrading {
             traders: parsed.traders[..3].to_vec(),
             wallet: None,
@@ -5427,10 +5658,26 @@ mod tests {
             lls_count: 3,
         };
         let out2 = apply_trading_read_to_dir(&dir, &low_reps, "2026-12-29T03:00:02Z", &mut confirmer);
-        assert!(!out2.accepted);
+        assert!(out2.accepted);
         assert!(!out2.is_worker_error);
         let log2 = std::fs::read_to_string(dir.join("capture.log")).unwrap();
-        assert!(log2.contains("wallet_ocr=\"GARBAGE 123\""));
+        assert!(log2.contains("reps=3/9"));
+        assert!(log2.contains("ocr=\"GARBAGE 123\""));
+
+        // Completely empty frame (0/9 reps, unparsed wallet, missing level) discards cleanly with wallet_ocr.
+        let empty = ParsedTrading {
+            traders: Vec::new(),
+            wallet: None,
+            wallet_raw_ocr: Some("EMPTY GARBAGE".into()),
+            level: None,
+            reps_count: 0,
+            lls_count: 0,
+        };
+        let out3 = apply_trading_read_to_dir(&dir, &empty, "2026-12-29T03:00:04Z", &mut confirmer);
+        assert!(!out3.accepted);
+        assert!(!out3.is_worker_error);
+        let log3 = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log3.contains("wallet_ocr=\"EMPTY GARBAGE\""));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
