@@ -729,6 +729,7 @@ function currentCapture() {
     last_screen: base?.last_screen || null,
     last_standings_utc: base?.last_standings_utc || S?.standings_captured_utc || null,
     wallet,
+    last_note: base?.last_note || null,
     last_error: base?.last_error || null,
   };
 }
@@ -1916,6 +1917,9 @@ function buildCaptureStatusHtml() {
   const errHtml = cap.last_error
     ? `<div class="health-line health-bad">Capture error: ${esc(cap.last_error)}</div>`
     : "";
+  const noteHtml = cap.last_note
+    ? `<div class="health-line health-ok">Last capture note: ${esc(cap.last_note)}</div>`
+    : "";
   const windowHtml = cap.enabled
     ? ` · <span class="${windowStateCls}">${esc(windowStateText)}</span>${raidStateHtml}`
     : "";
@@ -1926,7 +1930,7 @@ function buildCaptureStatusHtml() {
       <span>${esc(toggleLabel)}</span>
     </button>
     <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)}${windowHtml} · last read <span class="num">${esc(lastReadText)}</span> · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span></span> · standings <span class="num">${esc(standingsText)}</span></span>
-  </div>${errHtml}`;
+  </div>${errHtml}${noteHtml}`;
 }
 
 function wireCaptureEvents() {

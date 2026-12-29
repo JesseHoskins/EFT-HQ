@@ -10,8 +10,8 @@
 //! - Process discovery only queries the OS image filename (`PROCESS_QUERY_LIMITED_INFORMATION`
 //!   with `TH32CS_SNAPPROCESS` fallback); never reads game memory or injects.
 //! - Raid gated: fully suspended (no WGC session, zero frames pulled) while a
-//!   raid is active per the log pipeline (`raid.started` until `raid.match_over`
-//!   or `net.disconnect`).
+//!   raid is active per the log pipeline (`raid.started` or an open
+//!   `net.connect` session span until `raid.match_over` or `net.disconnect`).
 //! - Rate limited to at most 1 frame every 2 seconds.
 //! - Every frame is immediately downscaled to a compact 160x90 thumbnail and
 //!   classified cheaply as `TRADING`, `STASH`, or `None`. Non-target frames are
@@ -107,6 +107,8 @@ pub struct CaptureStatus {
     pub last_screen: Option<String>,
     pub last_standings_utc: Option<String>,
     pub wallet: Option<Wallet>,
+    #[serde(default)]
+    pub last_note: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -125,6 +127,7 @@ impl CaptureStatus {
             last_screen: None,
             last_standings_utc,
             wallet: manual.wallet,
+            last_note: None,
             last_error: None,
         }
     }
@@ -652,8 +655,9 @@ pub enum GateTransition {
 
 /// Tracks whether screen capture is currently suspended for an active raid.
 ///
-/// Controlled solely by the log pipeline: `raid.started` suspends capture
-/// until resolved by a subsequent `raid.match_over` or `net.disconnect`.
+/// Controlled solely by the log pipeline: `raid.started` or an open
+/// `net.connect` session span suspends capture until resolved by a subsequent
+/// `raid.match_over` or `net.disconnect`.
 #[derive(Clone, Debug, Default)]
 pub struct RaidGate {
     log_active: bool,
@@ -835,6 +839,7 @@ impl CaptureController {
                 s.eft_foreground = false;
                 s.raid_suspended = false;
             } else {
+                s.last_note = None;
                 s.last_error = None;
             }
         }
@@ -861,6 +866,7 @@ impl CaptureController {
         if let Ok(mut s) = self.status.lock() {
             s.running = true;
             s.raid_suspended = false;
+            s.last_note = None;
             s.last_error = None;
         }
 
@@ -901,10 +907,15 @@ impl CaptureController {
                             if outcome.wallet.is_some() {
                                 s.wallet = outcome.wallet;
                             }
+                            s.last_note = None;
                             s.last_error = None;
-                        } else if !outcome.wallet_unconfirmed {
+                        } else if outcome.is_worker_error {
                             if let Some(reason) = outcome.reason {
                                 s.last_error = Some(reason);
+                            }
+                        } else if !outcome.wallet_unconfirmed {
+                            if let Some(reason) = outcome.reason {
+                                s.last_note = Some(reason);
                             }
                         }
                     }

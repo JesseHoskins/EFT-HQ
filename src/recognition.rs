@@ -43,6 +43,46 @@ pub const MAX_PLAYER_LEVEL: i64 = 79;
 /// Exact reason string written to capture.log when a changed wallet lacks two-read confirmation.
 pub const WALLET_NOT_CONFIRMED_REASON: &str = "wallet not confirmed";
 
+/// Maximum characters logged for raw OCR snippets on wallet parse discards.
+pub const MAX_LOGGED_OCR_LEN: usize = 200;
+
+/// Normalize and truncate raw OCR text for safe single-line logging in `capture.log`.
+pub fn format_ocr_snippet(raw: &str) -> String {
+    let mut collapsed = String::with_capacity(raw.len().min(MAX_LOGGED_OCR_LEN + 8));
+    let mut prev_space = true;
+    let mut count = 0usize;
+    let mut truncated = false;
+    for c in raw.trim().chars() {
+        let ch = if c.is_control() || c.is_whitespace() {
+            ' '
+        } else if c == '"' {
+            '\''
+        } else {
+            c
+        };
+        if ch == ' ' {
+            if prev_space {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if count >= MAX_LOGGED_OCR_LEN {
+            truncated = true;
+            break;
+        }
+        collapsed.push(ch);
+        count += 1;
+    }
+    let trimmed = collapsed.trim_end();
+    if truncated {
+        format!("{}...", trimmed)
+    } else {
+        trimmed.to_string()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RecognitionOutcome {
     pub accepted: bool,
@@ -52,6 +92,7 @@ pub struct RecognitionOutcome {
     pub standings_captured_utc: Option<String>,
     pub wallet: Option<Wallet>,
     pub wallet_unconfirmed: bool,
+    pub is_worker_error: bool,
     pub level: Option<i64>,
     pub reason: Option<String>,
 }
@@ -68,6 +109,7 @@ pub struct TraderReading {
 pub struct ParsedTrading {
     pub traders: Vec<TraderReading>,
     pub wallet: Option<Wallet>,
+    pub wallet_raw_ocr: Option<String>,
     pub level: Option<i64>,
     pub reps_count: usize,
     pub lls_count: usize,
@@ -1310,6 +1352,32 @@ fn stack_crops_vertically(rows: &[(Vec<u8>, u32, u32)], gap: u32) -> (Vec<u8>, u
     (canvas, cw, ch, row_stride)
 }
 
+#[derive(Debug)]
+struct RecognizeError {
+    reason: String,
+    raw_ocr: Option<String>,
+    is_worker_error: bool,
+}
+
+impl RecognizeError {
+    fn worker(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            raw_ocr: None,
+            is_worker_error: true,
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn discard(reason: impl Into<String>, raw_ocr: Option<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            raw_ocr,
+            is_worker_error: false,
+        }
+    }
+}
+
 #[cfg(windows)]
 fn recognize_bgra_with_engine(
     width: u32,
@@ -1317,11 +1385,11 @@ fn recognize_bgra_with_engine(
     bgra: &[u8],
     screen: ScreenKind,
     engine: &winrt_ocr::Engine,
-) -> Result<FrameRead, String> {
+) -> Result<FrameRead, RecognizeError> {
     match screen {
         ScreenKind::Trading => {
             let layout = detect_strip_layout(width, height, bgra)
-                .ok_or_else(|| "could not detect TRADING strip layout".to_string())?;
+                .ok_or_else(|| RecognizeError::discard("could not detect TRADING strip layout", None))?;
             let s = layout.scale;
             let mut traders = Vec::with_capacity(TRADERS.len());
             let mut lls_count = 0usize;
@@ -1375,7 +1443,9 @@ fn recognize_bgra_with_engine(
                 let gap = 16u32;
                 let (canvas, cw, ch, row_stride) = stack_crops_vertically(&rep_crops, gap);
                 if cw > 0 && ch > 0 {
-                    let lines = engine.recognize_bgra_lines(&canvas, cw, ch)?;
+                    let lines = engine
+                        .recognize_bgra_lines(&canvas, cw, ch)
+                        .map_err(RecognizeError::worker)?;
                     for line in lines {
                         let rel_y = line.y_center - gap as f32;
                         if rel_y < 0.0 || row_stride == 0 {
@@ -1412,11 +1482,16 @@ fn recognize_bgra_with_engine(
             };
             let (wcrop, wcw, wch) =
                 preprocess_crop_for_ocr(bgra, width, height, wallet_rect, 3, 18, 70, 210);
-            let wallet = if wcw > 0 && wch > 0 {
-                let text = engine.recognize_bgra(&wcrop, wcw, wch)?;
-                parse_wallet_text(&text)
+            let (wallet, wallet_raw_ocr) = if wcw > 0 && wch > 0 {
+                let text = engine
+                    .recognize_bgra(&wcrop, wcw, wch)
+                    .map_err(RecognizeError::worker)?;
+                match parse_wallet_text(&text) {
+                    Some(w) => (Some(w), None),
+                    None => (None, Some(text)),
+                }
             } else {
-                None
+                (None, None)
             };
 
             // 4. Player character level from the "Current attitude: [LL] LVL <N>" row
@@ -1501,6 +1576,7 @@ fn recognize_bgra_with_engine(
             Ok(FrameRead::Trading(ParsedTrading {
                 traders,
                 wallet,
+                wallet_raw_ocr,
                 level,
                 reps_count,
                 lls_count,
@@ -1508,19 +1584,28 @@ fn recognize_bgra_with_engine(
         }
         ScreenKind::Stash => {
             // STASH screen currency totals live in the top-right band (position varies
-            // slightly by resolution/aspect ratio, so scan a generous proportional ROI).
-            let rx = width * 62 / 100;
-            let ry = height * 2 / 100;
-            let rw = width * 36 / 100;
-            let rh = (height * 14 / 100).max(60).min(height.saturating_sub(ry));
+            // slightly by resolution/aspect ratio, so scan a widened proportional ROI
+            // reaching all the way to the top and right edges).
+            let rx = ((width as u64) * 55 / 100) as u32;
+            let ry = 0;
+            let rw = width.saturating_sub(rx);
+            let rh = (((height as u64) * 18 / 100) as u32)
+                .max(80)
+                .min(height.saturating_sub(ry));
             let rect = Rect { x: rx, y: ry, w: rw, h: rh };
             let (crop, cw, ch) = preprocess_crop_for_ocr(bgra, width, height, rect, 2, 16, 70, 210);
             if cw == 0 || ch == 0 {
-                return Err("empty STASH wallet ROI".to_string());
+                return Err(RecognizeError::discard("empty STASH wallet ROI", None));
             }
-            let text = engine.recognize_bgra(&crop, cw, ch)?;
-            let wallet = parse_wallet_text(&text)
-                .ok_or_else(|| "could not parse RUB/EUR/USD wallet totals from STASH region".to_string())?;
+            let text = engine
+                .recognize_bgra(&crop, cw, ch)
+                .map_err(RecognizeError::worker)?;
+            let wallet = parse_wallet_text(&text).ok_or_else(|| {
+                RecognizeError::discard(
+                    "could not parse RUB/EUR/USD wallet totals from STASH region",
+                    Some(text),
+                )
+            })?;
             Ok(FrameRead::Stash(wallet))
         }
     }
@@ -1532,20 +1617,18 @@ enum FrameRead {
     Stash(Wallet),
 }
 
-/// Run real OCR recognition on an in-memory TRADING frame (PNG fixtures or live WGC frame).
 #[cfg(windows)]
-pub fn recognize_trading_frame(width: u32, height: u32, bgra: &[u8]) -> Result<ParsedTrading, String> {
-    let engine = winrt_ocr::Engine::new()?;
+fn recognize_trading_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result<ParsedTrading, RecognizeError> {
+    let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
     match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Trading, &engine)? {
         FrameRead::Trading(t) => Ok(t),
         FrameRead::Stash(_) => unreachable!(),
     }
 }
 
-/// Run real OCR recognition on an in-memory STASH frame.
 #[cfg(windows)]
-pub fn recognize_stash_frame(width: u32, height: u32, bgra: &[u8]) -> Result<Wallet, String> {
-    let engine = winrt_ocr::Engine::new()?;
+fn recognize_stash_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result<Wallet, RecognizeError> {
+    let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
     match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Stash, &engine)? {
         FrameRead::Stash(w) => Ok(w),
         FrameRead::Trading(_) => unreachable!(),
@@ -1553,13 +1636,23 @@ pub fn recognize_stash_frame(width: u32, height: u32, bgra: &[u8]) -> Result<Wal
 }
 
 #[cfg(not(windows))]
-pub fn recognize_trading_frame(_width: u32, _height: u32, _bgra: &[u8]) -> Result<ParsedTrading, String> {
-    Err("OCR backend unavailable on non-Windows platform".to_string())
+fn recognize_trading_frame_inner(_width: u32, _height: u32, _bgra: &[u8]) -> Result<ParsedTrading, RecognizeError> {
+    Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
 }
 
 #[cfg(not(windows))]
-pub fn recognize_stash_frame(_width: u32, _height: u32, _bgra: &[u8]) -> Result<Wallet, String> {
-    Err("OCR backend unavailable on non-Windows platform".to_string())
+fn recognize_stash_frame_inner(_width: u32, _height: u32, _bgra: &[u8]) -> Result<Wallet, RecognizeError> {
+    Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
+}
+
+/// Run real OCR recognition on an in-memory TRADING frame (PNG fixtures or live WGC frame).
+pub fn recognize_trading_frame(width: u32, height: u32, bgra: &[u8]) -> Result<ParsedTrading, String> {
+    recognize_trading_frame_inner(width, height, bgra).map_err(|e| e.reason)
+}
+
+/// Run real OCR recognition on an in-memory STASH frame.
+pub fn recognize_stash_frame(width: u32, height: u32, bgra: &[u8]) -> Result<Wallet, String> {
+    recognize_stash_frame_inner(width, height, bgra).map_err(|e| e.reason)
 }
 
 // ---------- State updates & capture.log ----------
@@ -1732,9 +1825,18 @@ pub fn apply_trading_read_to_dir(
 ) -> RecognitionOutcome {
     let captured_utc = captured_utc.to_string();
     if let Err(reason) = validate_trading_reps(&parsed.traders) {
+        let ocr_part = if parsed.wallet.is_none() {
+            parsed
+                .wallet_raw_ocr
+                .as_deref()
+                .map(|t| format!(" wallet_ocr=\"{}\"", format_ocr_snippet(t)))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         append_capture_log(
             data_dir,
-            &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+            &format!("{} TRADING DISCARDED reason=\"{}\"{}", captured_utc, reason, ocr_part),
         );
         return RecognitionOutcome {
             accepted: false,
@@ -1744,6 +1846,7 @@ pub fn apply_trading_read_to_dir(
             standings_captured_utc: None,
             wallet: None,
             wallet_unconfirmed: false,
+            is_worker_error: false,
             level: None,
             reason: Some(reason),
         };
@@ -1753,6 +1856,19 @@ pub fn apply_trading_read_to_dir(
     let wallet_check = wallet_confirmer.check(manual.wallet.as_ref(), parsed.wallet.as_ref());
     let write_wallet = wallet_check == WalletConfirm::Confirmed;
     let wallet_unconfirmed = wallet_check == WalletConfirm::Unconfirmed;
+
+    if parsed.wallet.is_none() {
+        if let Some(raw_ocr) = parsed.wallet_raw_ocr.as_deref() {
+            append_capture_log(
+                data_dir,
+                &format!(
+                    "{} TRADING DISCARDED reason=\"could not parse RUB/EUR/USD wallet totals from TRADING region\" ocr=\"{}\"",
+                    captured_utc,
+                    format_ocr_snippet(raw_ocr)
+                ),
+            );
+        }
+    }
 
     let (standings_changed, wallet_changed, level_changed) =
         apply_trading_to_manual_full(&mut manual, parsed, &captured_utc, write_wallet);
@@ -1772,6 +1888,7 @@ pub fn apply_trading_read_to_dir(
                 standings_captured_utc: state::latest_standings_captured_utc(&manual),
                 wallet: manual.wallet.clone(),
                 wallet_unconfirmed: false,
+                is_worker_error: true,
                 level: manual.level_captured.as_ref().map(|c| c.value),
                 reason: Some(reason),
             };
@@ -1825,6 +1942,7 @@ pub fn apply_trading_read_to_dir(
         standings_captured_utc: state::latest_standings_captured_utc(&manual),
         wallet: manual.wallet.clone(),
         wallet_unconfirmed,
+        is_worker_error: false,
         level: manual.level_captured.as_ref().map(|c| c.value),
         reason: if wallet_unconfirmed {
             Some(WALLET_NOT_CONFIRMED_REASON.to_string())
@@ -1861,6 +1979,7 @@ pub fn apply_stash_read_to_dir(
             standings_captured_utc: state::latest_standings_captured_utc(&manual),
             wallet: manual.wallet.clone(),
             wallet_unconfirmed: true,
+            is_worker_error: false,
             level: manual.level_captured.as_ref().map(|c| c.value),
             reason: Some(WALLET_NOT_CONFIRMED_REASON.to_string()),
         };
@@ -1886,6 +2005,7 @@ pub fn apply_stash_read_to_dir(
                 standings_captured_utc: state::latest_standings_captured_utc(&manual),
                 wallet: manual.wallet.clone(),
                 wallet_unconfirmed: false,
+                is_worker_error: true,
                 level: manual.level_captured.as_ref().map(|c| c.value),
                 reason: Some(reason),
             };
@@ -1908,6 +2028,7 @@ pub fn apply_stash_read_to_dir(
         standings_captured_utc: state::latest_standings_captured_utc(&manual),
         wallet: manual.wallet.clone(),
         wallet_unconfirmed: false,
+        is_worker_error: false,
         level: manual.level_captured.as_ref().map(|c| c.value),
         reason: None,
     }
@@ -1932,16 +2053,21 @@ pub fn process_capture_item_with_confirmer(
     let captured_utc = item.captured_utc.clone();
     match item.screen {
         ScreenKind::Trading => {
-            let parsed = match recognize_trading_frame(
+            let parsed = match recognize_trading_frame_inner(
                 item.frame.width,
                 item.frame.height,
                 &item.frame.bgra,
             ) {
                 Ok(p) => p,
-                Err(reason) => {
+                Err(err) => {
+                    let ocr_part = err
+                        .raw_ocr
+                        .as_deref()
+                        .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+                        .unwrap_or_default();
                     append_capture_log(
                         data_dir,
-                        &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+                        &format!("{} TRADING DISCARDED reason=\"{}\"{}", captured_utc, err.reason, ocr_part),
                     );
                     return RecognitionOutcome {
                         accepted: false,
@@ -1951,24 +2077,30 @@ pub fn process_capture_item_with_confirmer(
                         standings_captured_utc: None,
                         wallet: None,
                         wallet_unconfirmed: false,
+                        is_worker_error: err.is_worker_error,
                         level: None,
-                        reason: Some(reason),
+                        reason: Some(err.reason),
                     };
                 }
             };
             apply_trading_read_to_dir(data_dir, &parsed, &captured_utc, wallet_confirmer)
         }
         ScreenKind::Stash => {
-            let wallet = match recognize_stash_frame(
+            let wallet = match recognize_stash_frame_inner(
                 item.frame.width,
                 item.frame.height,
                 &item.frame.bgra,
             ) {
                 Ok(w) => w,
-                Err(reason) => {
+                Err(err) => {
+                    let ocr_part = err
+                        .raw_ocr
+                        .as_deref()
+                        .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+                        .unwrap_or_default();
                     append_capture_log(
                         data_dir,
-                        &format!("{} STASH DISCARDED reason=\"{}\"", captured_utc, reason),
+                        &format!("{} STASH DISCARDED reason=\"{}\"{}", captured_utc, err.reason, ocr_part),
                     );
                     return RecognitionOutcome {
                         accepted: false,
@@ -1978,8 +2110,9 @@ pub fn process_capture_item_with_confirmer(
                         standings_captured_utc: None,
                         wallet: None,
                         wallet_unconfirmed: false,
+                        is_worker_error: err.is_worker_error,
                         level: None,
-                        reason: Some(reason),
+                        reason: Some(err.reason),
                     };
                 }
             };
@@ -2065,6 +2198,7 @@ mod tests {
                 TraderReading { trader: "Ref".into(), ll: Some(1), rep: None, locked: true },
             ],
             wallet: Some(Wallet { rub: 100, eur: 20, usd: 5, captured_utc: None }),
+            wallet_raw_ocr: None,
             level: Some(17),
             reps_count: 1,
             lls_count: 1,
@@ -2132,6 +2266,7 @@ mod tests {
                 })
                 .collect(),
             wallet,
+            wallet_raw_ocr: None,
             level,
             reps_count: 8,
             lls_count: 8,
@@ -2225,6 +2360,7 @@ mod tests {
                 })
                 .collect(),
             wallet: Some(Wallet { rub: 500, eur: 10, usd: 2, captured_utc: None }),
+            wallet_raw_ocr: None,
             level: None,
             reps_count: 8,
             lls_count: 8,
@@ -2320,5 +2456,97 @@ mod tests {
         // Blank badge -> None (never guess!).
         let blank = vec![205u8; 27 * 27];
         assert_eq!(classify_ll_badge_luma(&blank, 27, 27), None);
+    }
+
+    #[test]
+    fn ocr_snippet_normalizes_quotes_whitespace_and_truncates() {
+        assert_eq!(format_ocr_snippet("  line1\n\t\"quoted\"\r\nline2  "), "line1 'quoted' line2");
+        assert_eq!(format_ocr_snippet("   \n\t  "), "");
+        let exact_with_ws = format!("{}   \n", "a".repeat(MAX_LOGGED_OCR_LEN));
+        assert_eq!(format_ocr_snippet(&exact_with_ws).chars().count(), MAX_LOGGED_OCR_LEN);
+        let long = "a".repeat(MAX_LOGGED_OCR_LEN + 50);
+        let snip = format_ocr_snippet(&long);
+        assert!(snip.ends_with("..."));
+        assert_eq!(snip.chars().count(), MAX_LOGGED_OCR_LEN + 3);
+    }
+
+    #[test]
+    fn trading_wallet_parse_discard_logs_raw_ocr_and_is_not_worker_error() {
+        let dir = std::env::temp_dir().join(format!("eft-hq-wallet-ocr-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let parsed = ParsedTrading {
+            traders: TRADERS
+                .iter()
+                .take(8)
+                .map(|&name| TraderReading {
+                    trader: name.to_string(),
+                    ll: Some(2),
+                    rep: Some(0.55),
+                    locked: false,
+                })
+                .collect(),
+            wallet: None,
+            wallet_raw_ocr: Some("WEIGHT 34.2 / 60.0\n\"NO RUB\"".into()),
+            level: Some(17),
+            reps_count: 8,
+            lls_count: 8,
+        };
+        let mut confirmer = WalletConfirmer::new();
+        let out = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T03:00:00Z", &mut confirmer);
+        assert!(out.accepted);
+        assert!(!out.is_worker_error);
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("TRADING DISCARDED reason=\"could not parse RUB/EUR/USD wallet totals from TRADING region\" ocr=\"WEIGHT 34.2 / 60.0 'NO RUB'\""));
+
+        // Rep validation discard must also carry wallet_ocr and NOT be flagged as worker error.
+        let low_reps = ParsedTrading {
+            traders: parsed.traders[..3].to_vec(),
+            wallet: None,
+            wallet_raw_ocr: Some("GARBAGE 123".into()),
+            level: None,
+            reps_count: 3,
+            lls_count: 3,
+        };
+        let out2 = apply_trading_read_to_dir(&dir, &low_reps, "2026-12-29T03:00:02Z", &mut confirmer);
+        assert!(!out2.accepted);
+        assert!(!out2.is_worker_error);
+        let log2 = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log2.contains("wallet_ocr=\"GARBAGE 123\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stash_wallet_parse_discard_logs_ocr_field_without_worker_error() {
+        let dir = std::env::temp_dir().join(format!("eft-hq-stash-ocr-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let item = CaptureWorkItem {
+            screen: ScreenKind::Stash,
+            frame: crate::capture::CapturedFrame {
+                width: 640,
+                height: 360,
+                bgra: vec![24u8; 640 * 360 * 4],
+            },
+            region_hash: 42,
+            captured_utc: "2026-12-29T03:01:00Z".into(),
+        };
+        let out = process_capture_item(&dir, &item);
+        assert!(!out.accepted);
+        assert!(!out.is_worker_error);
+        assert!(out
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("could not parse RUB/EUR/USD wallet totals from STASH region"));
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("STASH DISCARDED reason=\"could not parse RUB/EUR/USD wallet totals from STASH region\" ocr=\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2100,8 +2100,9 @@ pub fn raid_state_from_events(events: &[Event]) -> RaidState {
 /// When `current_session_key` is `Some(k)`, only events belonging to that session
 /// are considered so an unclosed raid from a previous game launch never keeps
 /// capture suspended after EFT restarts.
-/// A raid is active from its `raid.started` event until a subsequent
-/// `raid.match_over` or `net.disconnect` (`ts >= start.ts`) resolves it.
+/// A raid is active from `raid.started` or an open `net.connect` session span
+/// until a subsequent `raid.match_over` or `net.disconnect` (`ts >= start.ts`)
+/// resolves it.
 pub fn raid_state_from_events_for_session(
     events: &[Event],
     current_session_key: Option<&str>,
@@ -2134,7 +2135,7 @@ pub fn raid_state_from_events_for_session(
             continue;
         }
         match e.kind.as_str() {
-            "raid.started" => {
+            "raid.started" | "net.connect" => {
                 last_start_ts = Some(last_start_ts.map_or(e.ts, |p| p.max(e.ts)));
             }
             "raid.match_over" | "net.disconnect" => {
@@ -2185,7 +2186,9 @@ fn newest_session_has_new_bytes(cfg: &Config) -> bool {
         if file_kind(&name).is_none() {
             continue;
         }
-        let Ok(meta) = e.metadata() else {
+        // Open the file handle to read live length on Windows NTFS, where
+        // directory-entry metadata can lag behind an active writer.
+        let Ok(meta) = fs::File::open(e.path()).and_then(|f| f.metadata()) else {
             continue;
         };
         if !meta.is_file() {

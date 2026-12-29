@@ -607,6 +607,89 @@ fn v171_network_thread_processing_limit_and_raid_state_gate() {
 }
 
 #[test]
+fn v182_scav_raid_gate_open_net_connect_and_real_excerpt() {
+    use eft_hq::parser::{parse_application, parse_network, PendingRaid};
+    use eft_hq::state::raid_state_from_events_for_session;
+    use std::collections::HashSet;
+
+    // Sanitized excerpt from live 1.4.0.0.49581 Scav session
+    // (log_2026.12.28_21-42-16_1.4.0.0.49581): profileId, IP, port, and Sid sanitized.
+    let scav_app = "\
+2026-12-28 21:47:36.073|1.4.0.0.49581|Info|application|scene preset path:maps/city_preset.bundle rcid:city.scenespreset.asset\n\
+2026-12-28 21:47:45.008|1.4.0.0.49581|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Profileid: 000000000000000000000000, Status: Busy, RaidMode: Online, Ip: 127.0.0.1, Port: 0, Location: TarkovStreets, Sid: sanitized_sid, GameMode: deathmatch, shortId: 56Z2ZY'\n\
+2026-12-28 21:48:45.788|1.4.0.0.49581|Info|application|GameStarted:59.39(59.39) real:70.53(70.53) diff:11.14\n\
+2026-12-28 21:48:46.030|1.4.0.0.49581|Info|application|[Transit] `000000000000000000000000` Count:0, EventPlayer:False\n";
+
+    let scav_net = "\
+2026-12-28 21:47:45.075|1.4.0.0.49581|Info|network-connection|Connect (address: 127.0.0.1:0)\n\
+2026-12-28 21:47:45.075|1.4.0.0.49581|Info|network-connection|Exit to the 'Initial' state (address: 127.0.0.1:0)\n\
+2026-12-28 21:47:45.075|1.4.0.0.49581|Info|network-connection|Enter to the 'Connecting' state (address: 127.0.0.1:0, syn: True, asc: False)\n\
+2026-12-28 21:47:45.075|1.4.0.0.49581|Info|network-connection|Send connect (address: 127.0.0.1:0, syn: True, asc: False)\n\
+2026-12-28 21:47:45.120|1.4.0.0.49581|Info|network-connection|Enter to the 'Connected' state (address: 127.0.0.1:0, syn: False, asc: True)\n\
+2026-12-28 21:47:45.120|1.4.0.0.49581|Info|network-connection|Send connect (address: 127.0.0.1:0, syn: False, asc: True)\n";
+
+    let net_out = parse_network("scav_sess", "net", 0, scav_net.as_bytes(), 0);
+    assert_eq!(net_out.parse_errors, 0);
+    assert_eq!(net_out.events.len(), 1);
+    assert_eq!(net_out.events[0].kind, "net.connect");
+    let sess_key = net_out.events[0].session.clone().unwrap();
+
+    // Open net.connect span alone must suspend capture even before application_*.log flushes GameStarted:.
+    let before_app = raid_state_from_events_for_session(&net_out.events, Some(&sess_key));
+    assert!(before_app.active, "open net.connect span must mark raid active");
+
+    // Once application_*.log flushes, Scav session also emits raid.started with map + short_id.
+    let mut pending = PendingRaid::default();
+    let mut seen = HashSet::new();
+    let app_out = parse_application("scav_sess", "app", 0, scav_app.as_bytes(), 0, &mut pending, &mut seen);
+    assert_eq!(app_out.parse_errors, 0);
+    assert_eq!(app_out.events.len(), 1);
+    assert_eq!(app_out.events[0].kind, "raid.started");
+    assert_eq!(app_out.events[0].data["map"], "Streets of Tarkov");
+    assert_eq!(app_out.events[0].data["short_id"], "56Z2ZY");
+
+    let mut all = net_out.events;
+    all.extend(app_out.events);
+    let during = raid_state_from_events_for_session(&all, Some(&sess_key));
+    assert!(during.active);
+
+    // Closing via net.disconnect or raid.match_over resumes capture.
+    let dc_out = parse_network(
+        "scav_sess",
+        "net",
+        scav_net.len() as u64,
+        b"2026-12-28 21:55:10.000|1.4.0.0.49581|Info|network-connection|Enter to the 'Disconnected' state (address: 127.0.0.1:0, reason: 0)\n",
+        0,
+    );
+    assert_eq!(dc_out.parse_errors, 0);
+    all.extend(dc_out.events);
+    let after_dc = raid_state_from_events_for_session(&all, Some(&sess_key));
+    assert!(!after_dc.active);
+    assert!(after_dc.last_end_ts.unwrap() >= after_dc.last_start_ts.unwrap());
+
+    // Subsequent raid.match_over vs net.connect ordering: PMC raid suspend/resume unchanged.
+    let ev = |id: &str, ts: i64, kind: &str| eft_hq::parser::Event {
+        id: id.into(),
+        v: 1,
+        ts,
+        kind: kind.into(),
+        session: Some("pmc".into()),
+        data: serde_json::json!({}),
+    };
+    let pmc = vec![
+        ev("p1", 100, "net.connect"),
+        ev("p2", 160, "raid.started"),
+        ev("p3", 600, "raid.match_over"),
+    ];
+    assert!(!raid_state_from_events_for_session(&pmc, Some("pmc")).active);
+    let mut pmc2 = pmc;
+    pmc2.push(ev("p4", 610, "net.disconnect"));
+    assert!(!raid_state_from_events_for_session(&pmc2, Some("pmc")).active);
+    pmc2.push(ev("p5", 700, "net.connect"));
+    assert!(raid_state_from_events_for_session(&pmc2, Some("pmc")).active);
+}
+
+#[test]
 fn high6_raid_pairing_per_session_fallback_bound_reconnect() {
     use eft_hq::meta::Meta;
     use eft_hq::parser::Event;
