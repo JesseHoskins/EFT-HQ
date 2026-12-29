@@ -4,8 +4,15 @@
 //! - OFF by default (`<data_dir>/capture.json` defaults to `{ "enabled": false }`).
 //! - Screen pixels ONLY via Windows Graphics Capture (WGC). Never opens, reads,
 //!   or injects into the game process; no input simulation, hotkeys, or macros.
-//! - Foreground gated: only captures while the window titled "Escape from Tarkov"
-//!   is the foreground window (`GetForegroundWindow`).
+//! - Foreground gated: only captures while the EFT game window
+//!   (discovered by process image name `EscapeFromTarkov.exe`, with exact-title
+//!   `FindWindowW` fallback) is the foreground window (`GetForegroundWindow`).
+//! - Process discovery only queries the OS image filename (`PROCESS_QUERY_LIMITED_INFORMATION`
+//!   with `TH32CS_SNAPPROCESS` fallback); never reads game memory or injects.
+//! - Raid gated: fully suspended (no WGC session, zero frames pulled) while a
+//!   raid is active per the log pipeline (`raid.started` until `raid.match_over`
+//!   or `net.disconnect`), with a belt-and-braces fallback suspending on the
+//!   first non-target frame after an accepted read.
 //! - Rate limited to at most 1 frame every 2 seconds.
 //! - Every frame is immediately downscaled to a compact 160x90 thumbnail and
 //!   classified cheaply as `TRADING`, `STASH`, or `None`. Non-target frames are
@@ -29,10 +36,14 @@ use crate::recognition;
 use crate::state::{self, Config, Wallet};
 use crate::timeutil;
 
-/// Exact window title used for foreground-gated capture.
+/// Exact window title used as a fallback if process discovery finds nothing.
 pub const EFT_WINDOW_TITLE: &str = "Escape from Tarkov";
+/// Process image name matched during top-level window enumeration.
+pub const EFT_PROCESS_NAME: &str = "EscapeFromTarkov.exe";
 /// Minimum interval between captured frames.
 pub const CAPTURE_INTERVAL: Duration = Duration::from_secs(2);
+/// Minimum interval between incremental log-pipeline raid-state checks.
+pub const RAID_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Compact thumbnail width used for cheap classification.
 pub const THUMB_W: usize = 160;
 /// Compact thumbnail height used for cheap classification.
@@ -90,6 +101,8 @@ pub struct CaptureStatus {
     pub running: bool,
     pub eft_window_found: bool,
     pub eft_foreground: bool,
+    #[serde(default)]
+    pub raid_suspended: bool,
     pub ocr_backend: String,
     pub last_read_utc: Option<String>,
     pub last_screen: Option<String>,
@@ -107,6 +120,7 @@ impl CaptureStatus {
             running: false,
             eft_window_found: false,
             eft_foreground: false,
+            raid_suspended: false,
             ocr_backend: recognition::ocr_backend_name().to_string(),
             last_read_utc: None,
             last_screen: None,
@@ -630,6 +644,108 @@ impl ScreenStability {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateTransition {
+    None,
+    SuspendedLog,
+    SuspendedFrame,
+    Resumed,
+}
+
+/// Tracks whether screen capture is currently suspended for an active raid.
+///
+/// Primary trigger: `raid.started` in the log pipeline until resolved by a
+/// subsequent `raid.match_over` or `net.disconnect`.
+/// Belt-and-braces trigger: first frame classifying as neither `TRADING` nor
+/// `STASH` after an accepted read while not already suspended.
+#[derive(Clone, Debug, Default)]
+pub struct RaidGate {
+    log_active: bool,
+    frame_suspended: bool,
+    frame_suspend_end_ts: Option<i64>,
+}
+
+impl RaidGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.log_active || self.frame_suspended
+    }
+
+    pub fn update_from_log(&mut self, raid: &state::RaidState) -> GateTransition {
+        if raid.active {
+            if !self.is_suspended() {
+                self.log_active = true;
+                return GateTransition::SuspendedLog;
+            }
+            self.log_active = true;
+            return GateTransition::None;
+        }
+
+        if self.log_active {
+            self.log_active = false;
+            self.frame_suspended = false;
+            self.frame_suspend_end_ts = None;
+            return GateTransition::Resumed;
+        }
+
+        if self.frame_suspended {
+            let new_end = match (self.frame_suspend_end_ts, raid.last_end_ts) {
+                (Some(prev), Some(cur)) => cur > prev,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if new_end {
+                self.frame_suspended = false;
+                self.frame_suspend_end_ts = None;
+                return GateTransition::Resumed;
+            }
+        }
+
+        GateTransition::None
+    }
+
+    pub fn on_frame_classified(
+        &mut self,
+        screen: Option<ScreenKind>,
+        had_read: bool,
+        raid: &state::RaidState,
+    ) -> GateTransition {
+        if self.is_suspended() || !had_read || screen.is_some() {
+            return GateTransition::None;
+        }
+        self.frame_suspended = true;
+        self.frame_suspend_end_ts = raid.last_end_ts;
+        GateTransition::SuspendedFrame
+    }
+}
+
+/// Pure helper selecting the largest visible window (by client area) matching
+/// the target process image name. Each item is `(visible, width, height)`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn select_largest_window_index(candidates: &[(bool, i32, i32)]) -> Option<usize> {
+    candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, (visible, w, h))| *visible && *w > 0 && *h > 0)
+        .max_by_key(|(_, (_, w, h))| (*w as i64) * (*h as i64))
+        .map(|(i, _)| i)
+}
+
+fn log_lifecycle(data_dir: &Path, msg: &str) {
+    let ts = timeutil::iso(timeutil::now());
+    recognition::append_capture_log(data_dir, &format!("{} {}", ts, msg));
+}
+
+fn screen_label(screen: Option<ScreenKind>) -> &'static str {
+    match screen {
+        Some(s) => s.as_str(),
+        None => "none",
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Async latest-slot mailbox & controller
 // ---------------------------------------------------------------------------
@@ -753,6 +869,7 @@ impl CaptureController {
                 s.running = false;
                 s.eft_window_found = false;
                 s.eft_foreground = false;
+                s.raid_suspended = false;
             } else {
                 s.last_error = None;
             }
@@ -775,9 +892,11 @@ impl CaptureController {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let slot = Arc::new(LatestSlot::new());
+        let had_read = Arc::new(AtomicBool::new(false));
 
         if let Ok(mut s) = self.status.lock() {
             s.running = true;
+            s.raid_suspended = false;
             s.last_error = None;
         }
 
@@ -786,6 +905,7 @@ impl CaptureController {
         let ocr_slot = Arc::clone(&slot);
         let ocr_stop = Arc::clone(&stop);
         let ocr_status = Arc::clone(&self.status);
+        let ocr_had_read = Arc::clone(&had_read);
         let ocr_thread = std::thread::Builder::new()
             .name("eft-hq-ocr".to_string())
             .spawn(move || {
@@ -799,6 +919,9 @@ impl CaptureController {
                     }
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
+                    }
+                    if outcome.accepted {
+                        ocr_had_read.store(true, Ordering::Release);
                     }
                     if let Ok(mut s) = ocr_status.lock() {
                         s.ocr_backend = recognition::ocr_backend_name().to_string();
@@ -821,13 +944,15 @@ impl CaptureController {
             .ok();
 
         // Capture thread (WGC on Windows, clean no-op notice on non-Windows)
+        let cap_cfg = self.cfg.clone();
         let cap_stop = Arc::clone(&stop);
         let cap_slot = Arc::clone(&slot);
         let cap_status = Arc::clone(&self.status);
+        let cap_had_read = Arc::clone(&had_read);
         let capture_thread = std::thread::Builder::new()
             .name("eft-hq-capture".to_string())
             .spawn(move || {
-                platform::run_capture_loop(cap_stop, cap_slot, cap_status);
+                platform::run_capture_loop(cap_cfg, cap_stop, cap_slot, cap_status, cap_had_read);
             })
             .ok();
 
@@ -874,20 +999,25 @@ mod platform {
     use super::*;
 
     pub fn run_capture_loop(
+        cfg: Config,
         stop: Arc<AtomicBool>,
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
+        _had_read: Arc<AtomicBool>,
     ) {
+        log_lifecycle(&cfg.data_dir, "worker started");
         if let Ok(mut s) = status.lock() {
             s.running = false;
             s.eft_window_found = false;
             s.eft_foreground = false;
+            s.raid_suspended = false;
             s.last_error = Some("screen capture is only supported on Windows".to_string());
         }
         // Keep waiting until stopped so restart logic stays clean.
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(250));
         }
+        log_lifecycle(&cfg.data_dir, "worker stopped");
         slot.signal_stop();
     }
 }
@@ -895,14 +1025,15 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use windows::core::{Interface, PCWSTR};
+    use std::collections::HashMap;
+    use windows::core::{Interface, PCWSTR, PWSTR};
     use windows::Graphics::Capture::{
         Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
     };
     use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
     use windows::Graphics::DirectX::DirectXPixelFormat;
     use windows::Graphics::SizeInt32;
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
@@ -910,22 +1041,197 @@ mod platform {
         D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows::Win32::System::WinRT::Direct3D11::{
         CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
     };
     use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, FindWindowW, GetClientRect, GetForegroundWindow, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    #[derive(Clone, Debug)]
+    struct WindowInfo {
+        hwnd: HWND,
+        title: String,
+        width: i32,
+        height: i32,
+        via: &'static str,
+    }
 
     fn wide_null(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn find_eft_window() -> Option<HWND> {
+    fn window_title(hwnd: HWND) -> String {
+        let len = unsafe { GetWindowTextLengthW(hwnd) };
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if copied <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..copied as usize])
+    }
+
+    fn window_client_size(hwnd: HWND) -> (i32, i32) {
+        let mut rect = RECT::default();
+        if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+            (rect.right - rect.left, rect.bottom - rect.top)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn build_toolhelp_process_map() -> HashMap<u32, String> {
+        let mut map = HashMap::new();
+        let snap = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
+            Ok(h) => h,
+            Err(_) => return map,
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                map.insert(entry.th32ProcessID, name);
+                if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                    break;
+                }
+            }
+        }
+        unsafe {
+            let _ = CloseHandle(snap);
+        }
+        map
+    }
+
+    fn process_image_name(
+        pid: u32,
+        cache: &mut HashMap<u32, Option<String>>,
+        snapshot: &mut Option<HashMap<u32, String>>,
+    ) -> Option<String> {
+        if let Some(cached) = cache.get(&pid) {
+            return cached.clone();
+        }
+        let mut found: Option<String> = None;
+        if let Ok(handle) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+            let mut buf = vec![0u16; 512];
+            let mut size = buf.len() as u32;
+            let ok = unsafe {
+                QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR::from_raw(buf.as_mut_ptr()),
+                    &mut size,
+                )
+            };
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            if ok.is_ok() && size > 0 {
+                let full = String::from_utf16_lossy(&buf[..size as usize]);
+                let base = full.rsplit(['\\', '/']).next().unwrap_or(&full);
+                found = Some(base.to_string());
+            }
+        }
+        if found.is_none() {
+            let snap = snapshot.get_or_insert_with(build_toolhelp_process_map);
+            found = snap.get(&pid).cloned();
+        }
+        cache.insert(pid, found.clone());
+        found
+    }
+
+    struct EnumState {
+        candidates: Vec<(HWND, bool, i32, i32)>,
+        proc_cache: HashMap<u32, Option<String>>,
+        toolhelp_map: Option<HashMap<u32, String>>,
+    }
+
+    unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam.0 as *mut EnumState);
+        let visible = IsWindowVisible(hwnd).as_bool();
+        if !visible {
+            return BOOL(1);
+        }
+        let (w, h) = window_client_size(hwnd);
+        if w <= 0 || h <= 0 {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        if let Some(name) = process_image_name(pid, &mut state.proc_cache, &mut state.toolhelp_map) {
+            if name.eq_ignore_ascii_case(EFT_PROCESS_NAME) {
+                state.candidates.push((hwnd, visible, w, h));
+            }
+        }
+        BOOL(1)
+    }
+
+    fn find_eft_window() -> Option<WindowInfo> {
+        let mut state = EnumState {
+            candidates: Vec::new(),
+            proc_cache: HashMap::new(),
+            toolhelp_map: None,
+        };
+        let _ = unsafe {
+            EnumWindows(
+                Some(enum_windows_cb),
+                LPARAM(&mut state as *mut EnumState as isize),
+            )
+        };
+        let shape: Vec<(bool, i32, i32)> = state
+            .candidates
+            .iter()
+            .map(|&(_, v, w, h)| (v, w, h))
+            .collect();
+        if let Some(idx) = select_largest_window_index(&shape) {
+            let (hwnd, _, w, h) = state.candidates[idx];
+            return Some(WindowInfo {
+                hwnd,
+                title: window_title(hwnd),
+                width: w,
+                height: h,
+                via: "process",
+            });
+        }
+
+        // Exact-title fallback if process discovery found nothing.
         let title = wide_null(EFT_WINDOW_TITLE);
         let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR::from_raw(title.as_ptr())) };
         match hwnd {
-            Ok(h) if !h.0.is_null() => Some(h),
+            Ok(h) if !h.0.is_null() => {
+                let (w, ht) = window_client_size(h);
+                Some(WindowInfo {
+                    hwnd: h,
+                    title: window_title(h),
+                    width: w,
+                    height: ht,
+                    via: "title-fallback",
+                })
+            }
             _ => None,
         }
     }
@@ -1117,30 +1423,86 @@ mod platform {
     }
 
     pub fn run_capture_loop(
+        cfg: Config,
         stop: Arc<AtomicBool>,
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
+        had_read: Arc<AtomicBool>,
     ) {
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        log_lifecycle(&cfg.data_dir, "worker started");
+
         let mut session: Option<WgcSession> = None;
         let mut stability = ScreenStability::new();
+        let mut raid_gate = RaidGate::new();
         let mut last_tick = Instant::now() - CAPTURE_INTERVAL;
+        let mut last_raid_poll = Instant::now() - RAID_POLL_INTERVAL;
+        let mut cached_raid = state::RaidState::default();
+        let mut had_window = false;
+        let mut last_screen_class: Option<Option<ScreenKind>> = None;
 
         while !stop.load(Ordering::Acquire) {
-            let hwnd_opt = find_eft_window();
-            let fg = hwnd_opt.map(is_foreground).unwrap_or(false);
-
-            if let Ok(mut s) = status.lock() {
-                s.eft_window_found = hwnd_opt.is_some();
-                s.eft_foreground = fg;
+            if last_raid_poll.elapsed() >= RAID_POLL_INTERVAL {
+                last_raid_poll = Instant::now();
+                cached_raid = state::poll_raid_state(&cfg);
+                match raid_gate.update_from_log(&cached_raid) {
+                    GateTransition::SuspendedLog => {
+                        session = None;
+                        stability = ScreenStability::new();
+                        last_screen_class = None;
+                        log_lifecycle(&cfg.data_dir, "capture suspended: raid active");
+                    }
+                    GateTransition::Resumed => {
+                        had_read.store(false, Ordering::Release);
+                        stability = ScreenStability::new();
+                        last_screen_class = None;
+                        log_lifecycle(&cfg.data_dir, "capture resumed: raid ended");
+                    }
+                    GateTransition::None | GateTransition::SuspendedFrame => {}
+                }
             }
 
-            let Some(hwnd) = hwnd_opt else {
+            let win_opt = find_eft_window();
+            let fg = win_opt.as_ref().map(|w| is_foreground(w.hwnd)).unwrap_or(false);
+
+            match &win_opt {
+                Some(info) if !had_window => {
+                    had_window = true;
+                    log_lifecycle(
+                        &cfg.data_dir,
+                        &format!(
+                            "window found title=\"{}\" size={}x{} via={}",
+                            info.title, info.width, info.height, info.via
+                        ),
+                    );
+                }
+                None if had_window => {
+                    had_window = false;
+                    log_lifecycle(&cfg.data_dir, "window lost");
+                }
+                _ => {}
+            }
+
+            if let Ok(mut s) = status.lock() {
+                s.eft_window_found = win_opt.is_some();
+                s.eft_foreground = fg;
+                s.raid_suspended = raid_gate.is_suspended();
+            }
+
+            if raid_gate.is_suspended() {
+                session = None;
+                sleep_interruptible(&stop, Duration::from_millis(500));
+                continue;
+            }
+
+            let Some(win) = win_opt else {
                 session = None;
                 stability = ScreenStability::new();
+                last_screen_class = None;
                 sleep_interruptible(&stop, Duration::from_millis(500));
                 continue;
             };
+            let hwnd = win.hwnd;
 
             if !fg {
                 // Foreground gating: do not read frames while EFT is unfocused.
@@ -1163,6 +1525,7 @@ mod platform {
                         }
                     }
                     Err(e) => {
+                        log_lifecycle(&cfg.data_dir, &format!("wgc create error: {}", e));
                         if let Ok(mut st) = status.lock() {
                             st.last_error = Some(e);
                         }
@@ -1186,6 +1549,42 @@ mod platform {
             match grabbed {
                 Ok(Some(frame)) => {
                     let screen_opt = classify_frame(&frame);
+                    let prev_class = last_screen_class.unwrap_or(None);
+                    if last_screen_class.is_none() && screen_opt.is_some()
+                        || last_screen_class.is_some() && prev_class != screen_opt
+                    {
+                        log_lifecycle(
+                            &cfg.data_dir,
+                            &format!(
+                                "screen {} -> {}",
+                                screen_label(prev_class),
+                                screen_label(screen_opt)
+                            ),
+                        );
+                    }
+                    last_screen_class = Some(screen_opt);
+
+                    // Belt-and-braces raid gate: if raid.started has not landed in logs yet
+                    // (or lands late), suspend on the first non-target frame after a read.
+                    if raid_gate.on_frame_classified(
+                        screen_opt,
+                        had_read.load(Ordering::Acquire),
+                        &cached_raid,
+                    ) == GateTransition::SuspendedFrame
+                    {
+                        session = None;
+                        stability = ScreenStability::new();
+                        last_screen_class = None;
+                        if let Ok(mut st) = status.lock() {
+                            st.raid_suspended = true;
+                        }
+                        log_lifecycle(
+                            &cfg.data_dir,
+                            "capture suspended: raid active (frame gate)",
+                        );
+                        continue;
+                    }
+
                     if let Some(screen) = stability.observe(screen_opt) {
                         let hash = region_hash(&frame, screen);
                         if stability.should_submit(screen, hash) {
@@ -1202,6 +1601,7 @@ mod platform {
                 Ok(None) => {}
                 Err(e) => {
                     session = None;
+                    log_lifecycle(&cfg.data_dir, &format!("wgc grab error: {}", e));
                     if let Ok(mut st) = status.lock() {
                         st.last_error = Some(e);
                     }
@@ -1215,8 +1615,10 @@ mod platform {
                 s.running = false;
                 s.eft_window_found = false;
                 s.eft_foreground = false;
+                s.raid_suspended = false;
             }
         }
+        log_lifecycle(&cfg.data_dir, "worker stopped");
         slot.signal_stop();
     }
 
@@ -1406,5 +1808,82 @@ mod tests {
             }
         }
         assert_ne!(ha, region_hash(&b, ScreenKind::Trading));
+    }
+
+    #[test]
+    fn select_largest_visible_window_ignores_hidden_and_zero_area() {
+        assert_eq!(select_largest_window_index(&[]), None);
+        assert_eq!(
+            select_largest_window_index(&[(false, 2560, 1440), (true, 0, 100), (true, 100, 0)]),
+            None
+        );
+        assert_eq!(
+            select_largest_window_index(&[
+                (false, 3840, 2160),
+                (true, 1280, 720),
+                (true, 2560, 1440),
+                (true, 640, 480),
+            ]),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn raid_gate_log_and_belt_and_braces_transitions() {
+        let mut gate = RaidGate::new();
+        let idle = state::RaidState {
+            active: false,
+            last_start_ts: None,
+            last_end_ts: Some(100),
+        };
+        assert_eq!(gate.update_from_log(&idle), GateTransition::None);
+        assert!(!gate.is_suspended());
+
+        // Primary log trigger: raid.started suspends until match_over/net.disconnect.
+        let active = state::RaidState {
+            active: true,
+            last_start_ts: Some(200),
+            last_end_ts: Some(100),
+        };
+        assert_eq!(gate.update_from_log(&active), GateTransition::SuspendedLog);
+        assert!(gate.is_suspended());
+        assert_eq!(gate.update_from_log(&active), GateTransition::None);
+
+        let ended = state::RaidState {
+            active: false,
+            last_start_ts: Some(200),
+            last_end_ts: Some(300),
+        };
+        assert_eq!(gate.update_from_log(&ended), GateTransition::Resumed);
+        assert!(!gate.is_suspended());
+
+        // Belt-and-braces trigger does NOT fire before a read.
+        assert_eq!(gate.on_frame_classified(None, false, &ended), GateTransition::None);
+        // After a read, STASH/TRADING do not suspend.
+        assert_eq!(
+            gate.on_frame_classified(Some(ScreenKind::Trading), true, &ended),
+            GateTransition::None
+        );
+        assert_eq!(
+            gate.on_frame_classified(Some(ScreenKind::Stash), true, &ended),
+            GateTransition::None
+        );
+        // First None frame after a read suspends immediately.
+        assert_eq!(
+            gate.on_frame_classified(None, true, &ended),
+            GateTransition::SuspendedFrame
+        );
+        assert!(gate.is_suspended());
+        // Does not resume on unchanged last_end_ts.
+        assert_eq!(gate.update_from_log(&ended), GateTransition::None);
+        assert!(gate.is_suspended());
+        // Resumes once a newer raid end event arrives.
+        let next_end = state::RaidState {
+            active: false,
+            last_start_ts: Some(400),
+            last_end_ts: Some(500),
+        };
+        assert_eq!(gate.update_from_log(&next_end), GateTransition::Resumed);
+        assert!(!gate.is_suspended());
     }
 }

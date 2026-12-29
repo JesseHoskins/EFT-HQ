@@ -733,6 +733,7 @@ pub fn parse_network(
             || trimmed.starts_with("Disconnect (")
             || trimmed.starts_with("Send disconnect (")
             || trimmed.starts_with("Statistics (")
+            || trimmed.starts_with("Thread processing exceeded the limit [")
             || trimmed == "Thread was being aborted."
         {
             // Known companion state-machine line; no event emitted, no error counted.

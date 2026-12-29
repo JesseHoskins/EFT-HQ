@@ -723,6 +723,7 @@ function currentCapture() {
     running: !!(base && base.running),
     eft_window_found: !!(base && base.eft_window_found),
     eft_foreground: !!(base && base.eft_foreground),
+    raid_suspended: !!(base && base.raid_suspended),
     ocr_backend: base?.ocr_backend || "",
     last_read_utc: base?.last_read_utc || null,
     last_screen: base?.last_screen || null,
@@ -1879,6 +1880,16 @@ function buildCaptureStatusHtml() {
   }
   const walletTip = walletTipParts.length ? walletTipParts.join(" · ") : "No wallet capture yet";
 
+  const windowStateText = cap.eft_foreground
+    ? "window foreground"
+    : (cap.eft_window_found ? "window found (background)" : "window not found");
+  const windowStateCls = cap.eft_foreground
+    ? ""
+    : (cap.eft_window_found ? "faint" : "health-warn");
+  const raidStateHtml = cap.raid_suspended
+    ? ` · <span class="health-warn">suspended (raid active)</span>`
+    : "";
+
   const metaTipParts = [];
   if (cap.last_screen) metaTipParts.push(`Last screen: ${cap.last_screen}`);
   if (cap.last_read_utc) metaTipParts.push(`Read: ${fmtTs(cap.last_read_utc)}`);
@@ -1886,6 +1897,7 @@ function buildCaptureStatusHtml() {
   if (cap.ocr_backend) metaTipParts.push(`OCR: ${cap.ocr_backend}`);
   if (cap.enabled) {
     metaTipParts.push(cap.eft_foreground ? "EFT foreground" : (cap.eft_window_found ? "EFT in background" : "EFT window not found"));
+    if (cap.raid_suspended) metaTipParts.push("Suspended: raid active");
   }
   const readoutTip = metaTipParts.join(" · ");
 
@@ -1897,13 +1909,16 @@ function buildCaptureStatusHtml() {
   const errHtml = cap.last_error
     ? `<div class="health-line health-bad">Capture error: ${esc(cap.last_error)}</div>`
     : "";
+  const windowHtml = cap.enabled
+    ? ` · <span class="${windowStateCls}">${esc(windowStateText)}</span>${raidStateHtml}`
+    : "";
 
   return `<div class="capture-row">
     <button type="button" id="capture-toggle" class="capture-toggle${cap.enabled ? " on" : ""}" aria-pressed="${cap.enabled ? "true" : "false"}" title="${esc(toggleTitle)}" ${capturePending ? "disabled" : ""}>
       <span class="capture-toggle-dot" aria-hidden="true"></span>
       <span>${esc(toggleLabel)}</span>
     </button>
-    <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)} · last read <span class="num">${esc(lastReadText)}</span> · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span></span> · standings <span class="num">${esc(standingsText)}</span></span>
+    <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)}${windowHtml} · last read <span class="num">${esc(lastReadText)}</span> · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span></span> · standings <span class="num">${esc(standingsText)}</span></span>
   </div>${errHtml}`;
 }
 

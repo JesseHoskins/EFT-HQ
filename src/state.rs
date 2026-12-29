@@ -8,6 +8,12 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+fn digest_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 use crate::meta::Meta;
 use crate::parser::{self, Event, PendingRaid};
@@ -445,6 +451,7 @@ fn file_kind(name: &str) -> Option<&'static str> {
 }
 
 pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
+    let _digest_guard = digest_lock().lock().unwrap_or_else(|e| e.into_inner());
     let logs_dir = cfg.logs_dir.clone().ok_or("no logs dir configured (--logs-dir or config)")?;
     let logs_rd = fs::read_dir(&logs_dir)
         .map_err(|e| format!("cannot read logs_dir {}: {}", logs_dir.display(), e))?;
@@ -2026,4 +2033,138 @@ pub fn build_snapshot_with_anchors(
         }
     }
     snap
+}
+
+// ---------- live raid gate helpers ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RaidState {
+    pub active: bool,
+    pub last_start_ts: Option<i64>,
+    pub last_end_ts: Option<i64>,
+}
+
+/// Compute raid state from the normalized event stream for the most recent
+/// session containing any raid/network event.
+pub fn raid_state_from_events(events: &[Event]) -> RaidState {
+    raid_state_from_events_for_session(events, None)
+}
+
+/// Compute raid state from the normalized event stream.
+/// When `current_session_key` is `Some(k)`, only events belonging to that session
+/// are considered so an unclosed raid from a previous game launch never keeps
+/// capture suspended after EFT restarts.
+/// A raid is active from its `raid.started` event until a subsequent
+/// `raid.match_over` or `net.disconnect` (`ts >= start.ts`) resolves it.
+pub fn raid_state_from_events_for_session(
+    events: &[Event],
+    current_session_key: Option<&str>,
+) -> RaidState {
+    let target_session: Option<&str> = if let Some(k) = current_session_key {
+        Some(k)
+    } else {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "raid.started"
+                        | "raid.match_over"
+                        | "net.disconnect"
+                        | "net.connect"
+                        | "raid.reconnected"
+                )
+            })
+            .max_by_key(|e| e.ts)
+            .and_then(|e| e.session.as_deref())
+    };
+    let Some(sess) = target_session else {
+        return RaidState::default();
+    };
+    let mut last_start_ts: Option<i64> = None;
+    let mut last_end_ts: Option<i64> = None;
+    for e in events {
+        if e.session.as_deref() != Some(sess) {
+            continue;
+        }
+        match e.kind.as_str() {
+            "raid.started" => {
+                last_start_ts = Some(last_start_ts.map_or(e.ts, |p| p.max(e.ts)));
+            }
+            "raid.match_over" | "net.disconnect" => {
+                last_end_ts = Some(last_end_ts.map_or(e.ts, |p| p.max(e.ts)));
+            }
+            _ => {}
+        }
+    }
+    let active = match (last_start_ts, last_end_ts) {
+        (Some(st), Some(et)) => et < st,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    RaidState {
+        active,
+        last_start_ts,
+        last_end_ts,
+    }
+}
+
+fn newest_session_dir(logs_dir: &Path) -> Option<(String, PathBuf)> {
+    let rd = fs::read_dir(logs_dir).ok()?;
+    let mut best: Option<(String, PathBuf)> = None;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("log_") && e.path().is_dir() {
+            if best.as_ref().map(|(b, _)| name > *b).unwrap_or(true) {
+                best = Some((name, e.path()));
+            }
+        }
+    }
+    best
+}
+
+fn newest_session_has_new_bytes(cfg: &Config) -> bool {
+    let Some(logs_dir) = cfg.logs_dir.as_deref() else {
+        return false;
+    };
+    let Some((session, dir)) = newest_session_dir(logs_dir) else {
+        return false;
+    };
+    let cursor = load_cursor(&cfg.data_dir);
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if file_kind(&name).is_none() {
+            continue;
+        }
+        let Ok(meta) = e.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let key = format!("{}/{}", session, name);
+        let offset = cursor.files.get(&key).map(|fc| fc.offset).unwrap_or(0);
+        if meta.len() != offset {
+            return true;
+        }
+    }
+    false
+}
+
+/// Incrementally ingest any newly written EFT log bytes in the newest session
+/// (never opening backend logs) and return the current raid state.
+pub fn poll_raid_state(cfg: &Config) -> RaidState {
+    if newest_session_has_new_bytes(cfg) {
+        let _ = run_digest(cfg);
+    }
+    let current_key = cfg
+        .logs_dir
+        .as_deref()
+        .and_then(newest_session_dir)
+        .map(|(name, _)| parser::session_key(&name));
+    let events = load_events(&cfg.data_dir);
+    raid_state_from_events_for_session(&events, current_key.as_deref())
 }

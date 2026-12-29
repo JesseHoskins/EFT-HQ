@@ -1377,7 +1377,7 @@ pub fn recognize_stash_frame(_width: u32, _height: u32, _bgra: &[u8]) -> Result<
 
 // ---------- State updates & capture.log ----------
 
-fn append_capture_log(data_dir: &Path, line: &str) {
+pub(crate) fn append_capture_log(data_dir: &Path, line: &str) {
     let _ = std::fs::create_dir_all(data_dir);
     let path = data_dir.join("capture.log");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {

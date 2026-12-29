@@ -556,6 +556,57 @@ fn high5_network_parser_counts_unrecognized_headers() {
 }
 
 #[test]
+fn v171_network_thread_processing_limit_and_raid_state_gate() {
+    // Sanitized regression test from live 1.4.0.0.49581 network-connection log:
+    // IPs replaced with 127.0.0.1, no tokens.
+    let raw = "2026-12-28 20:05:12.887|1.4.0.0.49581|Info|network-connection|Connect (address: 127.0.0.1:0)\n\
+               2026-12-28 20:05:12.887|1.4.0.0.49581|Info|network-connection|Exit to the 'Initial' state (address: 127.0.0.1:0)\n\
+               2026-12-28 20:05:12.887|1.4.0.0.49581|Info|network-connection|Enter to the 'Connecting' state (address: 127.0.0.1:0, syn: True, asc: False)\n\
+               2026-12-28 20:05:12.887|1.4.0.0.49581|Info|network-connection|Send connect (address: 127.0.0.1:0, syn: True, asc: False)\n\
+               2026-12-28 20:05:12.933|1.4.0.0.49581|Info|network-connection|Enter to the 'Connected' state (address: 127.0.0.1:0, syn: False, asc: True)\n\
+               2026-12-28 20:05:12.933|1.4.0.0.49581|Info|network-connection|Send connect (address: 127.0.0.1:0, syn: False, asc: True)\n\
+               2026-12-28 20:07:28.972|1.4.0.0.49581|Error|network-connection|Thread processing exceeded the limit [2158/2000]\n\
+               2026-12-28 20:10:57.622|1.4.0.0.49581|Info|network-connection|Enter to the 'Disconnected' state (address: 127.0.0.1:0, reason: 0)\n";
+    let out = eft_hq::parser::parse_network("s", "net", 0, raw.as_bytes(), 0);
+    assert_eq!(out.parse_errors, 0);
+    assert_eq!(out.events.len(), 2);
+    assert_eq!(out.events[0].kind, "net.connect");
+    assert_eq!(out.events[1].kind, "net.disconnect");
+
+    use eft_hq::parser::Event;
+    use eft_hq::state::{raid_state_from_events, raid_state_from_events_for_session};
+    let ev = |id: &str, sess: &str, ts: i64, kind: &str| Event {
+        id: id.into(),
+        v: 1,
+        ts,
+        kind: kind.into(),
+        session: Some(sess.into()),
+        data: serde_json::json!({}),
+    };
+
+    let evs = vec![
+        ev("1", "s1", 100, "raid.started"),
+        ev("2", "s1", 200, "raid.match_over"),
+        ev("3", "s1", 300, "raid.started"),
+    ];
+    let st = raid_state_from_events(&evs);
+    assert!(st.active);
+    assert_eq!(st.last_start_ts, Some(300));
+    assert_eq!(st.last_end_ts, Some(200));
+
+    // Fresh session key with no events is NOT blocked by stale unclosed raid in s1.
+    let fresh = raid_state_from_events_for_session(&evs, Some("s2"));
+    assert!(!fresh.active);
+
+    // Resolving via net.disconnect clears active state.
+    let mut evs2 = evs;
+    evs2.push(ev("4", "s1", 350, "net.disconnect"));
+    let st2 = raid_state_from_events(&evs2);
+    assert!(!st2.active);
+    assert_eq!(st2.last_end_ts, Some(350));
+}
+
+#[test]
 fn high6_raid_pairing_per_session_fallback_bound_reconnect() {
     use eft_hq::meta::Meta;
     use eft_hq::parser::Event;
