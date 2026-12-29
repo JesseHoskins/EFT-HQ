@@ -3018,6 +3018,17 @@ th {
   margin-top: 3px;
 }
 
+.legend-zone-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius-sm);
+  padding: 0 5px;
+  line-height: 1.5;
+}
+
 .legend-multi-tag {
   font-family: var(--mono);
   font-size: 10px;

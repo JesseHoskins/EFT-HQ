@@ -944,15 +944,16 @@ impl MapsMeta {
         let mut map_list: Vec<&MapMeta> = self.maps.values().collect();
         map_list.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
         for m in map_list {
-            let (active_q, pin_cnt, unpinned_cnt) = if let Some(view) = self.build_map_view(&m.id, snapshot) {
+            let (active_q, pin_cnt, legend_cnt, unpinned_cnt) = if let Some(view) = self.build_map_view(&m.id, snapshot) {
                 let md = view.get("metadata");
                 (
                     md.and_then(|x| x.get("active_quest_count")).and_then(|x| x.as_u64()).unwrap_or(0),
                     md.and_then(|x| x.get("pin_count")).and_then(|x| x.as_u64()).unwrap_or(0),
+                    md.and_then(|x| x.get("legend_entry_count")).and_then(|x| x.as_u64()).unwrap_or(0),
                     md.and_then(|x| x.get("unpinned_quest_count")).and_then(|x| x.as_u64()).unwrap_or(0),
                 )
             } else {
-                (0, 0, 0)
+                (0, 0, 0, 0)
             };
             entries.push(serde_json::json!({
                 "id": m.id,
@@ -965,6 +966,7 @@ impl MapsMeta {
                 "extract_count": m.extracts.len(),
                 "active_quest_count": active_q,
                 "pinned_count": pin_cnt,
+                "legend_entry_count": legend_cnt,
                 "unpinned_count": unpinned_cnt,
             }));
         }
@@ -998,7 +1000,7 @@ impl MapsMeta {
             }
         }
 
-        struct PinGroup {
+        struct ZonePin {
             quest_id: String,
             quest_name: String,
             trader: String,
@@ -1008,6 +1010,14 @@ impl MapsMeta {
             y: f64,
             objectives: Vec<(String, String, String)>, // (id, type, text)
             multi_map: bool,
+        }
+
+        struct LegendGroup {
+            trader: String,
+            quest_name: String,
+            anchor_y: f64,
+            anchor_x: f64,
+            pins: Vec<ZonePin>,
         }
 
         struct UnpinnedEntry {
@@ -1020,7 +1030,7 @@ impl MapsMeta {
             multi_map: bool,
         }
 
-        let mut pins: Vec<PinGroup> = Vec::new();
+        let mut legend_groups: Vec<LegendGroup> = Vec::new();
         let mut unpinned: Vec<UnpinnedEntry> = Vec::new();
         let mut pinned_quest_count: usize = 0;
         let mut traders_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -1079,9 +1089,12 @@ impl MapsMeta {
             }
             let multi_map = task_opt.map(|t| !t.primary_map).unwrap_or(false);
 
-            // Group positions by unique (rounded x, rounded y) within this quest.
-            let mut groups: Vec<PinGroup> = Vec::new();
-            let mut group_idx_by_key: HashMap<(i64, i64), usize> = HashMap::new();
+            // One pin per unique zone coordinate within this quest; co-located objectives
+            // merge onto that single pin. Distinct zone pins that share an objective are
+            // then unioned into one legend group so the legend renders one row and repeats
+            // the same legend_number on every zone pin.
+            let mut quest_pins: Vec<ZonePin> = Vec::new();
+            let mut pin_idx_by_coord: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
             if let Some(tmeta) = task_opt {
                 for obj in &tmeta.objectives {
                     for pos in &obj.positions {
@@ -1091,12 +1104,20 @@ impl MapsMeta {
                         let x = pos.x.clamp(0.0, 1.0);
                         let y = pos.y.clamp(0.0, 1.0);
                         let key = ((x * 10_000.0).round() as i64, (y * 10_000.0).round() as i64);
-                        let idx = if let Some(&existing) = group_idx_by_key.get(&key) {
+                        let existing_opt = pin_idx_by_coord.get(&key).and_then(|indices| {
+                            indices.iter().copied().find(|&i| {
+                                let existing_zid = &quest_pins[i].zone_id;
+                                existing_zid.is_empty()
+                                    || pos.zone_id.is_empty()
+                                    || existing_zid == &pos.zone_id
+                            })
+                        });
+                        let idx = if let Some(existing) = existing_opt {
                             existing
                         } else {
-                            let i = groups.len();
-                            group_idx_by_key.insert(key, i);
-                            groups.push(PinGroup {
+                            let i = quest_pins.len();
+                            pin_idx_by_coord.entry(key).or_default().push(i);
+                            quest_pins.push(ZonePin {
                                 quest_id: qid.to_string(),
                                 quest_name: q_name.clone(),
                                 trader: trader.clone(),
@@ -1109,7 +1130,7 @@ impl MapsMeta {
                             });
                             i
                         };
-                        let g = &mut groups[idx];
+                        let g = &mut quest_pins[idx];
                         if g.zone_id.is_empty() && !pos.zone_id.is_empty() {
                             g.zone_id = pos.zone_id.clone();
                         }
@@ -1131,9 +1152,57 @@ impl MapsMeta {
                 }
             }
 
-            if !groups.is_empty() {
+            if !quest_pins.is_empty() {
                 pinned_quest_count += 1;
-                pins.extend(groups);
+                let n = quest_pins.len();
+                let mut parent: Vec<usize> = (0..n).collect();
+                fn find(parent: &mut [usize], mut i: usize) -> usize {
+                    while parent[i] != i {
+                        parent[i] = parent[parent[i]];
+                        i = parent[i];
+                    }
+                    i
+                }
+                let mut owner_by_obj: HashMap<String, usize> = HashMap::new();
+                for (i, pin) in quest_pins.iter().enumerate() {
+                    for (oid, _, otext) in &pin.objectives {
+                        let okey = if !oid.is_empty() {
+                            format!("id:{oid}")
+                        } else {
+                            format!("text:{otext}")
+                        };
+                        if let Some(&other) = owner_by_obj.get(&okey) {
+                            let ra = find(&mut parent, i);
+                            let rb = find(&mut parent, other);
+                            if ra != rb {
+                                parent[ra] = rb;
+                            }
+                        } else {
+                            owner_by_obj.insert(okey, i);
+                        }
+                    }
+                }
+                let mut buckets: BTreeMap<usize, Vec<ZonePin>> = BTreeMap::new();
+                for (i, pin) in quest_pins.into_iter().enumerate() {
+                    let root = find(&mut parent, i);
+                    buckets.entry(root).or_default().push(pin);
+                }
+                for mut gpins in buckets.into_values() {
+                    gpins.sort_by(|a, b| {
+                        a.y.total_cmp(&b.y)
+                            .then_with(|| a.x.total_cmp(&b.x))
+                            .then_with(|| a.zone_id.cmp(&b.zone_id))
+                    });
+                    let anchor_y = gpins[0].y;
+                    let anchor_x = gpins[0].x;
+                    legend_groups.push(LegendGroup {
+                        trader: trader.clone(),
+                        quest_name: q_name.clone(),
+                        anchor_y,
+                        anchor_x,
+                        pins: gpins,
+                    });
+                }
             } else {
                 let mut obj_texts: Vec<String> = q
                     .get("objectives")
@@ -1172,7 +1241,7 @@ impl MapsMeta {
             }
         }
 
-        pins.sort_by(|a, b| {
+        legend_groups.sort_by(|a, b| {
             a.trader
                 .to_ascii_lowercase()
                 .cmp(&b.trader.to_ascii_lowercase())
@@ -1181,8 +1250,8 @@ impl MapsMeta {
                         .to_ascii_lowercase()
                         .cmp(&b.quest_name.to_ascii_lowercase())
                 })
-                .then_with(|| a.y.total_cmp(&b.y))
-                .then_with(|| a.x.total_cmp(&b.x))
+                .then_with(|| a.anchor_y.total_cmp(&b.anchor_y))
+                .then_with(|| a.anchor_x.total_cmp(&b.anchor_x))
         });
 
         unpinned.sort_by(|a, b| {
@@ -1196,10 +1265,12 @@ impl MapsMeta {
                 })
         });
 
-        let pin_json: Vec<serde_json::Value> = pins
-            .into_iter()
-            .enumerate()
-            .map(|(idx, p)| {
+        let legend_entry_count = legend_groups.len();
+        let mut pin_json: Vec<serde_json::Value> = Vec::new();
+        for (gidx, group) in legend_groups.into_iter().enumerate() {
+            let legend_number = gidx + 1;
+            let zone_count = group.pins.len();
+            for (zidx, p) in group.pins.into_iter().enumerate() {
                 let first_id = p
                     .objectives
                     .first()
@@ -1221,8 +1292,12 @@ impl MapsMeta {
                         })
                     })
                     .collect();
-                serde_json::json!({
-                    "legend_number": idx + 1,
+                let group_key = format!("{}:{}", p.quest_id, legend_number);
+                pin_json.push(serde_json::json!({
+                    "legend_number": legend_number,
+                    "group_key": group_key,
+                    "zone_index": zidx + 1,
+                    "zone_count": zone_count,
                     "quest_id": p.quest_id,
                     "quest_name": p.quest_name,
                     "trader": p.trader,
@@ -1234,9 +1309,9 @@ impl MapsMeta {
                     "objective_text": first_text,
                     "objectives": objs_json,
                     "multi_map": p.multi_map,
-                })
-            })
-            .collect();
+                }));
+            }
+        }
 
         let unpinned_json: Vec<serde_json::Value> = unpinned
             .into_iter()
@@ -1311,6 +1386,7 @@ impl MapsMeta {
                 "active_quest_count": active_quest_count,
                 "pinned_quest_count": pinned_quest_count,
                 "pin_count": pin_count,
+                "legend_entry_count": legend_entry_count,
                 "unpinned_quest_count": unpinned_count,
                 "extract_count": extract_count,
             },
@@ -1858,5 +1934,157 @@ mod tests {
             .any(|c| c == "Switch required"));
         let crossroads = exts.iter().find(|e| e["name"] == "Crossroads").unwrap();
         assert!(crossroads["conditions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn maps_meta_multizone_objectives_group_under_one_legend_entry() {
+        let raw = std::fs::read("tests/fixtures/multizone_map_fixture.json").unwrap();
+        let maps = MapsMeta::parse_json(&raw).unwrap();
+
+        // 1. Real tarkov.dev Shoreline fixture: Health Care Privacy - Part 1
+        //    (4 separate ambulance objectives, each deduplicated from 2 identical tarkov.dev rows).
+        let sl_snap = serde_json::json!({
+            "quests": [{
+                "id": "5a68661a86f774500f48afb0",
+                "name": "Health Care Privacy - Part 1",
+                "trader": "Therapist",
+                "map": "Shoreline",
+                "state": "active"
+            }]
+        });
+        let sl_view = maps.build_map_view("shoreline", &sl_snap).unwrap();
+        let sl_pins = sl_view["pins"].as_array().unwrap();
+        assert_eq!(sl_pins.len(), 4, "all 4 ambulance zones must get pins on Shoreline");
+        assert_eq!(sl_view["metadata"]["pin_count"], 4);
+        assert_eq!(sl_view["metadata"]["legend_entry_count"], 4);
+        let sl_zids: HashSet<&str> = sl_pins
+            .iter()
+            .map(|p| p["zone_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            sl_zids,
+            HashSet::from([
+                "ter_013_area_1",
+                "ter_013_area_2",
+                "ter_013_area_3",
+                "ter_013_area_4",
+            ])
+        );
+
+        // 2. Real tarkov.dev Customs fixture: Oil Run (1 objective, 4 distinct zones fuel1..4)
+        //    and Work Smarter (1 objective, 3 positions for exit777).
+        let cu_snap = serde_json::json!({
+            "quests": [
+                {
+                    "id": "59c124d686f774189b3c843f",
+                    "name": "Oil Run",
+                    "trader": "Prapor",
+                    "map": "Customs",
+                    "state": "active"
+                },
+                {
+                    "id": "675c1cf4a757ddd00404f0a3",
+                    "name": "Work Smarter",
+                    "trader": "Jaeger",
+                    "map": "Customs",
+                    "state": "active"
+                }
+            ]
+        });
+        let cu_view = maps.build_map_view("customs", &cu_snap).unwrap();
+        let cu_pins = cu_view["pins"].as_array().unwrap();
+        assert_eq!(cu_pins.len(), 7, "Oil Run (4) + Work Smarter (3) = 7 zone pins");
+        assert_eq!(cu_view["metadata"]["pin_count"], 7);
+        assert_eq!(cu_view["metadata"]["legend_entry_count"], 2);
+        assert_eq!(cu_view["metadata"]["pinned_quest_count"], 2);
+
+        let oil: Vec<_> = cu_pins
+            .iter()
+            .filter(|p| p["quest_name"] == "Oil Run")
+            .collect();
+        assert_eq!(oil.len(), 4);
+        let oil_num = oil[0]["legend_number"].as_u64().unwrap();
+        let oil_gk = oil[0]["group_key"].as_str().unwrap().to_string();
+        for (idx, p) in oil.iter().enumerate() {
+            assert_eq!(p["legend_number"], oil_num, "Oil Run zones must repeat one legend_number");
+            assert_eq!(p["group_key"], oil_gk);
+            assert_eq!(p["zone_index"], (idx + 1) as u64);
+            assert_eq!(p["zone_count"], 4);
+        }
+        let oil_zids: HashSet<&str> = oil.iter().map(|p| p["zone_id"].as_str().unwrap()).collect();
+        assert_eq!(oil_zids, HashSet::from(["fuel1", "fuel2", "fuel3", "fuel4"]));
+
+        let ws: Vec<_> = cu_pins
+            .iter()
+            .filter(|p| p["quest_name"] == "Work Smarter")
+            .collect();
+        assert_eq!(ws.len(), 3);
+        let ws_num = ws[0]["legend_number"].as_u64().unwrap();
+        assert_ne!(ws_num, oil_num);
+        assert!(ws.iter().all(|p| p["legend_number"] == ws_num && p["zone_count"] == 3));
+
+        // 3. list_maps exposes legend_entry_count alongside pinned_count.
+        let list = maps.list_maps(&cu_snap);
+        let cu_entry = list["maps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "customs")
+            .unwrap();
+        assert_eq!(cu_entry["pinned_count"], 7);
+        assert_eq!(cu_entry["legend_entry_count"], 2);
+
+        // 4. Synthetic mixed check: one multi-zone objective sharing a zone with a second objective
+        //    must union into a single legend group while keeping one pin per zone.
+        let mixed_raw = serde_json::json!({
+            "version": 1,
+            "maps": {
+                "shoreline": {
+                    "id": "shoreline",
+                    "name": "Shoreline",
+                    "available": true,
+                    "tasks": {
+                        "q_mixed": {
+                            "name": "Mixed Zones",
+                            "trader": "Therapist",
+                            "primary_map": true,
+                            "objectives": [
+                                {
+                                    "id": "obj_a",
+                                    "type": "mark",
+                                    "text": "Mark both ambulances",
+                                    "positions": [
+                                        { "zone_id": "amb_1", "x": 0.2, "y": 0.3 },
+                                        { "zone_id": "amb_2", "x": 0.8, "y": 0.7 }
+                                    ]
+                                },
+                                {
+                                    "id": "obj_b",
+                                    "type": "visit",
+                                    "text": "Inspect ambulance 2",
+                                    "positions": [
+                                        { "zone_id": "amb_2", "x": 0.8, "y": 0.7 }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let mixed = MapsMeta::parse_json(&serde_json::to_vec(&mixed_raw).unwrap()).unwrap();
+        let mv = mixed
+            .build_map_view(
+                "shoreline",
+                &serde_json::json!({
+                    "quests": [{ "id": "q_mixed", "name": "Mixed Zones", "trader": "Therapist", "map": "Shoreline", "state": "active" }]
+                }),
+            )
+            .unwrap();
+        assert_eq!(mv["metadata"]["pin_count"], 2);
+        assert_eq!(mv["metadata"]["legend_entry_count"], 1);
+        assert_eq!(mv["pins"][0]["legend_number"], 1);
+        assert_eq!(mv["pins"][1]["legend_number"], 1);
+        assert_eq!(mv["pins"][1]["objectives"].as_array().unwrap().len(), 2);
     }
 }

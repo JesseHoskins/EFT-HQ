@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "source": "json.tarkov.dev/pvp-season (real multi-zone regression fixture)",
+  "fetched_utc": "2026-12-29T19:21:52Z",
+  "maps": {
+    "shoreline": {
+      "id": "shoreline",
+      "tarkov_id": "5704e554d2720bac5b8b456e",
+      "name": "Shoreline",
+      "available": true,
+      "image_url": "/assets/maps/shoreline-topdown.svg",
+      "width": 1000,
+      "height": 1000,
+      "aspect_ratio": 1.0,
+      "coordinate_rotation": 180,
+      "labels": [],
+      "extracts": [],
+      "tasks": {
+        "5a68661a86f774500f48afb0": {
+          "name": "Health Care Privacy - Part 1",
+          "trader": "Therapist",
+          "primary_map": true,
+          "objectives": [
+            {
+              "id": "5a6873bc86f7741f8d4589a3",
+              "type": "mark",
+              "text": "Locate and mark the first ambulance with an MS2000 Marker on Shoreline",
+              "positions": [
+                {
+                  "zone_id": "ter_013_area_1",
+                  "x": 0.12263,
+                  "y": 0.7062
+                }
+              ]
+            },
+            {
+              "id": "5a6873d786f7743ad1151d6e",
+              "type": "mark",
+              "text": "Locate and mark the second ambulance with an MS2000 Marker on Shoreline",
+              "positions": [
+                {
+                  "zone_id": "ter_013_area_2",
+                  "x": 0.09556,
+                  "y": 0.69808
+                }
+              ]
+            },
+            {
+              "id": "5a6873ec86f7743cc55d8622",
+              "type": "mark",
+              "text": "Locate and mark the third ambulance with an MS2000 Marker on Shoreline",
+              "positions": [
+                {
+                  "zone_id": "ter_013_area_3",
+                  "x": 0.48851,
+                  "y": 0.31882
+                }
+              ]
+            },
+            {
+              "id": "6a6072ab2b1e6883ea9d9311",
+              "type": "mark",
+              "text": "Locate and mark the fourth ambulance with an MS2000 Marker on Shoreline",
+              "positions": [
+                {
+                  "zone_id": "ter_013_area_4",
+                  "x": 0.26047,
+                  "y": 0.47028
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "customs": {
+      "id": "customs",
+      "tarkov_id": "56f40101d2720b2a4d8b45d6",
+      "name": "Customs",
+      "available": true,
+      "image_url": "/assets/maps/customs-topdown.svg",
+      "width": 1000,
+      "height": 1000,
+      "aspect_ratio": 1.0,
+      "coordinate_rotation": 180,
+      "labels": [],
+      "extracts": [],
+      "tasks": {
+        "675c1cf4a757ddd00404f0a3": {
+          "name": "Work Smarter",
+          "trader": "Jaeger",
+          "primary_map": true,
+          "objectives": [
+            {
+              "id": "675c1cf4a757ddd00404f0a6",
+              "type": "visit",
+              "text": "Locate the secret exfil on Customs",
+              "positions": [
+                {
+                  "zone_id": "exit777",
+                  "x": 0.69744,
+                  "y": 0.79139
+                },
+                {
+                  "zone_id": "exit777",
+                  "x": 0.22633,
+                  "y": 0.35701
+                },
+                {
+                  "zone_id": "exit777",
+                  "x": 0.22699,
+                  "y": 0.35722
+                }
+              ]
+            }
+          ]
+        },
+        "59c124d686f774189b3c843f": {
+          "name": "Oil Run",
+          "trader": "Prapor",
+          "primary_map": true,
+          "objectives": [
+            {
+              "id": "59c128b986f77415037680df",
+              "type": "mark",
+              "text": "Locate and mark any of the fuel tank trucks with an MS2000 Marker on Customs",
+              "positions": [
+                {
+                  "zone_id": "fuel1",
+                  "x": 0.25743,
+                  "y": 0.59467
+                },
+                {
+                  "zone_id": "fuel2",
+                  "x": 0.56399,
+                  "y": 0.53862
+                },
+                {
+                  "zone_id": "fuel3",
+                  "x": 0.34602,
+                  "y": 0.21358
+                },
+                {
+                  "zone_id": "fuel4",
+                  "x": 0.97133,
+                  "y": 0.26257
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

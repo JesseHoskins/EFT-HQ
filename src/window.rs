@@ -22,6 +22,127 @@ pub const MIN_HEIGHT: i32 = 360;
 const MIN_VISIBLE_OVERLAP: i32 = 64;
 pub const FALLBACK_LOG_FILENAME: &str = "eft-hq.log";
 
+/// Action taken for a WebView2 navigation or new-window request URI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavigationAction {
+    /// Keep inside the hub WebView2 window (matches `http://127.0.0.1:<hub_port>`).
+    AllowInWebView,
+    /// Cancel inside WebView2 and open in the user's default browser via shell.
+    OpenExternalBrowser,
+    /// Cancel inside WebView2 and do not shell-open (non-http(s) or malformed URI).
+    Block,
+}
+
+/// Strictly parsed origin components of an `http://` or `https://` URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+}
+
+fn parse_optional_port(port_part: &str, default_port: u16) -> Option<u16> {
+    if port_part.is_empty() {
+        return Some(default_port);
+    }
+    let p_str = port_part.strip_prefix(':')?;
+    if p_str.is_empty() {
+        return Some(default_port);
+    }
+    if !p_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let parsed = p_str.parse::<u16>().ok()?;
+    (parsed != 0).then_some(parsed)
+}
+
+/// Strictly parses an `http://` or `https://` URI's origin `(scheme, host, port)`.
+/// Rejects control characters, non-http(s) schemes, missing `//`, userinfo (`@`),
+/// backslashes in the authority, invalid/zero/overflowing ports, and invalid host
+/// characters (including percent-encoding tricks).
+pub fn parse_http_origin(raw: &str) -> Option<HttpOrigin> {
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    let (scheme_raw, after_colon) = trimmed.split_once(':')?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80u16,
+        "https" => 443u16,
+        _ => return None,
+    };
+    let after_slashes = after_colon.strip_prefix("//")?;
+    let auth_end = after_slashes
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(after_slashes.len());
+    let authority = &after_slashes[..auth_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return None;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        let ipv6_host = &authority[..=close];
+        let inner = &authority[1..close];
+        if inner.is_empty()
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return None;
+        }
+        let port = parse_optional_port(&authority[close + 1..], default_port)?;
+        (ipv6_host.to_ascii_lowercase(), port)
+    } else {
+        let (host_raw, port_part) = match authority.find(':') {
+            Some(idx) => (&authority[..idx], &authority[idx..]),
+            None => (authority, ""),
+        };
+        if host_raw.is_empty()
+            || !host_raw
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            return None;
+        }
+        let port = parse_optional_port(port_part, default_port)?;
+        (host_raw.to_ascii_lowercase(), port)
+    };
+    Some(HttpOrigin { scheme, host, port })
+}
+
+/// Classifies a WebView2 navigation or new-window request URI relative to the
+/// configured local hub origin (`http://127.0.0.1:<hub_port>`).
+pub fn classify_navigation_url(raw: &str, hub_port: u16) -> NavigationAction {
+    let Some(origin) = parse_http_origin(raw) else {
+        return NavigationAction::Block;
+    };
+    if origin.scheme == "http" && origin.host == "127.0.0.1" && origin.port == hub_port {
+        NavigationAction::AllowInWebView
+    } else {
+        NavigationAction::OpenExternalBrowser
+    }
+}
+
+/// Resolves the action for a `NewWindowRequested` event. Unlike top-level
+/// navigation, a second WebView2 window is never allowed to open: hub-origin
+/// URLs are redirected into the existing hub WebView, external `http(s)` URLs
+/// open in the default browser, and everything else is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewWindowAction {
+    NavigateCurrentWebView,
+    OpenExternalBrowser,
+    Block,
+}
+
+pub fn classify_new_window_url(raw: &str, hub_port: u16) -> NewWindowAction {
+    match classify_navigation_url(raw, hub_port) {
+        NavigationAction::AllowInWebView => NewWindowAction::NavigateCurrentWebView,
+        NavigationAction::OpenExternalBrowser => NewWindowAction::OpenExternalBrowser,
+        NavigationAction::Block => NewWindowAction::Block,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenRect {
     pub x: i32,
@@ -329,8 +450,9 @@ mod win {
         ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
     };
     use webview2_com::{
-        CreateCoreWebView2ControllerCompletedHandler,
-        CreateCoreWebView2EnvironmentCompletedHandler,
+        take_pwstr, CreateCoreWebView2ControllerCompletedHandler,
+        CreateCoreWebView2EnvironmentCompletedHandler, NavigationStartingEventHandler,
+        NewWindowRequestedEventHandler,
     };
     use windows::core::{w, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
@@ -342,6 +464,8 @@ mod win {
     };
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::WinRT::EventRegistrationToken;
+    use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
         GetClientRect, GetSystemMetrics, GetWindowRect, IsIconic, IsWindow, IsZoomed, LoadCursorW,
@@ -349,9 +473,9 @@ mod win {
         ICON_BIG, ICON_SMALL, IDC_ARROW, IDI_APPLICATION, LR_DEFAULTCOLOR, MINMAXINFO,
         SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SM_CXICON, SM_CXSMICON,
         SM_CXVIRTUALSCREEN, SM_CYICON, SM_CYSMICON, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, WM_CLOSE, WM_DESTROY,
-        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_SETICON, WM_SIZE, WNDCLASSW,
-        WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WNDCLASS_STYLES,
+        SM_YVIRTUALSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
+        WM_CLOSE, WM_DESTROY, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_SETICON, WM_SIZE,
+        WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WNDCLASS_STYLES,
     };
 
     pub const APP_WINDOW_CLASS: &str = "EftHqAppWindow";
@@ -379,6 +503,8 @@ mod win {
         _env: Option<ICoreWebView2Environment>,
         controller: Option<ICoreWebView2Controller>,
         webview: Option<ICoreWebView2>,
+        nav_starting_token: Option<EventRegistrationToken>,
+        new_window_token: Option<EventRegistrationToken>,
         on_fallback: Arc<dyn Fn(u16) + Send + Sync>,
     }
 
@@ -617,7 +743,124 @@ mod win {
         }
     }
 
+    /// Opens an `http://` or `https://` URI in the user's default browser via
+    /// `ShellExecuteW`. Re-validates the URI via `parse_http_origin` as defense-in-depth.
+    fn open_external_url(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if parse_http_origin(trimmed).is_none() {
+            return false;
+        }
+        let url_w = to_wide(trimmed);
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(url_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        (res.0 as isize) > 32
+    }
+
+    fn register_navigation_handlers(
+        webview: &ICoreWebView2,
+        hub_port: u16,
+    ) -> Result<(EventRegistrationToken, EventRegistrationToken), String> {
+        let mut nav_token = EventRegistrationToken::default();
+        let nav_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut uri_pwstr = PWSTR::null();
+            if unsafe { args.Uri(&mut uri_pwstr) }.is_err() {
+                unsafe {
+                    let _ = args.SetCancel(true);
+                }
+                return Ok(());
+            }
+            let uri = take_pwstr(uri_pwstr);
+            match classify_navigation_url(&uri, hub_port) {
+                NavigationAction::AllowInWebView => {}
+                NavigationAction::OpenExternalBrowser => {
+                    unsafe {
+                        let _ = args.SetCancel(true);
+                    }
+                    let _ = open_external_url(&uri);
+                }
+                NavigationAction::Block => {
+                    unsafe {
+                        let _ = args.SetCancel(true);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe { webview.add_NavigationStarting(&nav_handler, &mut nav_token) }
+            .map_err(|e| format!("add_NavigationStarting failed: {}", e))?;
+
+        let mut new_win_token = EventRegistrationToken::default();
+        let new_win_handler =
+            NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                // Never allow WebView2 to spawn a second window.
+                unsafe {
+                    let _ = args.SetHandled(true);
+                }
+                let mut uri_pwstr = PWSTR::null();
+                if unsafe { args.Uri(&mut uri_pwstr) }.is_err() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uri_pwstr);
+                match classify_new_window_url(&uri, hub_port) {
+                    NewWindowAction::NavigateCurrentWebView => {
+                        if let Some(wv) = sender {
+                            let url_w = to_wide(uri.trim());
+                            unsafe {
+                                let _ = wv.Navigate(PCWSTR(url_w.as_ptr()));
+                            }
+                        }
+                    }
+                    NewWindowAction::OpenExternalBrowser => {
+                        let _ = open_external_url(&uri);
+                    }
+                    NewWindowAction::Block => {}
+                }
+                Ok(())
+            }));
+        if let Err(e) = unsafe { webview.add_NewWindowRequested(&new_win_handler, &mut new_win_token) }
+        {
+            unsafe {
+                let _ = webview.remove_NavigationStarting(nav_token);
+            }
+            return Err(format!("add_NewWindowRequested failed: {}", e));
+        }
+        Ok((nav_token, new_win_token))
+    }
+
+    fn detach_webview_handlers(st: &mut AppWindowState) {
+        if let Some(ref wv) = st.webview {
+            if let Some(tok) = st.nav_starting_token.take() {
+                unsafe {
+                    let _ = wv.remove_NavigationStarting(tok);
+                }
+            }
+            if let Some(tok) = st.new_window_token.take() {
+                unsafe {
+                    let _ = wv.remove_NewWindowRequested(tok);
+                }
+            }
+        } else {
+            st.nav_starting_token = None;
+            st.new_window_token = None;
+        }
+    }
+
     fn cleanup_state_handles(mut st: AppWindowState) {
+        detach_webview_handlers(&mut st);
         if let Some(ctrl) = st.controller.take() {
             unsafe {
                 let _ = ctrl.Close();
@@ -760,18 +1003,36 @@ mod win {
                                     return None;
                                 }
                                 let url = st.url.clone();
+                                let port = st.port;
                                 let hidden = st.hidden;
                                 st.controller = Some(controller.clone());
                                 st.webview = Some(webview.clone());
                                 st.initializing = false;
-                                Some((url, hidden))
+                                Some((url, port, hidden))
                             });
-                            let Some((url, hidden)) = meta else {
+                            let Some((url, port, hidden)) = meta else {
                                 unsafe {
                                     let _ = controller.Close();
                                 }
                                 return Ok(());
                             };
+
+                            match register_navigation_handlers(&webview, port) {
+                                Ok((nav_tok, new_win_tok)) => {
+                                    APP_WINDOW.with(|cell| {
+                                        if let Some(st) = cell.borrow_mut().as_mut() {
+                                            if st.hwnd == hwnd {
+                                                st.nav_starting_token = Some(nav_tok);
+                                                st.new_window_token = Some(new_win_tok);
+                                            }
+                                        }
+                                    });
+                                }
+                                Err(reason) => {
+                                    handle_init_failure(hwnd, &reason);
+                                    return Ok(());
+                                }
+                            }
 
                             unsafe {
                                 let mut rc = RECT::default();
@@ -956,6 +1217,8 @@ mod win {
             _env: None,
             controller: None,
             webview: None,
+            nav_starting_token: None,
+            new_window_token: None,
             on_fallback,
         };
         APP_WINDOW.with(|cell| {
@@ -1078,6 +1341,7 @@ mod win {
                 });
                 WINDOW_VISIBLE.store(false, Ordering::SeqCst);
                 if let Some(mut st) = taken {
+                    detach_webview_handlers(&mut st);
                     if let Some(ctrl) = st.controller.take() {
                         let _ = ctrl.Close();
                     }
@@ -1313,5 +1577,197 @@ mod tests {
              2026-12-29T04:31:00Z [webview2] second failure\n"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn navigation_allows_exact_hub_origin_only() {
+        let port = 47812;
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812", port),
+            NavigationAction::AllowInWebView
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812/", port),
+            NavigationAction::AllowInWebView
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812/api/state?tab=quests#top", port),
+            NavigationAction::AllowInWebView
+        );
+        assert_eq!(
+            classify_navigation_url("HTTP://127.0.0.1:47812/", port),
+            NavigationAction::AllowInWebView
+        );
+        // Default port equivalence when hub runs on port 80 (including trailing colon).
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1/", 80),
+            NavigationAction::AllowInWebView
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:/", 80),
+            NavigationAction::AllowInWebView
+        );
+        // Trailing colon on non-80 hub must NOT match hub port 47812.
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:/", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        // Different scheme or port must NOT stay inside hub WebView.
+        assert_eq!(
+            classify_navigation_url("https://127.0.0.1:47812/", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47813/", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_navigation_url("http://[::1]:47812/", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_navigation_url("http://localhost:47812/", port),
+            NavigationAction::OpenExternalBrowser
+        );
+    }
+
+    #[test]
+    fn navigation_opens_external_http_and_https_in_browser() {
+        let port = 47812;
+        assert_eq!(
+            classify_navigation_url(
+                "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_1",
+                port
+            ),
+            NavigationAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_navigation_url("http://example.com/path?a=1#b", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_navigation_url("HTTPS://TARKOV.DEV/maps/woods", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_navigation_url("https://example.com/@user/profile", port),
+            NavigationAction::OpenExternalBrowser
+        );
+    }
+
+    #[test]
+    fn navigation_rejects_spoofed_prefixes_and_malformed_authorities() {
+        let port = 47812;
+        // Port prefix collision (127.0.0.1:47812 vs 127.0.0.1:478120).
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:478120/", port),
+            NavigationAction::Block
+        );
+        // Spoofed domain suffixes after port or host.
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812.evil.com/", port),
+            NavigationAction::Block
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1.evil.com:47812/", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1.:47812/", port),
+            NavigationAction::OpenExternalBrowser
+        );
+        // Userinfo and backslash authority tricks.
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812@evil.com/", port),
+            NavigationAction::Block
+        );
+        assert_eq!(
+            classify_navigation_url("http://user@127.0.0.1:47812/", port),
+            NavigationAction::Block
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812\\@evil.com/", port),
+            NavigationAction::Block
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812\\.evil.com/", port),
+            NavigationAction::Block
+        );
+        // Percent-encoding, extra colons, port 0, missing slashes.
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1%2eevil.com/", port),
+            NavigationAction::Block
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:47812:80/", port),
+            NavigationAction::Block
+        );
+        assert_eq!(
+            classify_navigation_url("http://127.0.0.1:0/", port),
+            NavigationAction::Block
+        );
+        assert_eq!(
+            classify_navigation_url("http:/127.0.0.1:47812/", port),
+            NavigationAction::Block
+        );
+    }
+
+    #[test]
+    fn navigation_blocks_non_http_schemes_and_control_chars() {
+        let port = 47812;
+        for blocked in [
+            "",
+            "   ",
+            "about:blank",
+            "about:srcdoc",
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "java\tscript:alert(1)",
+            "file:///C:/Windows/win.ini",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:http://127.0.0.1:47812/1234",
+            "vbscript:msgbox(1)",
+            "mailto:user@example.com",
+            "ftp://example.com/file",
+            "ms-settings:display",
+            "//evil.com/path",
+            "https://example.com/\r\nInjected: 1",
+            "https://example.com/\0evil",
+        ] {
+            assert_eq!(
+                classify_navigation_url(blocked, port),
+                NavigationAction::Block,
+                "expected Block for {:?}",
+                blocked
+            );
+        }
+    }
+
+    #[test]
+    fn new_window_classification_never_spawns_second_webview() {
+        let port = 47812;
+        assert_eq!(
+            classify_new_window_url("http://127.0.0.1:47812/#quests", port),
+            NewWindowAction::NavigateCurrentWebView
+        );
+        assert_eq!(
+            classify_new_window_url(
+                "https://escapefromtarkov.fandom.com/wiki/Debut",
+                port
+            ),
+            NewWindowAction::OpenExternalBrowser
+        );
+        assert_eq!(
+            classify_new_window_url("about:blank", port),
+            NewWindowAction::Block
+        );
+        assert_eq!(
+            classify_new_window_url("javascript:window.open('x')", port),
+            NewWindowAction::Block
+        );
+        assert_eq!(
+            classify_new_window_url("http://127.0.0.1:47812.evil.com/", port),
+            NewWindowAction::Block
+        );
     }
 }

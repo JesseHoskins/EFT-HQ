@@ -298,7 +298,7 @@ def build_map_tasks(map_tarkov_id, tasks_by_mode, project, trader_name_fn, item_
                         p = z["position"]
                         u, v = project(p["x"], p["z"], clamp=True)
                         zid = z.get("id") or ""
-                        key = (round(u, 4), round(v, 4))
+                        key = (zid, round(u, 4), round(v, 4))
                         if key not in seen_pos:
                             seen_pos.add(key)
                             positions.append({"zone_id": zid, "x": u, "y": v})
@@ -307,7 +307,7 @@ def build_map_tasks(map_tarkov_id, tasks_by_mode, project, trader_name_fn, item_
                             if "x" not in p or "z" not in p:
                                 continue
                             u, v = project(p["x"], p["z"], clamp=True)
-                            key = (round(u, 4), round(v, 4))
+                            key = ("", round(u, 4), round(v, 4))
                             if key not in seen_pos:
                                 seen_pos.add(key)
                                 positions.append({"zone_id": "", "x": u, "y": v})
