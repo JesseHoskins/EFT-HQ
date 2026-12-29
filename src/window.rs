@@ -483,6 +483,99 @@ mod win {
     const ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
     const BG_COLOR: COLORREF = COLORREF(0x0014_1210); // BGR dark neutral matching hub UI
 
+    // DWM window attribute IDs (dwmapi.h).
+    const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+
+    // Matched to ui/style.css: --surf (#101114), --text (#e8eaee), --line (#26282e).
+    // Win32 COLORREF layout is 0x00BBGGRR.
+    pub(super) const TITLE_BAR_COLOR: COLORREF = COLORREF(0x0014_1110);
+    pub(super) const TITLE_TEXT_COLOR: COLORREF = COLORREF(0x00EE_EAE8);
+    pub(super) const WINDOW_BORDER_COLOR: COLORREF = COLORREF(0x002E_2826);
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct DarkChromeResult {
+        pub dark_mode_attr: u32,
+        pub dark_mode_hr: i32,
+        pub caption_hr: i32,
+        pub text_hr: i32,
+        pub border_hr: i32,
+    }
+
+    /// Applies DWM dark title-bar chrome to `hwnd`. Gracefully falls back from
+    /// attribute 20 to 19 for older Windows 10 builds, and ignores unsupported
+    /// Win11-only color attributes without failing window creation.
+    pub(super) fn apply_dark_title_bar(hwnd: HWND) -> DarkChromeResult {
+        let dark: i32 = 1; // Win32 BOOL TRUE (4 bytes)
+        let mut dark_mode_attr = DWMWA_USE_IMMERSIVE_DARK_MODE;
+        let mut dark_mode_hr = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                dark_mode_attr,
+                (&dark as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
+        if dark_mode_hr < 0 {
+            dark_mode_attr = DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1;
+            dark_mode_hr = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    dark_mode_attr,
+                    (&dark as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                )
+            };
+        }
+        let caption_color = TITLE_BAR_COLOR.0;
+        let text_color = TITLE_TEXT_COLOR.0;
+        let border_color = WINDOW_BORDER_COLOR.0;
+        let caption_hr = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&caption_color as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        let text_hr = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR,
+                (&text_color as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        let border_hr = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_color as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        DarkChromeResult {
+            dark_mode_attr,
+            dark_mode_hr,
+            caption_hr,
+            text_hr,
+            border_hr,
+        }
+    }
+
     static REGISTER_ONCE: Once = Once::new();
     static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
 
@@ -1181,6 +1274,9 @@ mod win {
             }
         };
 
+        // Apply dark DWM title-bar chrome before ShowWindow to avoid any white flash.
+        let _ = apply_dark_title_bar(hwnd);
+
         let (big_w, big_h, sm_w, sm_h) = unsafe {
             (
                 GetSystemMetrics(SM_CXICON),
@@ -1741,6 +1837,67 @@ mod tests {
                 blocked
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dark_title_bar_colorrefs_match_ui_tokens_and_apply() {
+        use windows::core::w;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_OVERLAPPEDWINDOW,
+        };
+
+        // ui/style.css: --surf #101114, --text #e8eaee, --line #26282e (COLORREF = 0x00BBGGRR)
+        assert_eq!(win::TITLE_BAR_COLOR.0, 0x0014_1110);
+        assert_eq!(win::TITLE_TEXT_COLOR.0, 0x00EE_EAE8);
+        assert_eq!(win::WINDOW_BORDER_COLOR.0, 0x002E_2826);
+
+        let hinstance = unsafe { GetModuleHandleW(None) }.expect("GetModuleHandleW");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("EFT HQ DWM Test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                200,
+                None,
+                None,
+                hinstance,
+                None,
+            )
+        }
+        .expect("CreateWindowExW");
+        let res = win::apply_dark_title_bar(hwnd);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        assert!(
+            res.dark_mode_hr >= 0,
+            "DWMWA_USE_IMMERSIVE_DARK_MODE failed: attr={} hr=0x{:08x}",
+            res.dark_mode_attr,
+            res.dark_mode_hr as u32
+        );
+        // On Windows 11 (build >= 22000), caption/text/border colors should succeed too.
+        // Older builds may return E_INVALIDARG cleanly without panicking.
+        assert!(
+            res.caption_hr >= 0 || res.caption_hr == -2147024809_i32,
+            "unexpected DWMWA_CAPTION_COLOR hr=0x{:08x}",
+            res.caption_hr as u32
+        );
+        assert!(
+            res.text_hr >= 0 || res.text_hr == -2147024809_i32,
+            "unexpected DWMWA_TEXT_COLOR hr=0x{:08x}",
+            res.text_hr as u32
+        );
+        assert!(
+            res.border_hr >= 0 || res.border_hr == -2147024809_i32,
+            "unexpected DWMWA_BORDER_COLOR hr=0x{:08x}",
+            res.border_hr as u32
+        );
     }
 
     #[test]
