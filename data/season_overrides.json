@@ -62,6 +62,94 @@
       ],
       "trader": "Peacekeeper"
     },
+    "6b13fa6dbe7c512e8d0f3feb": {
+      "map": null,
+      "name": "Full Disclosure",
+      "next": "vanguard",
+      "note": "Single-source (xpjournal, unconfirmed): find in raid 10 each of weapons, body armor, plate carriers, backpacks and masks — UN gear does not count. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b13fea5c23250c6adddf5af": {
+      "map": null,
+      "name": "Vanguard",
+      "next": "radio-silence",
+      "note": "Objectives per tarkov.help one-liner: kill Scavs on various locations; counts unpublished. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b14001f3b0cc59d6f029861": {
+      "map": null,
+      "name": "Radio Silence",
+      "next": "roll-call",
+      "note": "Objectives per tarkov.help one-liner: mark 5 locations on different maps with a jammer. Seasonal case gate (Lv20): UNTAR Medicine Case. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b1404c38be245a9ae414428": {
+      "map": null,
+      "name": "Roll Call",
+      "next": "battlefield-grapevine-1",
+      "note": "Objectives unpublished. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b140655c095bb4aad12b7b5": {
+      "map": null,
+      "name": "Battlefield Grapevine 1",
+      "next": "battlefield-grapevine-2",
+      "note": "Objectives unpublished. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b140655c095bb4aad12b7b6": {
+      "map": null,
+      "name": "Battlefield Grapevine 2",
+      "next": "crisis-of-confidence",
+      "note": "Objectives unpublished. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b140d01ac8a73e97bf9ba80": {
+      "map": null,
+      "name": "Crisis of Confidence",
+      "next": "counterattack",
+      "note": "Objectives unpublished. Seasonal case gate (Lv25): UNTAR Ballistic Plate Case. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b1411152261ada99d8722e1": {
+      "map": null,
+      "name": "Counterattack",
+      "next": "winter-fishing",
+      "note": "Objectives unpublished. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b14136a8b46caacdb160b3b": {
+      "map": null,
+      "name": "Field Tribunal",
+      "next": "damage-control",
+      "note": "Objectives unpublished. Seasonal case gate (Lv30, this quest or Damage Control): UNTAR Magazine Case. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b1414143bb0f84cec2ebe0f": {
+      "map": null,
+      "name": "Winter Fishing",
+      "next": "field-tribunal",
+      "note": "Objectives unpublished. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "6b14193c5dbb824fdb91bc96": {
+      "map": null,
+      "name": "Damage Control",
+      "next": null,
+      "note": "Objectives unpublished. Seasonal case gate (Lv30, this quest or Field Tribunal): UNTAR Magazine Case. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
     "6b153bb222aeb3a13ef81306": {
       "map": "Reserve",
       "name": "In and Out",
@@ -71,6 +159,26 @@
         "Stash an RB-PSP1 or RB-PSV2 key in the lockers between the PSP warehouses on Reserve",
         "Stash an RB-PSV1 or RB-PSV2 key in the yellow forklift near the PS2 warehouse on Reserve",
         "Survive and extract from Reserve through the Exit to Woods"
+      ],
+      "trader": "Skier"
+    },
+    "6b23954a94fc85aa490af7d4": {
+      "map": null,
+      "name": "Cheer Up",
+      "next": "6b2396a07833ef20140f9f64",
+      "note": "Template finish condition is HideoutArea 21 (the hideout Christmas tree) — explains Jesse's accept-to-complete in 2s on Dec 28: the area was already built. Unlocks Holiday Beyond the Means. Reward ~10,000 EXP (template field partially read). ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [
+        "Build/activate the hideout Christmas tree area"
+      ],
+      "trader": "Prapor"
+    },
+    "6b2396a07833ef20140f9f64": {
+      "map": null,
+      "name": "Holiday Beyond the Means",
+      "next": null,
+      "note": "Template kill counter is 10x AnyPmc (matches Jesse's 1/10 progress). Trader is SKIER per the template and Jesse's logs — corrects an earlier video-based attribution to Peacekeeper. Gated behind Cheer Up (Prapor). ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [
+        "Eliminate 10 PMCs"
       ],
       "trader": "Skier"
     },
@@ -146,6 +254,56 @@
         "Hand over 5 found-in-raid cans of food"
       ],
       "trader": "Jaeger"
+    },
+    "6b2a19f833ebb1d9dee77c37": {
+      "map": null,
+      "name": "Who's in Charge Here [WINTER DROPS 2027]",
+      "next": null,
+      "note": "Final WINTER DROPS 2027 task; opens after the other six. Rewards per community sources: +10,000 EXP, 2x Epic crate. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [
+        "Eliminate Kaban on Streets of Tarkov"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b2bad7af652d77d0f1ee8e0": {
+      "map": null,
+      "name": "Burning Rubber",
+      "next": null,
+      "note": "Name ONLY from the client locale dump (single source); a seasonal re-issue — the standard Burning Rubber carries a different ID in tarkov.dev. Trader certain from Jesse's logs. Objectives unpublished. ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Skier"
+    },
+    "6b2bcf9f5376651af6bd605b": {
+      "map": null,
+      "name": "Field Tribunal or Damage Control",
+      "next": null,
+      "note": "Either/or gate entry for the Lv30 UNTAR Magazine Case (completing either Field Tribunal or Damage Control satisfies it). ID from the 1.4.0.0 client-data dump (SP-Tushonka/SeasonBackport), cross-validated against Jesse's log-verified Decapitate the Hydra and In and Out IDs.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "battlefield-grapevine-1": {
+      "map": null,
+      "name": "Battlefield Grapevine 1",
+      "next": null,
+      "note": "UNTAR line. Objectives unconfirmed.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "battlefield-grapevine-2": {
+      "map": null,
+      "name": "Battlefield Grapevine 2",
+      "next": null,
+      "note": "UNTAR line. Objectives unconfirmed.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "counterattack": {
+      "map": null,
+      "name": "Counterattack",
+      "next": null,
+      "note": "UNTAR line. Objectives unconfirmed.",
+      "objectives": [],
+      "trader": "Peacekeeper"
     },
     "crisis-of-confidence": {
       "map": null,
@@ -243,6 +401,30 @@
         "Community goal: turn in FULL fuel tanks (task card: 1M Expeditionary + 1M Metal tanks)",
         "Flea Market unlocks at 8,000,000 liters community-wide"
       ],
+      "trader": "Peacekeeper"
+    },
+    "roll-call": {
+      "map": null,
+      "name": "Roll Call",
+      "next": null,
+      "note": "UNTAR line. Objectives unconfirmed.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "vanguard": {
+      "map": null,
+      "name": "Vanguard",
+      "next": null,
+      "note": "UNTAR line. Objectives unconfirmed.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "winter-fishing": {
+      "map": null,
+      "name": "Winter Fishing",
+      "next": null,
+      "note": "UNTAR line. Objectives unconfirmed.",
+      "objectives": [],
       "trader": "Peacekeeper"
     }
   },
