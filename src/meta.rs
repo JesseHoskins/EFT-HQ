@@ -1796,4 +1796,67 @@ mod tests {
         assert!(view["pins"].as_array().unwrap().is_empty());
         assert!(view["unpinned"].as_array().unwrap().is_empty());
     }
+
+    #[test]
+    fn maps_meta_embedded_all_three_maps_valid() {
+        let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
+        let list = maps.list_maps(&serde_json::json!({ "quests": [] }));
+        assert_eq!(list["default_map"], "woods");
+        let ids: Vec<&str> = list["maps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["customs", "interchange", "woods"]);
+
+        for (id, min_extracts, min_labels) in [
+            ("woods", 15, 10),
+            ("interchange", 10, 50),
+            ("customs", 20, 20),
+        ] {
+            let view = maps
+                .build_map_view(id, &serde_json::json!({ "quests": [] }))
+                .unwrap();
+            assert_eq!(view["map"]["id"], id);
+            assert_eq!(
+                view["map"]["image_url"],
+                format!("/assets/maps/{id}-topdown.svg")
+            );
+            assert_eq!(view["map"]["available"], true);
+            let extracts = view["extracts"].as_array().unwrap();
+            assert!(
+                extracts.len() >= min_extracts,
+                "{id}: expected >= {min_extracts} extracts, got {}",
+                extracts.len()
+            );
+            for e in extracts {
+                let x = e["x"].as_f64().unwrap();
+                let y = e["y"].as_f64().unwrap();
+                assert!(x.is_finite() && (0.0..=1.0).contains(&x), "{id} extract x out of range: {x}");
+                assert!(y.is_finite() && (0.0..=1.0).contains(&y), "{id} extract y out of range: {y}");
+                assert!(matches!(e["faction"].as_str(), Some("pmc" | "scav" | "shared")));
+            }
+            let labels = view["labels"].as_array().unwrap();
+            assert!(
+                labels.len() >= min_labels,
+                "{id}: expected >= {min_labels} labels, got {}",
+                labels.len()
+            );
+        }
+
+        // Guard against tarkov.dev broadcasting ZB-013 Power Switch onto every Customs extract.
+        let customs = maps
+            .build_map_view("customs", &serde_json::json!({ "quests": [] }))
+            .unwrap();
+        let exts = customs["extracts"].as_array().unwrap();
+        let zb13 = exts.iter().find(|e| e["name"] == "ZB-1013").unwrap();
+        assert!(zb13["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "Switch required"));
+        let crossroads = exts.iter().find(|e| e["name"] == "Crossroads").unwrap();
+        assert!(crossroads["conditions"].as_array().unwrap().is_empty());
+    }
 }

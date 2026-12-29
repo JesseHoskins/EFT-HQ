@@ -6,8 +6,9 @@ Projection math mirrors the-hideout/tarkov-dev's src/pages/map/index.jsx
 (pos(p) = [p.z, p.x], applyRotation by coordinateRotation, L.CRS.Simple
 transformation normalized against getBounds(bounds)).
 
-Prototype scope: defaults to Woods only (--maps woods). Adding other maps
-later requires only listing their normalized slug (e.g. --maps woods,customs).
+Defaults to Woods, Interchange, and Customs
+(--maps woods,interchange,customs). Adding other maps later requires only
+listing their normalized slug (e.g. --maps woods,interchange,customs,shoreline).
 
 Never invents or guesses pin coordinates: objectives without tarkov.dev
 zones or possibleLocations on the target map get an empty positions array.
@@ -39,7 +40,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 OUT_META = os.path.join(REPO_ROOT, "data", "maps-meta.json")
 OUT_SVG_DIR = os.path.join(REPO_ROOT, "ui", "assets", "maps")
 
-DEFAULT_MAPS = ["woods"]
+DEFAULT_MAPS = ["woods", "interchange", "customs"]
 
 
 def fetch_json(url, required=True):
@@ -120,14 +121,64 @@ def svg_viewbox_size(svg_text):
     return (1000.0, 1000.0)
 
 
+def ensure_svg_dimensions(svg_text):
+    """Ensure the root <svg> tag declares explicit width/height matching viewBox.
+
+    Without explicit dimensions, Chromium assigns a tiny intrinsic size (~156x150)
+    to <img>-loaded SVGs, compounding blur when zoomed.
+    """
+    m = re.search(r"<svg\b[^>]*>", svg_text)
+    if not m:
+        return svg_text
+    tag = m.group(0)
+    vb = re.search(r'viewBox="([^"]+)"', tag)
+    if not vb:
+        return svg_text
+    parts = vb.group(1).split()
+    if len(parts) != 4:
+        return svg_text
+    w, h = parts[2], parts[3]
+    add = ""
+    if not re.search(r'\bwidth\s*=', tag):
+        add += f' width="{w}"'
+    if not re.search(r'\bheight\s*=', tag):
+        add += f' height="{h}"'
+    if not add:
+        return svg_text
+    new_tag = tag[:-1] + add + ">"
+    return svg_text[: m.start()] + new_tag + svg_text[m.end() :]
+
+
 def extract_display_name(raw_name, maps_en):
     return maps_en.get(raw_name, raw_name) or raw_name
 
 
-def extract_conditions(ext, disp_name, item_name_fn):
+def _extract_matches_switch_name(disp_name, sw_name):
+    d = re.sub(r"[^a-z0-9]+", "", (disp_name or "").lower())
+    s = re.sub(r"[^a-z0-9]+", "", (sw_name or "").lower())
+    if not d or not s:
+        return False
+    if d in s:
+        return True
+    # tarkov.dev spells the ZB-1013 switch "ZB-013 Power Switch".
+    if d == "zb1013" and "zb013" in s:
+        return True
+    return False
+
+
+def extract_conditions(ext, disp_name, item_name_fn, switch_names=None, broadcast_switch_id=None):
     conds = []
-    if ext.get("switch"):
-        conds.append("Switch required")
+    sw_id = ext.get("switch")
+    if sw_id:
+        # tarkov.dev currently broadcasts ZB-013 Power Switch onto all 29 Customs extracts.
+        # When every extract on a map shares the same single switch ID, only keep it when
+        # the switch's localized name references this extract (e.g. "ZB-013 Power Switch").
+        if broadcast_switch_id and sw_id == broadcast_switch_id:
+            sw_name = (switch_names or {}).get(sw_id, "")
+            if _extract_matches_switch_name(disp_name, sw_name):
+                conds.append("Switch required")
+        else:
+            conds.append("Switch required")
     ti = ext.get("transferItem")
     if isinstance(ti, dict) and ti.get("item"):
         iname = item_name_fn(ti["item"]) or ti["item"]
@@ -143,10 +194,21 @@ def extract_conditions(ext, disp_name, item_name_fn):
     return conds
 
 
-def build_extracts(raw_extracts, maps_en, project, item_name_fn):
+def build_extracts(raw_extracts, maps_en, project, item_name_fn, raw_switches=None):
+    raw_list = raw_extracts or []
+    switch_names = {
+        s["id"]: (maps_en.get(s.get("name"), s.get("name")) or "")
+        for s in (raw_switches or [])
+        if isinstance(s, dict) and s.get("id")
+    }
+    sw_vals = [ext.get("switch") for ext in raw_list if isinstance(ext, dict)]
+    broadcast_switch_id = None
+    if len(sw_vals) > 1 and all(sw_vals) and len(set(sw_vals)) == 1:
+        broadcast_switch_id = sw_vals[0]
+
     # Merge identical pmc+scav pairs at the same spot (e.g. Outskirts, UN Roadblock).
     merged = []
-    for ext in raw_extracts or []:
+    for ext in raw_list:
         pos = ext.get("position")
         if not pos or "x" not in pos or "z" not in pos:
             continue
@@ -154,7 +216,13 @@ def build_extracts(raw_extracts, maps_en, project, item_name_fn):
         disp = extract_display_name(raw_name, maps_en)
         faction = (ext.get("faction") or "pmc").lower()
         u, v = project(pos["x"], pos["z"], clamp=True)
-        conds = extract_conditions(ext, disp, item_name_fn)
+        conds = extract_conditions(
+            ext,
+            disp,
+            item_name_fn,
+            switch_names=switch_names,
+            broadcast_switch_id=broadcast_switch_id,
+        )
 
         match = None
         for cur in merged:
@@ -274,7 +342,7 @@ def main():
     parser.add_argument(
         "--maps",
         default=",".join(DEFAULT_MAPS),
-        help="Comma-separated normalized map slugs (default: woods)",
+        help="Comma-separated normalized map slugs (default: woods,interchange,customs)",
     )
     parser.add_argument(
         "--svg",
@@ -344,7 +412,7 @@ def main():
         svg_text = None
         if args.svg:
             git_svg_url = f"{TARKOV_DEV_SVG_BASE}/{svg_filename}"
-            svg_text = fetch_text(git_svg_url)
+            svg_text = ensure_svg_dimensions(fetch_text(git_svg_url))
             os.makedirs(OUT_SVG_DIR, exist_ok=True)
             with open(local_svg_path, "w", encoding="utf-8") as f:
                 f.write(svg_text)
@@ -361,7 +429,13 @@ def main():
             vw, vh = (dx, dz)
 
         project = make_projector(bounds, transform, rotation)
-        extracts = build_extracts(raw_map.get("extracts"), maps_en, project, item_name)
+        extracts = build_extracts(
+            raw_map.get("extracts"),
+            maps_en,
+            project,
+            item_name,
+            raw_switches=raw_map.get("switches"),
+        )
         tasks_map = build_map_tasks(tarkov_id, tasks_by_mode, project, trader_name, item_name)
 
         labels = []
@@ -397,6 +471,10 @@ def main():
             f"{len(tasks_map)} tasks ({pinned_tasks} with zone positions)"
         )
 
+    if not out_maps:
+        print("maps fetch FAILED: no maps resolved", file=sys.stderr)
+        return 1
+
     payload = {
         "version": 1,
         "source": "json.tarkov.dev/pvp-season",
@@ -404,8 +482,10 @@ def main():
         "maps": out_maps,
     }
     os.makedirs(os.path.dirname(OUT_META), exist_ok=True)
-    with open(OUT_META, "w", encoding="utf-8") as f:
+    tmp_path = OUT_META + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(payload, f)
+    os.replace(tmp_path, OUT_META)
     print(f"maps-meta.json: wrote {len(out_maps)} map(s) to {OUT_META}")
     return 0
 

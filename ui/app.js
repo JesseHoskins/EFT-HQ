@@ -151,6 +151,13 @@ let mapShowExtracts = false;
 let mapSelectedPinKey = null;
 let mapSelectedExtractId = null;
 let mapLoadedImageUrl = "";
+let mapActiveSvg = null;
+let mapActiveSvgViewBox = null;
+let mapActiveSvgHost = null;
+let mapSvgWantedUrl = "";
+let mapAnimFrame = null;
+let mapUseImgFallback = false;
+const mapSvgCache = new Map();
 let mapWired = false;
 let mapDragState = null;
 let mapResizeObs = null;
@@ -2450,20 +2457,208 @@ function mapClamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
 }
 
-function applyMapTransform(animate = false) {
+function cancelMapAnimation() {
+  if (mapAnimFrame != null) {
+    cancelAnimationFrame(mapAnimFrame);
+    mapAnimFrame = null;
+  }
+}
+
+function parseSvgViewBox(svgEl) {
+  const raw = svgEl.getAttribute("viewBox");
+  if (raw) {
+    const parts = raw.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
+      return { x: parts[0], y: parts[1], w: parts[2], h: parts[3] };
+    }
+  }
+  const wAttr = Number.parseFloat(svgEl.getAttribute("width") || "");
+  const hAttr = Number.parseFloat(svgEl.getAttribute("height") || "");
+  if (Number.isFinite(wAttr) && wAttr > 0 && Number.isFinite(hAttr) && hAttr > 0) {
+    return { x: 0, y: 0, w: wAttr, h: hAttr };
+  }
+  return null;
+}
+
+function sanitizeSvgNode(svgEl) {
+  svgEl.querySelectorAll("script, foreignObject").forEach((el) => el.remove());
+  const all = [svgEl, ...svgEl.querySelectorAll("*")];
+  for (const el of all) {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      const val = String(attr.value || "").trim();
+      if (name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+      } else if ((name === "href" || name === "xlink:href") && /^javascript:/i.test(val)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+}
+
+function ensureMapSvgHost() {
   const stage = $("#map-stage");
-  const markers = $("#map-markers-layer");
-  const labels = $("#map-labels-layer");
+  if (!stage) return null;
+  let host = $("#map-svg-host");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "map-svg-host";
+    host.className = "map-svg-host hidden";
+    host.setAttribute("aria-hidden", "true");
+    stage.insertBefore(host, stage.firstChild);
+  }
+  if (!host.shadowRoot) {
+    host.attachShadow({ mode: "open" });
+  }
+  mapActiveSvgHost = host;
+  return host;
+}
+
+function hideInlineMapSvg() {
+  if (mapActiveSvgHost) mapActiveSvgHost.classList.add("hidden");
+  mapActiveSvg = null;
+  mapActiveSvgViewBox = null;
+}
+
+function mountInlineMapSvg(entry, imgEl, emptyEl) {
+  const host = ensureMapSvgHost();
+  if (!host || !host.shadowRoot || !entry?.svgEl || !entry?.viewBox) return false;
+  const clone = entry.svgEl.cloneNode(true);
+  clone.removeAttribute("width");
+  clone.removeAttribute("height");
+  clone.setAttribute("preserveAspectRatio", "none");
+  clone.setAttribute("viewBox", `${entry.viewBox.x} ${entry.viewBox.y} ${entry.viewBox.w} ${entry.viewBox.h}`);
+  clone.style.display = "block";
+  clone.style.width = "100%";
+  clone.style.height = "100%";
+
+  const root = host.shadowRoot;
+  root.replaceChildren();
+  const style = document.createElement("style");
+  style.textContent = ":host{display:block;width:100%;height:100%;pointer-events:none;}svg{display:block;width:100%;height:100%;pointer-events:none;}";
+  root.appendChild(style);
+  root.appendChild(clone);
+
+  host.classList.remove("hidden");
+  mapActiveSvg = clone;
+  mapActiveSvgViewBox = entry.viewBox;
+  mapUseImgFallback = false;
+  if (imgEl) imgEl.classList.add("hidden");
+  if (emptyEl) emptyEl.classList.add("hidden");
+  applyMapTransform(false);
+  return true;
+}
+
+async function loadMapSvgAsset(imgUrl, mapName, imgEl, emptyEl) {
+  mapSvgWantedUrl = imgUrl;
+  const cached = mapSvgCache.get(imgUrl);
+  if (cached) {
+    mountInlineMapSvg(cached, imgEl, emptyEl);
+    return;
+  }
+  try {
+    const resp = await fetch(imgUrl);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const text = await resp.text();
+    if (mapSvgWantedUrl !== imgUrl) return;
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    const svgEl = doc.documentElement;
+    if (!svgEl || svgEl.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) {
+      throw new Error("Invalid SVG document");
+    }
+    const viewBox = parseSvgViewBox(svgEl);
+    if (!viewBox) throw new Error("SVG missing viewBox and dimensions");
+    sanitizeSvgNode(svgEl);
+    const entry = { svgEl, viewBox };
+    mapSvgCache.set(imgUrl, entry);
+    if (mapSvgWantedUrl !== imgUrl) return;
+    mountInlineMapSvg(entry, imgEl, emptyEl);
+  } catch {
+    if (mapSvgWantedUrl !== imgUrl) return;
+    // Fallback to resized <img> (still without stage transform: scale()).
+    hideInlineMapSvg();
+    mapUseImgFallback = true;
+    if (imgEl) {
+      imgEl.alt = `${mapName} top-down map`;
+      imgEl.classList.remove("hidden");
+      if (mapLoadedImageUrl !== imgUrl) {
+        mapLoadedImageUrl = imgUrl;
+        imgEl.src = imgUrl;
+      }
+      applyMapTransform(false);
+    }
+    if (emptyEl) emptyEl.classList.add("hidden");
+  }
+}
+
+function animateMapView(targetTx, targetTy, targetScale, durationMs = 200) {
+  cancelMapAnimation();
+  const startTx = mapViewState.tx;
+  const startTy = mapViewState.ty;
+  const startScale = mapViewState.scale;
+  const t0 = performance.now();
+  const step = (now) => {
+    const raw = Math.min(1, (now - t0) / durationMs);
+    const eased = 1 - Math.pow(1 - raw, 3);
+    mapViewState.tx = startTx + (targetTx - startTx) * eased;
+    mapViewState.ty = startTy + (targetTy - startTy) * eased;
+    mapViewState.scale = startScale + (targetScale - startScale) * eased;
+    applyMapTransform(false);
+    if (raw < 1) {
+      mapAnimFrame = requestAnimationFrame(step);
+    } else {
+      mapAnimFrame = null;
+    }
+  };
+  mapAnimFrame = requestAnimationFrame(step);
+}
+
+function applyMapTransform(animate = false) {
+  if (animate) {
+    // Immediate snap when called directly without target deltas; smooth paths use animateMapView().
+    cancelMapAnimation();
+  }
+  const viewport = $("#map-viewport");
+  const imgEl = $("#map-base-img");
   const readout = $("#map-zoom-readout");
-  if (!stage) return;
-  stage.classList.toggle("is-centering", animate);
-  stage.style.width = `${mapViewState.baseW}px`;
-  stage.style.height = `${mapViewState.baseH}px`;
-  stage.style.transform = `translate3d(${mapViewState.tx.toFixed(2)}px, ${mapViewState.ty.toFixed(2)}px, 0) scale(${mapViewState.scale.toFixed(4)})`;
-  const inv = 1 / Math.max(mapViewState.scale, 0.1);
-  if (markers) markers.style.setProperty("--map-inv-scale", inv.toFixed(4));
-  if (labels) labels.style.setProperty("--map-inv-scale", inv.toFixed(4));
-  if (readout) readout.textContent = `${Math.round(mapViewState.scale * 100)}%`;
+  const scale = mapViewState.scale;
+  const tx = mapViewState.tx;
+  const ty = mapViewState.ty;
+  const scaledW = mapViewState.baseW * scale;
+  const scaledH = mapViewState.baseH * scale;
+
+  // Keep inline vector SVG sized strictly to the viewport and pan/zoom via its viewBox
+  // so every path re-rasterizes at full native resolution with zero compositor upscaling.
+  if (mapActiveSvg && mapActiveSvgViewBox && viewport) {
+    const vw = viewport.clientWidth;
+    const vh = viewport.clientHeight;
+    if (vw > 0 && vh > 0 && scaledW > 0 && scaledH > 0) {
+      const vb = mapActiveSvgViewBox;
+      const vx = vb.x + (-tx / scaledW) * vb.w;
+      const vy = vb.y + (-ty / scaledH) * vb.h;
+      const vwBox = (vw / scaledW) * vb.w;
+      const vhBox = (vh / scaledH) * vb.h;
+      mapActiveSvg.setAttribute(
+        "viewBox",
+        `${vx.toFixed(4)} ${vy.toFixed(4)} ${vwBox.toFixed(4)} ${vhBox.toFixed(4)}`
+      );
+    }
+  } else if (mapUseImgFallback && imgEl && !imgEl.classList.contains("hidden")) {
+    imgEl.style.width = `${scaledW.toFixed(2)}px`;
+    imgEl.style.height = `${scaledH.toFixed(2)}px`;
+    imgEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0)`;
+  }
+
+  // Position labels, pins, and extracts directly in viewport pixels so they stay crisp at 1:1.
+  document.querySelectorAll("#map-labels-layer [data-nx], #map-markers-layer [data-nx]").forEach((el) => {
+    const nx = Number(el.dataset.nx);
+    const ny = Number(el.dataset.ny);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+    el.style.left = `${(tx + nx * scaledW).toFixed(2)}px`;
+    el.style.top = `${(ty + ny * scaledH).toFixed(2)}px`;
+  });
+
+  if (readout) readout.textContent = `${Math.round(scale * 100)}%`;
 }
 
 function fitMapToViewport(animate = false) {
@@ -2477,16 +2672,25 @@ function fitMapToViewport(animate = false) {
   const availH = Math.max(100, vh - pad * 2);
   const fit = Math.min(availW / mapViewState.baseW, availH / mapViewState.baseH);
   mapViewState.minScale = Math.max(0.2, Math.min(0.5, fit * 0.85));
-  mapViewState.scale = mapClamp(fit, mapViewState.minScale, mapViewState.maxScale);
-  mapViewState.tx = (vw - mapViewState.baseW * mapViewState.scale) / 2;
-  mapViewState.ty = (vh - mapViewState.baseH * mapViewState.scale) / 2;
+  const nextScale = mapClamp(fit, mapViewState.minScale, mapViewState.maxScale);
+  const nextTx = (vw - mapViewState.baseW * nextScale) / 2;
+  const nextTy = (vh - mapViewState.baseH * nextScale) / 2;
   mapViewState.fitted = true;
-  applyMapTransform(animate);
+  if (animate) {
+    animateMapView(nextTx, nextTy, nextScale);
+  } else {
+    cancelMapAnimation();
+    mapViewState.scale = nextScale;
+    mapViewState.tx = nextTx;
+    mapViewState.ty = nextTy;
+    applyMapTransform(false);
+  }
 }
 
 function zoomMapAt(clientX, clientY, factor) {
   const viewport = $("#map-viewport");
   if (!viewport) return;
+  cancelMapAnimation();
   const rect = viewport.getBoundingClientRect();
   const mx = clientX - rect.left;
   const my = clientY - rect.top;
@@ -2515,9 +2719,9 @@ function centerMapOn(nx, ny) {
   if (vw <= 0 || vh <= 0) return;
   const px = nx * mapViewState.baseW;
   const py = ny * mapViewState.baseH;
-  mapViewState.tx = vw / 2 - px * mapViewState.scale;
-  mapViewState.ty = vh / 2 - py * mapViewState.scale;
-  applyMapTransform(true);
+  const nextTx = vw / 2 - px * mapViewState.scale;
+  const nextTy = vh / 2 - py * mapViewState.scale;
+  animateMapView(nextTx, nextTy, mapViewState.scale);
 }
 
 function hideMapTooltip() {
@@ -2628,6 +2832,7 @@ function wireMapViewportOnce() {
   viewport.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     if (e.target.closest(".map-pin") || e.target.closest(".map-extract")) return;
+    cancelMapAnimation();
     hideMapTooltip();
     mapDragState = {
       pointerId: e.pointerId,
@@ -2682,6 +2887,8 @@ function wireMapViewportOnce() {
         // Keep current zoom if user already interacted; refit only when viewport was zero-sized before.
         if (mapViewState.scale <= mapViewState.minScale + 0.001) {
           fitMapToViewport(false);
+        } else {
+          applyMapTransform(false);
         }
       }
     });
@@ -2880,7 +3087,7 @@ function renderMapMarkersAndLabels(data) {
       const y = Number(lbl?.y);
       const text = String(lbl?.text || "").trim();
       if (!text || !Number.isFinite(x) || !Number.isFinite(y)) return "";
-      return `<span class="map-landmark-label" style="left:${(x * 100).toFixed(3)}%;top:${(y * 100).toFixed(3)}%">${esc(text)}</span>`;
+      return `<span class="map-landmark-label" data-nx="${x}" data-ny="${y}">${esc(text)}</span>`;
     }).join("");
   }
 
@@ -2895,7 +3102,7 @@ function renderMapMarkersAndLabels(data) {
     const faction = String(ext.faction || "shared").toLowerCase();
     const sel = id === mapSelectedExtractId ? " is-selected" : "";
     const name = String(ext.name || "Extract");
-    return `<button type="button" class="map-extract faction-${esc(faction)}${sel}" data-extract-id="${esc(id)}" style="left:${(x * 100).toFixed(3)}%;top:${(y * 100).toFixed(3)}%" aria-label="${esc(name)} extract (${esc(faction)})"></button>`;
+    return `<button type="button" class="map-extract faction-${esc(faction)}${sel}" data-extract-id="${esc(id)}" data-nx="${x}" data-ny="${y}" aria-label="${esc(name)} extract (${esc(faction)})"></button>`;
   }).join("");
 
   const pinHtml = pins.map((pin) => {
@@ -2907,7 +3114,7 @@ function renderMapMarkersAndLabels(data) {
     const sel = key === mapSelectedPinKey ? " is-selected" : "";
     const color = mapTraderColor(pin.trader);
     const label = `#${num} ${pin.quest_name || "Quest"}`;
-    return `<button type="button" class="map-pin${sel}" data-pin-key="${esc(key)}" style="left:${(x * 100).toFixed(3)}%;top:${(y * 100).toFixed(3)}%;--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
+    return `<button type="button" class="map-pin${sel}" data-pin-key="${esc(key)}" data-nx="${x}" data-ny="${y}" style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
   }).join("");
 
   markersEl.innerHTML = extractHtml + pinHtml;
@@ -3085,6 +3292,9 @@ function renderMapsContent(data) {
   if (!data) {
     if (titleEl) titleEl.textContent = mapSelectedId ? mapSelectedId.replace(/-/g, " ") : "Maps";
     if (metaEl) metaEl.textContent = "";
+    mapSvgWantedUrl = "";
+    hideInlineMapSvg();
+    mapUseImgFallback = false;
     if (imgEl) imgEl.classList.add("hidden");
     if (emptyEl) {
       emptyEl.classList.remove("hidden");
@@ -3092,6 +3302,8 @@ function renderMapsContent(data) {
     }
     const markersEl = $("#map-markers-layer");
     if (markersEl) markersEl.innerHTML = "";
+    const labelsEl = $("#map-labels-layer");
+    if (labelsEl) labelsEl.innerHTML = "";
     renderMapsLegend(null);
     return;
   }
@@ -3121,7 +3333,23 @@ function renderMapsContent(data) {
   mapViewState.baseH = baseH;
 
   const imgUrl = safeAssetUrl(info.image_url);
-  if (imgEl && imgUrl) {
+  if (imgUrl && /\.svg(?:[?#]|$)/i.test(imgUrl)) {
+    if (imgEl) imgEl.classList.add("hidden");
+    if (emptyEl) emptyEl.classList.add("hidden");
+    const cached = mapSvgCache.get(imgUrl);
+    if (cached && mapActiveSvg && mapSvgWantedUrl === imgUrl) {
+      // Already mounted for this map.
+      mapUseImgFallback = false;
+    } else if (cached) {
+      mapSvgWantedUrl = imgUrl;
+      mountInlineMapSvg(cached, imgEl, emptyEl);
+    } else {
+      loadMapSvgAsset(imgUrl, mapName, imgEl, emptyEl);
+    }
+  } else if (imgEl && imgUrl) {
+    mapSvgWantedUrl = "";
+    hideInlineMapSvg();
+    mapUseImgFallback = true;
     imgEl.alt = `${mapName} top-down map`;
     imgEl.classList.remove("hidden");
     if (mapLoadedImageUrl !== imgUrl) {
@@ -3130,6 +3358,9 @@ function renderMapsContent(data) {
     }
     if (emptyEl) emptyEl.classList.add("hidden");
   } else {
+    mapSvgWantedUrl = "";
+    hideInlineMapSvg();
+    mapUseImgFallback = false;
     if (imgEl) imgEl.classList.add("hidden");
     if (emptyEl) {
       emptyEl.classList.remove("hidden");

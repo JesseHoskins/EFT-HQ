@@ -46,6 +46,18 @@ fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/assets/maps/the-lab.webp" => include_bytes!("../ui/assets/maps/the-lab.webp"),
         "/assets/maps/the-labyrinth.webp" => include_bytes!("../ui/assets/maps/the-labyrinth.webp"),
         "/assets/maps/woods.webp" => include_bytes!("../ui/assets/maps/woods.webp"),
+        "/assets/maps/customs-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/customs-topdown.svg"),
+            ));
+        }
+        "/assets/maps/interchange-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/interchange-topdown.svg"),
+            ));
+        }
         "/assets/maps/woods-topdown.svg" => {
             return Some((
                 "image/svg+xml; charset=utf-8",
