@@ -1064,12 +1064,38 @@ pub fn parse_wallet_text(raw: &str) -> Option<Wallet> {
     None
 }
 
+fn is_corrupted_digit_group(tok: &str) -> bool {
+    let char_count = tok.chars().count();
+    if char_count == 0 || char_count > 4 {
+        return false;
+    }
+    let has_digit = tok.chars().any(|c| c.is_ascii_digit());
+    let has_alnum_junk = tok.chars().any(|c| {
+        c.is_alphabetic()
+            && !matches!(
+                c,
+                'Ø' | 'ø' | 'O' | 'o' | 'Q' | 'D' | 'Θ' | 'θ' | 'l' | 'I'
+            )
+    });
+    has_digit && has_alnum_junk
+}
+
+fn clean_wallet_group(tok: &str) -> Option<String> {
+    // A standalone pipe glyph is a vertical separator artifact, never the digit '1'.
+    if tok == "|" {
+        return None;
+    }
+    clean_digits(tok)
+}
+
 fn parse_wallet_line(line: &str) -> Option<Wallet> {
     let mut rub: Option<u64> = None;
     let mut eur: Option<u64> = None;
     let mut usd: Option<u64> = None;
 
-    // Split into whitespace tokens, classify currency markers vs numeric chunks.
+    // Split into Unicode whitespace tokens (handles ASCII space, NBSP, thin space),
+    // classify currency markers, and join all adjacent numeric digit groups into the
+    // full integer amount before parsing.
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let mut i = 0usize;
     while i < tokens.len() {
@@ -1077,9 +1103,12 @@ fn parse_wallet_line(line: &str) -> Option<Wallet> {
         let (kind, rest) = classify_currency_token(t);
         if let Some(k) = kind {
             let mut num_parts = String::new();
+            let mut invalidated = false;
             if !rest.is_empty() {
-                if let Some(d) = clean_digits(rest) {
+                if let Some(d) = clean_wallet_group(rest) {
                     num_parts.push_str(&d);
+                } else {
+                    invalidated = true;
                 }
             }
             let mut j = i + 1;
@@ -1087,14 +1116,20 @@ fn parse_wallet_line(line: &str) -> Option<Wallet> {
                 if classify_currency_token(tokens[j]).0.is_some() {
                     break;
                 }
-                if let Some(d) = clean_digits(tokens[j]) {
+                if let Some(d) = clean_wallet_group(tokens[j]) {
                     num_parts.push_str(&d);
                     j += 1;
                 } else {
+                    // Never emit a leading prefix when a trailing group is OCR garbage
+                    // (e.g., "5 260 0q4" must NOT silently parse as 5260, nor "2 25z" as 2).
+                    if !num_parts.is_empty() && is_corrupted_digit_group(tokens[j]) {
+                        invalidated = true;
+                        j += 1;
+                    }
                     break;
                 }
             }
-            if !num_parts.is_empty() {
+            if !invalidated && !num_parts.is_empty() {
                 if let Ok(val) = num_parts.parse::<u64>() {
                     match k {
                         CurrencyKind::Rub => rub = Some(val),
@@ -1104,6 +1139,10 @@ fn parse_wallet_line(line: &str) -> Option<Wallet> {
                     i = j;
                     continue;
                 }
+            }
+            if invalidated {
+                i = j;
+                continue;
             }
         }
         i += 1;
@@ -2310,6 +2349,29 @@ mod tests {
 
         assert!(parse_wallet_text("only ₽ 500 € 10").is_none());
         assert!(parse_wallet_text("no numbers here").is_none());
+    }
+
+    #[test]
+    fn parse_wallet_joins_space_groups_and_rejects_corrupted_trailing_groups() {
+        // Space-grouped amounts verbatim from the 2026-12-29 live display.
+        let w = parse_wallet_text("₽ 5 260 094 · € 6 960 · $ 2 254").unwrap();
+        assert_eq!((w.rub, w.eur, w.usd), (5_260_094, 6_960, 2_254));
+
+        let w_nbsp = parse_wallet_text("₽\u{00a0}5\u{202f}260\u{202f}094 €\u{00a0}6\u{00a0}960 $\u{00a0}2\u{00a0}254").unwrap();
+        assert_eq!((w_nbsp.rub, w_nbsp.eur, w_nbsp.usd), (5_260_094, 6_960, 2_254));
+
+        let w_slashed = parse_wallet_text("P 5 260 Ø94 e 6 96Ø S 2 254").unwrap();
+        assert_eq!((w_slashed.rub, w_slashed.eur, w_slashed.usd), (5_260_094, 6_960, 2_254));
+
+        // Standalone '|' separator artifact must NOT be appended as digit '1'.
+        let w_pipe = parse_wallet_text("P 5 260 094 e 6 960 | s 2 254").unwrap();
+        assert_eq!((w_pipe.rub, w_pipe.eur, w_pipe.usd), (5_260_094, 6_960, 2_254));
+
+        // Corrupted trailing digit groups must invalidate the amount instead of returning a prefix.
+        assert!(parse_wallet_text("P 5 260 0q4 e 6 960 s 2 254").is_none());
+        assert!(parse_wallet_text("P 5 260 €6 s 2 25z").is_none());
+        assert!(parse_wallet_text("P 5 e 6 960 | s 2 25z").is_none());
+        assert!(parse_wallet_text("P 5260 e 6 960 s 2 25z").is_none());
     }
 
     #[test]
