@@ -1,0 +1,169 @@
+{
+ "level": 16,
+ "level_updated_utc": "2026-12-28T15:00:00Z",
+ "notes": [],
+ "quests": {
+  "a-package-for-good-people": {
+   "name": "A Package for Good People",
+   "pct": 66,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "all-this-filth": {
+   "name": "All This Filth…",
+   "pct": 100,
+   "source": "seed",
+   "state": "completed",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "blood-in-the-water": {
+   "map": "Customs",
+   "name": "Blood in the Water",
+   "note": "9 of 15 Scav kills left.",
+   "pct": 40,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "fall-ailment": {
+   "name": "Fall Ailment",
+   "pct": 60,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "gratitude": {
+   "map": "Woods",
+   "name": "Gratitude",
+   "note": "Bring Shemagh (Green) + RayBench Hipster Reserve sunglasses; stash at sawmill pier.",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "lay-the-cable": {
+   "map": "Interchange",
+   "name": "Lay the Cable",
+   "pct": 100,
+   "source": "seed",
+   "state": "completed",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "long-line": {
+   "map": "Interchange",
+   "name": "Long Line",
+   "pct": 100,
+   "source": "seed",
+   "state": "completed",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "metal-birds": {
+   "map": "Woods",
+   "name": "Metal Birds",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "operation-aquarius": {
+   "map": "Customs",
+   "name": "Operation Aquarius",
+   "note": "One half done (dorms 206 water or 3 FIR water hand-in) — which is unknown.",
+   "pct": 50,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "rerouting": {
+   "map": "Woods",
+   "name": "Rerouting…",
+   "note": "Intel in rear footwell of white UN SUV at Scav Bunker (single-guide, unconfirmed). 10 kills first, intel last.",
+   "pct": 0,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "search-mission": {
+   "map": "Woods",
+   "name": "Search Mission",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "shootout-picnic": {
+   "map": "Woods",
+   "name": "Shootout Picnic",
+   "pct": 100,
+   "source": "seed",
+   "state": "completed",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "shortage": {
+   "name": "Shortage",
+   "pct": 71,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "small-things-big-help": {
+   "map": "Woods",
+   "name": "Small Things, Big Help",
+   "note": "2 of 3 fuel stashes marked; which one remains is unknown.",
+   "pct": 66,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "steady-signal": {
+   "map": "Woods",
+   "name": "Steady Signal",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "supply-plans": {
+   "map": "Woods",
+   "name": "Supply Plans",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "swift": {
+   "map": "Woods",
+   "name": "Swift",
+   "note": "10 kills with NO armor/helmet/rig/face cover. Stacks with Rerouting kills.",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "undesirable-elements": {
+   "name": "Undesirable Elements",
+   "note": "Winter Drops chain (inferred complete Dec 28 — successors active).",
+   "pct": 100,
+   "source": "seed",
+   "state": "completed",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "sew-it-good-part-1": {
+   "name": "Sew It Good - Part 1",
+   "note": "Kappa-required quest.",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  },
+  "the-tarkov-shooter-part-1": {
+   "name": "The Tarkov Shooter - Part 1",
+   "note": "Kappa-required quest.",
+   "pct": null,
+   "source": "seed",
+   "state": "active",
+   "updated_utc": "2026-12-28T15:00:00Z"
+  }
+ }
+}

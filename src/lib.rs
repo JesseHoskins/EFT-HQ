@@ -6,3 +6,5 @@ pub mod scoring;
 pub mod server;
 pub mod state;
 pub mod timeutil;
+pub mod tray;
+pub mod update;

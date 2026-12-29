@@ -32,6 +32,7 @@ jobs:
           New-Item -ItemType Directory -Force dist/data | Out-Null
           Copy-Item target/release/eft-hq.exe dist/
           Copy-Item eft-hq.bat dist/
+          Copy-Item LICENSE dist/
           $sha = (git rev-parse --short HEAD).Trim()
           $date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
           "$sha $date" | Set-Content -Path dist/version.txt -Encoding ascii

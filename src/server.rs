@@ -286,6 +286,10 @@ pub fn serve(cfg: Config) -> Result<(), String> {
     for mut req in server.incoming_requests() {
         let method = req.method().clone();
         let url = req.url().split('?').next().unwrap_or("/").to_string();
+        if method == Method::Post && url == "/api/shutdown" {
+            let _ = req.respond(json_response(200, &json!({ "ok": true })));
+            break;
+        }
         let resp = match (method, url.as_str()) {
             (Method::Get, "/") | (Method::Get, "/index.html") => {
                 text_response(200, "text/html; charset=utf-8", INDEX)

@@ -33,14 +33,14 @@ fn fixture_logs() -> PathBuf {
 
 fn seed_data(dst: &Path) {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
-    for f in ["manual.json", "season_overrides.json"] {
-        fs::copy(src.join(f), dst.join(f)).unwrap();
-    }
+    fs::copy(src.join("season_overrides.json"), dst.join("season_overrides.json")).unwrap();
+    // Fixture manual seed lives under tests/fixture-meta/ so the packaged data/manual.json stays empty.
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture-meta");
+    fs::copy(fixture_dir.join("manual.json"), dst.join("manual.json")).unwrap();
     // Meta comes from a small committed fixture (the 26 dataset quests the
     // Dec 27 session references) — the full data/tarkov-meta.json is a
     // generated cache and is not in the repo.
-    let meta = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture-meta/tarkov-meta.json");
-    fs::copy(meta, dst.join("tarkov-meta.json")).unwrap();
+    fs::copy(fixture_dir.join("tarkov-meta.json"), dst.join("tarkov-meta.json")).unwrap();
 }
 
 fn cfg(logs: &Path, data: &Path) -> Config {
@@ -1431,7 +1431,7 @@ fn v121_daily_reward_backfill_upgrades_sealed_v11_state() {
     let meta = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture-meta/tarkov-meta.json");
     fs::copy(meta, data.join("tarkov-meta.json")).unwrap();
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("data/manual.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture-meta/manual.json"),
         data.join("manual.json"),
     )
     .unwrap();
@@ -2624,4 +2624,166 @@ fn v16_patch_manual_trader_state_and_override_precedence() {
     assert_eq!(status, 400);
     let (status, _) = http(port, "PATCH", "/api/manual", Some(r#"{"trader_state":{"Skier":{"rep":"bad"}}}"#));
     assert_eq!(status, 400);
+}
+
+#[test]
+fn v18_packaged_manual_seed_is_empty() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/manual.json");
+    let raw = fs::read_to_string(&path).expect("data/manual.json must exist");
+    let v: Value = serde_json::from_str(&raw).expect("data/manual.json must be valid JSON");
+    assert!(v["level"].is_null(), "packaged manual.json must not contain a level");
+    assert!(
+        v["level_updated_utc"].is_null(),
+        "packaged manual.json must not contain level_updated_utc"
+    );
+    assert!(
+        v["quests"].as_object().expect("quests object").is_empty(),
+        "packaged manual.json must contain no quests"
+    );
+    assert!(
+        v["notes"].as_array().expect("notes array").is_empty(),
+        "packaged manual.json must contain no notes"
+    );
+    assert!(
+        v["trader_state"]
+            .as_object()
+            .expect("trader_state object")
+            .is_empty(),
+        "packaged manual.json must have empty trader_state"
+    );
+    assert!(
+        v["need_rep"].as_object().expect("need_rep object").is_empty(),
+        "packaged manual.json must have empty need_rep"
+    );
+    let parsed: eft_hq::state::Manual =
+        serde_json::from_str(&raw).expect("packaged manual.json must deserialize as Manual");
+    assert!(parsed.quests.is_empty());
+    assert!(parsed.trader_state.is_empty());
+    assert!(parsed.notes.is_empty());
+    assert!(parsed.level.is_none());
+}
+
+#[test]
+fn v18_updater_protected_files_swap() {
+    use std::io::Cursor;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let app_dir = tmpdir("v18-upd-protected");
+    let data_dir = app_dir.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    // Seed existing install mimicking launcher test fixtures + all 6 protected files.
+    fs::write(app_dir.join("eft-hq.exe"), b"OLD-EXE").unwrap();
+    fs::write(app_dir.join("version.txt"), b"a4e56f4 2026-12-28T18:00:00Z\n").unwrap();
+    fs::write(app_dir.join("eft-hq.bat"), b"OLD-BAT").unwrap();
+    fs::write(data_dir.join("tarkov-meta.json"), br#"{"meta":"old"}"#).unwrap();
+
+    let protected_sentinels = [
+        ("manual.json", r#"{"player":true}"#),
+        ("cursor.json", r#"{"cursor":"keep"}"#),
+        ("events.ndjson", "{\"type\":\"keep\"}\n"),
+        ("snapshot.json", r#"{"snap":"keep"}"#),
+        ("capture.json", r#"{"enabled":false}"#),
+        ("capture.log", "keep-capture-log\n"),
+    ];
+    for (name, content) in &protected_sentinels {
+        fs::write(data_dir.join(name), content.as_bytes()).unwrap();
+    }
+
+    // Build a release zip containing new binary, metadata, LICENSE, bat, version, and hostile protected files.
+    let mut buf = Vec::new();
+    {
+        let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+        let opts = SimpleFileOptions::default();
+        zw.start_file("eft-hq.exe", opts).unwrap();
+        zw.write_all(b"NEW-EXE").unwrap();
+        zw.start_file("version.txt", opts).unwrap();
+        zw.write_all(b"b1d3c65 2026-12-28T21:00:00Z\n").unwrap();
+        zw.start_file("eft-hq.bat", opts).unwrap();
+        zw.write_all(b"NEW-BAT").unwrap();
+        zw.start_file("LICENSE", opts).unwrap();
+        zw.write_all(b"MIT Deadshot").unwrap();
+        zw.start_file("data/tarkov-meta.json", opts).unwrap();
+        zw.write_all(br#"{"meta":"new"}"#).unwrap();
+        for (name, _) in &protected_sentinels {
+            zw.start_file(format!("data/{}", name), opts).unwrap();
+            zw.write_all(b"OVERWRITTEN").unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    eft_hq::update::apply_update_zip(&buf, &app_dir).unwrap();
+
+    assert_eq!(fs::read(app_dir.join("eft-hq.exe")).unwrap(), b"NEW-EXE");
+    assert_eq!(
+        fs::read_to_string(app_dir.join("version.txt")).unwrap().trim(),
+        "b1d3c65 2026-12-28T21:00:00Z"
+    );
+    assert_eq!(fs::read(app_dir.join("eft-hq.bat")).unwrap(), b"NEW-BAT");
+    assert_eq!(fs::read(app_dir.join("LICENSE")).unwrap(), b"MIT Deadshot");
+    assert_eq!(
+        fs::read_to_string(data_dir.join("tarkov-meta.json")).unwrap(),
+        r#"{"meta":"new"}"#
+    );
+    for (name, expected) in &protected_sentinels {
+        let actual = fs::read_to_string(data_dir.join(name)).unwrap();
+        assert_eq!(actual, *expected, "protected file {} was overwritten!", name);
+    }
+}
+
+#[test]
+fn v18_server_shutdown_endpoint() {
+    let root = tmpdir("v18-shutdown");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    seed_data(&data);
+
+    let port = 47996u16;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/capture", None)) {
+            Ok((200, _)) => break,
+            _ => {
+                assert!(Instant::now() < deadline, "server did not start in time");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    let (status, body) = http(port, "POST", "/api/shutdown", None);
+    assert_eq!(status, 200, "unexpected shutdown status: {}", status);
+    let parsed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["ok"], true);
+
+    let exit_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            assert!(st.success(), "server exited non-zero on shutdown: {:?}", st);
+            break;
+        }
+        if Instant::now() >= exit_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("server did not exit within 3s after POST /api/shutdown");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
