@@ -103,6 +103,10 @@ mod win {
     const TRAY_ICON_ID: u32 = 1;
     const WM_TRAYICON: u32 = WM_APP + 1;
     const WM_BALLOON: u32 = WM_APP + 2;
+    const WM_TOOLTIP: u32 = WM_APP + 3;
+
+    const TOOLTIP_DEFAULT: &str = "EFT HQ";
+    const TOOLTIP_UPDATE_UNAVAILABLE: &str = "EFT HQ — update check unavailable";
 
     const IDM_OPEN_HUB: usize = 1001;
     const IDM_REFRESH: usize = 1002;
@@ -145,6 +149,7 @@ mod win {
         updating: AtomicBool,
         quitting: AtomicBool,
         pending_balloon: Mutex<Option<(String, String, bool)>>,
+        tooltip: Mutex<String>,
     }
 
     impl TrayState {
@@ -233,6 +238,23 @@ mod win {
             }
         }
 
+        fn set_tooltip(&self, text: &str) {
+            if self.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Ok(mut slot) = self.tooltip.lock() {
+                *slot = text.to_string();
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(self.hwnd as *mut _),
+                    WM_TOOLTIP,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+
         fn run_update_check(&self, manual: bool) {
             if self
                 .updating
@@ -251,30 +273,10 @@ mod win {
                 || self.stop_child(),
                 || self.respawn_child(),
             );
-            if manual {
-                match res {
-                    UpdateCheckResult::UpToDate { current } => {
-                        self.queue_balloon(
-                            "EFT HQ",
-                            &format!("Already up to date ({}).", current),
-                            false,
-                        );
-                    }
-                    UpdateCheckResult::Updated { from, to } => {
-                        let msg = match from {
-                            Some(f) => format!("Updated {} to {} — hub restarted.", f, to),
-                            None => format!("Updated to {} — hub restarted.", to),
-                        };
-                        self.queue_balloon("EFT HQ", &msg, false);
-                    }
-                    UpdateCheckResult::Skipped { reason } => {
-                        self.queue_balloon(
-                            "EFT HQ",
-                            &format!("Update check failed: {}", reason),
-                            true,
-                        );
-                    }
-                }
+            let (tooltip, balloon) = format_update_outcome(&res, manual);
+            self.set_tooltip(tooltip);
+            if let Some((title, body)) = balloon {
+                self.queue_balloon(title, &body, false);
             }
         }
 
@@ -473,6 +475,41 @@ mod win {
         copy_utf16(&mut nid.szInfo, body);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    fn update_tray_tooltip(hwnd: HWND, tip: &str) {
+        let mut nid = base_nid(hwnd);
+        nid.uFlags = NIF_TIP;
+        copy_utf16(&mut nid.szTip, tip);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    fn format_update_outcome(
+        res: &UpdateCheckResult,
+        manual: bool,
+    ) -> (&'static str, Option<(&'static str, String)>) {
+        match res {
+            UpdateCheckResult::UpToDate { current } => {
+                let balloon = manual
+                    .then(|| ("EFT HQ", format!("Already up to date ({}).", current)));
+                (TOOLTIP_DEFAULT, balloon)
+            }
+            UpdateCheckResult::Updated { from, to } => {
+                let balloon = manual.then(|| {
+                    let msg = match from {
+                        Some(f) => format!("Updated {} to {} — hub restarted.", f, to),
+                        None => format!("Updated to {} — hub restarted.", to),
+                    };
+                    ("EFT HQ", msg)
+                });
+                (TOOLTIP_DEFAULT, balloon)
+            }
+            // Failures are always quiet (no modal, toast, or warning balloon):
+            // reflect unavailability solely in the tray tooltip.
+            UpdateCheckResult::Skipped { .. } => (TOOLTIP_UPDATE_UNAVAILABLE, None),
         }
     }
 
@@ -839,6 +876,11 @@ mod win {
         if let Some(state) = get_state() {
             if state.wm_taskbar_created != 0 && msg == state.wm_taskbar_created {
                 add_tray_icon(hwnd, HICON(state.icon_handle as *mut _));
+                if let Ok(tip) = state.tooltip.lock() {
+                    if tip.as_str() != TOOLTIP_DEFAULT {
+                        update_tray_tooltip(hwnd, &tip);
+                    }
+                }
                 return LRESULT(0);
             }
             match msg {
@@ -855,6 +897,12 @@ mod win {
                     let payload = state.pending_balloon.lock().ok().and_then(|mut g| g.take());
                     if let Some((title, body, is_error)) = payload {
                         show_balloon(hwnd, &title, &body, is_error);
+                    }
+                    return LRESULT(0);
+                }
+                WM_TOOLTIP => {
+                    if let Ok(tip) = state.tooltip.lock() {
+                        update_tray_tooltip(hwnd, &tip);
                     }
                     return LRESULT(0);
                 }
@@ -957,6 +1005,7 @@ mod win {
             updating: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             pending_balloon: Mutex::new(None),
+            tooltip: Mutex::new(TOOLTIP_DEFAULT.to_string()),
         });
         if let Ok(mut slot) = TRAY_STATE.lock() {
             *slot = Some(Arc::clone(&state));
@@ -1016,5 +1065,59 @@ mod win {
             *slot = None;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn update_outcome_is_quiet_on_failure() {
+            let skipped = UpdateCheckResult::Skipped {
+                reason: "HTTP 404".to_string(),
+            };
+            assert_eq!(
+                format_update_outcome(&skipped, false),
+                (TOOLTIP_UPDATE_UNAVAILABLE, None)
+            );
+            assert_eq!(
+                format_update_outcome(&skipped, true),
+                (TOOLTIP_UPDATE_UNAVAILABLE, None)
+            );
+
+            let up_to_date = UpdateCheckResult::UpToDate {
+                current: "48050f0".to_string(),
+            };
+            assert_eq!(
+                format_update_outcome(&up_to_date, false),
+                (TOOLTIP_DEFAULT, None)
+            );
+            assert_eq!(
+                format_update_outcome(&up_to_date, true),
+                (
+                    TOOLTIP_DEFAULT,
+                    Some(("EFT HQ", "Already up to date (48050f0).".to_string()))
+                )
+            );
+
+            let updated = UpdateCheckResult::Updated {
+                from: Some("48050f0".to_string()),
+                to: "a8fb8a2".to_string(),
+            };
+            assert_eq!(
+                format_update_outcome(&updated, false),
+                (TOOLTIP_DEFAULT, None)
+            );
+            assert_eq!(
+                format_update_outcome(&updated, true),
+                (
+                    TOOLTIP_DEFAULT,
+                    Some((
+                        "EFT HQ",
+                        "Updated 48050f0 to a8fb8a2 — hub restarted.".to_string()
+                    ))
+                )
+            );
+        }
     }
 }

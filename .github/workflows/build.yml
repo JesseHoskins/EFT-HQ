@@ -52,17 +52,11 @@ jobs:
         run: |
           $ver = (Get-Content dist/version.txt -Raw).Trim()
           gh release view latest | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create latest --title "Latest build (main)" --notes "$ver" --target "$env:GITHUB_SHA"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            git tag -f latest "$env:GITHUB_SHA"
-            git push origin refs/tags/latest --force
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release edit latest --title "Latest build (main)" --notes "$ver" --target "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete latest --yes --cleanup-tag
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          gh release upload latest eft-hq-windows.zip --clobber
+          gh release create latest eft-hq-windows.zip --title "Latest build (main)" --notes "$ver" --target "$env:GITHUB_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
