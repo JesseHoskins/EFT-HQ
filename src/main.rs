@@ -184,6 +184,30 @@ fn main() {
                         .collect();
                     println!("  parse_errors_by_kind: {}", parts.join(", "));
                 }
+                if !r.parse_error_details.is_empty() {
+                    println!("  parse_error_details:");
+                    for d in &r.parse_error_details {
+                        let tmpl = d
+                            .template
+                            .as_deref()
+                            .map(|t| format!(" template=\"{}\"", t))
+                            .unwrap_or_default();
+                        let ver = d
+                            .client_version
+                            .as_deref()
+                            .map(|v| format!(" v={}", v))
+                            .unwrap_or_default();
+                        let loc = if d.line > 0 {
+                            format!("{}:L{}@{}", d.log_file, d.line, d.offset)
+                        } else {
+                            format!("{}@{}", d.log_file, d.offset)
+                        };
+                        println!(
+                            "    [{}] {}{} x{} ({}){}",
+                            d.kind, d.reason, tmpl, d.count, loc, ver
+                        );
+                    }
+                }
                 for (k, n) in &r.by_kind {
                     println!("  {} x{}", k, n);
                 }

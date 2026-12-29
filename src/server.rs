@@ -52,10 +52,46 @@ fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
                 include_bytes!("../ui/assets/maps/customs-topdown.svg"),
             ));
         }
+        "/assets/maps/factory-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/factory-topdown.svg"),
+            ));
+        }
+        "/assets/maps/ground-zero-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/ground-zero-topdown.svg"),
+            ));
+        }
         "/assets/maps/interchange-topdown.svg" => {
             return Some((
                 "image/svg+xml; charset=utf-8",
                 include_bytes!("../ui/assets/maps/interchange-topdown.svg"),
+            ));
+        }
+        "/assets/maps/lighthouse-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/lighthouse-topdown.svg"),
+            ));
+        }
+        "/assets/maps/reserve-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/reserve-topdown.svg"),
+            ));
+        }
+        "/assets/maps/shoreline-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/shoreline-topdown.svg"),
+            ));
+        }
+        "/assets/maps/streets-of-tarkov-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/streets-of-tarkov-topdown.svg"),
             ));
         }
         "/assets/maps/woods-topdown.svg" => {

@@ -16,7 +16,7 @@ fn digest_lock() -> &'static Mutex<()> {
 }
 
 use crate::meta::{is_pair_rejected, Meta, QuestCandidate, QuestRejection};
-use crate::parser::{self, Event, PendingRaid};
+use crate::parser::{self, Event, ParseErrorDetail, PendingRaid};
 use crate::scoring::{self, Anchors};
 use crate::timeutil;
 
@@ -41,6 +41,8 @@ pub struct FileCursor {
     pub header_hash: String,
     #[serde(default)]
     pub last_ts: Option<i64>,
+    #[serde(default)]
+    pub line_no: u64,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -62,6 +64,8 @@ pub struct Cursor {
     pub parse_errors: u64,
     #[serde(default)]
     pub parse_errors_by_kind: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub parse_error_details: Vec<ParseErrorDetail>,
     pub level_max: i64,
     #[serde(default)]
     pub parser_version: u32,
@@ -627,6 +631,7 @@ pub struct DigestReport {
     pub sessions_processed: usize,
     pub parse_errors: u64,
     pub parse_errors_by_kind: BTreeMap<String, u64>,
+    pub parse_error_details: Vec<ParseErrorDetail>,
     pub by_kind: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
 }
@@ -637,10 +642,7 @@ fn header_hash(bytes: &[u8]) -> String {
 }
 
 fn is_valid_version(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 32
-        && s.contains('.')
-        && s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    parser::is_valid_client_version(s)
 }
 
 fn file_kind(name: &str) -> Option<&'static str> {
@@ -771,10 +773,19 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
         let mut session_had_err = false;
         for (fname, fpath, kind) in &files {
             let key = format!("{}/{}", session, fname);
-            let (base, data, mut last_ts) = {
+            let (base, data, mut last_ts, base_line) = {
                 let fc = cursor.files.entry(key.clone()).or_default();
                 match read_file_delta(fpath, fc) {
-                    Ok(Some((b, d))) => (b, d, fc.last_ts),
+                    Ok(Some((b, d))) => {
+                        let bl = if b == 0 {
+                            Some(0)
+                        } else if fc.line_no > 0 {
+                            Some(fc.line_no)
+                        } else {
+                            None
+                        };
+                        (b, d, fc.last_ts, bl)
+                    }
                     Ok(None) => continue,
                     Err(e) => {
                         session_had_err = true;
@@ -789,12 +800,13 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                 .and_then(|s| s.tz_correction)
                 .unwrap_or_else(|| cfg.default_tz_correction());
             let new_events: Vec<Event>;
-            let (consumed, file_errs) = match *kind {
+            let (consumed, file_errs, file_details) = match *kind {
                 "notifications" => {
-                    let out = parser::parse_notifications_with_dailies(
+                    let out = parser::parse_notifications_with_dailies_from_line(
                         session,
                         fname,
                         base,
+                        base_line,
                         &data,
                         tz,
                         meta.daily_templates(),
@@ -803,7 +815,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                         cursor.sessions.entry(session.clone()).or_default().tz_correction = Some(anchor);
                     }
                     new_events = out.events;
-                    (out.consumed, out.parse_errors)
+                    (out.consumed, out.parse_errors, out.error_details)
                 }
                 "application" => {
                     let (mut pending, mut seen) = {
@@ -813,31 +825,56 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                             sc.seen_short_ids.iter().cloned().collect::<HashSet<String>>(),
                         )
                     };
-                    let out = parser::parse_application(session, fname, base, &data, tz, &mut pending, &mut seen);
+                    let out = parser::parse_application_from_line(
+                        session,
+                        fname,
+                        base,
+                        base_line,
+                        &data,
+                        tz,
+                        &mut pending,
+                        &mut seen,
+                    );
                     let sc = cursor.sessions.entry(session.clone()).or_default();
                     sc.pending = pending;
                     sc.seen_short_ids = seen.into_iter().collect();
                     new_events = out.events;
-                    (out.consumed, out.parse_errors)
+                    (out.consumed, out.parse_errors, out.error_details)
                 }
                 "network" => {
-                    let out = parser::parse_network(session, fname, base, &data, tz);
+                    let out = parser::parse_network_from_line(session, fname, base, base_line, &data, tz);
                     new_events = out.events;
-                    (out.consumed, out.parse_errors)
+                    (out.consumed, out.parse_errors, out.error_details)
                 }
                 _ => {
-                    let out = parser::parse_output(session, fname, base, &data, tz, &mut level_max, &mut last_ts);
+                    let out = parser::parse_output_from_line(
+                        session,
+                        fname,
+                        base,
+                        base_line,
+                        &data,
+                        tz,
+                        &mut level_max,
+                        &mut last_ts,
+                    );
                     new_events = out.events;
-                    (out.consumed, out.parse_errors)
+                    (out.consumed, out.parse_errors, out.error_details)
                 }
             };
             if file_errs > 0 {
                 cursor.parse_errors += file_errs;
                 *cursor.parse_errors_by_kind.entry((*kind).to_string()).or_default() += file_errs;
+                for d in file_details {
+                    parser::record_error_detail(&mut cursor.parse_error_details, d);
+                }
             }
             let fc = cursor.files.get_mut(&key).unwrap();
             fc.offset = base + consumed as u64;
             fc.last_ts = last_ts;
+            if let Some(bl) = base_line {
+                let consumed_lines = data[..consumed].iter().filter(|&&b| b == b'\n').count() as u64;
+                fc.line_no = bl + consumed_lines;
+            }
             let mut batch: Vec<Event> = Vec::new();
             for e in new_events {
                 if known.insert(e.id.clone()) {
@@ -858,6 +895,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     cursor.level_max = level_max;
     report.parse_errors = cursor.parse_errors;
     report.parse_errors_by_kind = cursor.parse_errors_by_kind.clone();
+    report.parse_error_details = cursor.parse_error_details.clone();
     report.total_events = known.len();
     save_cursor(&cfg.data_dir, &cursor).map_err(|e| e.to_string())?;
 
@@ -905,6 +943,7 @@ fn read_file_delta(path: &Path, fc: &mut FileCursor) -> std::io::Result<Option<(
             fc.offset = 0;
             fc.header_hash.clear();
             fc.last_ts = None;
+            fc.line_no = 0;
         }
         return Ok(None);
     }
@@ -947,6 +986,7 @@ fn read_file_delta(path: &Path, fc: &mut FileCursor) -> std::io::Result<Option<(
     fc.offset = base;
     if reset_last_ts {
         fc.last_ts = None;
+        fc.line_no = 0;
     }
     Ok(Some((base, data)))
 }
@@ -2479,6 +2519,7 @@ pub fn build_snapshot_full(
             "game_version": cursor.game_version,
             "parse_errors": cursor.parse_errors,
             "parse_errors_by_kind": cursor.parse_errors_by_kind,
+            "parse_error_details": cursor.parse_error_details,
             "unknown_template_ids": unknown,
             "last_event_utc": if last_event_ts > 0 { json!(timeutil::iso(last_event_ts)) } else { Value::Null },
             "raids_parsed": raids_parsed
@@ -3256,5 +3297,98 @@ mod tests {
         // No hideout needs fabricated in item_index when level is unknown.
         let idx = snap["item_index"].as_array().unwrap();
         assert!(idx.iter().all(|r| r.as_array().map(|a| a.len() < 5).unwrap_or(true)));
+    }
+
+    #[test]
+    fn legacy_cursor_loads_and_incremental_digest_tracks_line_numbers() {
+        let dir = TestDir::new("legacy-cursor-lines");
+        let logs = dir.0.join("logs");
+        let data = dir.0.join("data");
+        let sess_name = "log_2026.12.29_13-15-55_1.4.0.1.49629";
+        let sess_dir = logs.join(sess_name);
+        fs::create_dir_all(&sess_dir).unwrap();
+        fs::create_dir_all(&data).unwrap();
+
+        // Legacy cursor without parse_error_details or FileCursor.line_no must deserialize cleanly.
+        let legacy_json = json!({
+            "files": {
+                "log_2026.12.29_13-15-55_1.4.0.1.49629/legacy_000.log": {
+                    "offset": 123,
+                    "header_hash": "abc",
+                    "last_ts": null
+                }
+            },
+            "sessions": {},
+            "game_version": "1.4.0.1.49629",
+            "parse_errors": 2,
+            "parse_errors_by_kind": { "network": 2 },
+            "level_max": 10
+        });
+        fs::write(data.join("cursor.json"), serde_json::to_vec(&legacy_json).unwrap()).unwrap();
+        let loaded = load_cursor(&data);
+        assert!(loaded.parse_error_details.is_empty());
+        assert_eq!(
+            loaded.files["log_2026.12.29_13-15-55_1.4.0.1.49629/legacy_000.log"].line_no,
+            0
+        );
+
+        // Fresh digest run captures line_no and exposes parse_error_details in report + snapshot.
+        let data2 = dir.0.join("data2");
+        fs::create_dir_all(&data2).unwrap();
+        let net_name = "2026.12.29_13-15-55_1.4.0.1.49629 network-connection_000.log";
+        let net_path = sess_dir.join(net_name);
+        // Exceed 256 bytes in the initial write so header_hash stays stable on append.
+        let l0 = "2026-12-29 13:19:55.000|1.4.0.1.49629|Info|network-connection|Enter to the 'Connecting' state (address: 203.0.113.10:17000)\n";
+        let l1 = "2026-12-29 13:20:00.000|1.4.0.1.49629|Info|network-connection|Enter to the 'Connected' state (address: 203.0.113.10:17000)\n";
+        let l2 = "2026-12-29 13:20:05.000|1.4.0.1.49629|Info|network-connection|Rejected packets (malformed: 0, unknown source: 0, connections: 1/2)\n";
+        fs::write(&net_path, format!("{l0}{l1}{l2}")).unwrap();
+
+        let cfg = Config {
+            logs_dir: Some(logs.clone()),
+            data_dir: data2.clone(),
+            port: 0,
+            utc_offset_minutes: Some(0),
+        };
+        let r1 = run_digest(&cfg).unwrap();
+        assert_eq!(r1.parse_errors, 1);
+        assert_eq!(r1.parse_error_details.len(), 1);
+        assert_eq!(r1.parse_error_details[0].line, 3);
+        assert_eq!(r1.parse_error_details[0].offset, (l0.len() + l1.len()) as u64);
+        assert_eq!(r1.parse_error_details[0].count, 1);
+        assert_eq!(r1.parse_error_details[0].template.as_deref(), Some("Rejected packets"));
+        assert_eq!(
+            r1.parse_error_details[0].log_file,
+            format!("{sess_name}/{net_name}")
+        );
+        assert_eq!(
+            r1.parse_error_details[0].client_version.as_deref(),
+            Some("1.4.0.1.49629")
+        );
+
+        let c1 = load_cursor(&data2);
+        assert_eq!(c1.files[&format!("{sess_name}/{net_name}")].line_no, 3);
+
+        // Append more lines and verify incremental line_no == 5 and dedup count == 2.
+        let l3 = "2026-12-29 13:20:10.000|1.4.0.1.49629|Info|network-connection|Rejected packets (malformed: 1, unknown source: 1, connections: 1/2)\n";
+        let l4 = "2026-12-29 13:20:15.000|1.4.0.1.49629|Info|network-connection|Another notice (ip=198.51.100.5, id=507f1f77bcf86cd799439011)\n";
+        fs::write(&net_path, format!("{l0}{l1}{l2}{l3}{l4}")).unwrap();
+
+        let r2 = run_digest(&cfg).unwrap();
+        assert_eq!(r2.parse_errors, 3);
+        assert_eq!(r2.parse_error_details.len(), 2);
+        assert_eq!(r2.parse_error_details[0].line, 3);
+        assert_eq!(r2.parse_error_details[0].count, 2);
+        assert_eq!(r2.parse_error_details[1].template.as_deref(), Some("Another notice"));
+        assert_eq!(r2.parse_error_details[1].line, 5);
+        assert_eq!(r2.parse_error_details[1].count, 1);
+
+        let snap = load_snapshot(&data2);
+        let h_details = snap["health"]["parse_error_details"].as_array().unwrap();
+        assert_eq!(h_details.len(), 2);
+        let snap_text = serde_json::to_string(&snap["health"]).unwrap();
+        assert!(!snap_text.contains("203.0.113.10"));
+        assert!(!snap_text.contains("198.51.100.5"));
+        assert!(!snap_text.contains("507f1f77bcf86cd799439011"));
+        assert!(!snap_text.contains("C:\\"));
     }
 }

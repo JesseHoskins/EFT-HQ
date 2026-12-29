@@ -176,10 +176,146 @@ fn find_tpl(v: &Value, depth: usize) -> Option<String> {
     }
 }
 
+pub const MAX_PARSE_ERROR_DETAILS: usize = 50;
+const MAX_TEMPLATE_LEN: usize = 64;
+const MAX_TEMPLATE_WORDS: usize = 8;
+
+/// Privacy-safe structured detail for a parse error.
+/// Contains only closed/sanitized labels, integers, relative EFT log paths,
+/// and validated dotted client versions — never raw lines, JSON, IPs, IDs, or host paths.
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ParseErrorDetail {
+    pub kind: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    pub log_file: String,
+    #[serde(default)]
+    pub line: u64,
+    #[serde(default)]
+    pub offset: u64,
+    pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
+}
+
+/// Validate a dotted numeric EFT client version such as "1.4.0.1.49629".
+pub fn is_valid_client_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.contains('.')
+        && s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Extract a validated client version from an EFT session dir or log file name.
+pub fn extract_client_version(session_or_file: &str) -> Option<String> {
+    let base = session_or_file
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(session_or_file);
+    let head = base.split(' ').next().unwrap_or(base);
+    let candidate = head.rsplit('_').next()?;
+    is_valid_client_version(candidate).then(|| candidate.to_string())
+}
+
+fn sanitize_relative_log_file(session: &str, file: &str) -> String {
+    let s = session.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let f = file.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if s.is_empty() {
+        f.to_string()
+    } else if f.is_empty() {
+        s.to_string()
+    } else {
+        format!("{}/{}", s, f)
+    }
+}
+
+/// Extract a strictly sanitized static alphabetic prefix from an unknown network line.
+/// Truncates before any `(`, `[`, or `{`, then keeps only leading ASCII-alphabetic
+/// words (rejecting words of length >= 8 that are pure hex), capped at 8 words / 64 chars.
+/// Never emits digits, IPs, ports, UUIDs, hex IDs, paths, quotes, or payload bodies.
+pub fn sanitize_network_template(msg: &str) -> Option<String> {
+    let before_delim = msg.split(&['(', '[', '{'][..]).next().unwrap_or("").trim();
+    if before_delim.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut words = 0usize;
+    for tok in before_delim.split_ascii_whitespace() {
+        if words >= MAX_TEMPLATE_WORDS {
+            break;
+        }
+        if tok.is_empty() || !tok.bytes().all(|b| b.is_ascii_alphabetic()) {
+            break;
+        }
+        if tok.len() >= 8 && tok.bytes().all(|b| b.is_ascii_hexdigit()) {
+            break;
+        }
+        let needed = if out.is_empty() { tok.len() } else { tok.len() + 1 };
+        if out.len() + needed > MAX_TEMPLATE_LEN {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(tok);
+        words += 1;
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Deduplicate by (kind, reason, template, log_file), keeping first line/offset,
+/// and cap total distinct entries at MAX_PARSE_ERROR_DETAILS.
+pub fn record_error_detail(list: &mut Vec<ParseErrorDetail>, detail: ParseErrorDetail) {
+    if let Some(existing) = list.iter_mut().find(|d| {
+        d.kind == detail.kind
+            && d.reason == detail.reason
+            && d.template == detail.template
+            && d.log_file == detail.log_file
+    }) {
+        existing.count = existing.count.saturating_add(detail.count);
+        return;
+    }
+    if list.len() < MAX_PARSE_ERROR_DETAILS {
+        list.push(detail);
+    }
+}
+
+fn push_parse_error(
+    details: &mut Vec<ParseErrorDetail>,
+    kind: &str,
+    reason: &str,
+    template: Option<String>,
+    session: &str,
+    file: &str,
+    line: u64,
+    offset: u64,
+) {
+    let client_version = extract_client_version(session).or_else(|| extract_client_version(file));
+    record_error_detail(
+        details,
+        ParseErrorDetail {
+            kind: kind.to_string(),
+            reason: reason.to_string(),
+            template,
+            log_file: sanitize_relative_log_file(session, file),
+            line,
+            offset,
+            count: 1,
+            client_version,
+        },
+    );
+}
+
 pub struct PnOutcome {
     pub events: Vec<Event>,
     pub consumed: usize,
     pub parse_errors: u64,
+    pub error_details: Vec<ParseErrorDetail>,
     /// Measured tz correction (dt - naive header ts) if a quest message anchored it.
     pub tz_anchor: Option<i64>,
 }
@@ -207,8 +343,32 @@ pub fn parse_notifications_with_dailies(
     tz_correction: i64,
     daily_templates: &HashSet<String>,
 ) -> PnOutcome {
+    let base_line = if base_offset == 0 { Some(0) } else { None };
+    parse_notifications_with_dailies_from_line(
+        session,
+        file,
+        base_offset,
+        base_line,
+        data,
+        tz_correction,
+        daily_templates,
+    )
+}
+
+/// Same as `parse_notifications_with_dailies`, with an optional 0-based count of
+/// already-consumed lines in the file so incremental runs preserve 1-indexed line numbers.
+pub fn parse_notifications_with_dailies_from_line(
+    session: &str,
+    file: &str,
+    base_offset: u64,
+    base_line: Option<u64>,
+    data: &[u8],
+    tz_correction: i64,
+    daily_templates: &HashSet<String>,
+) -> PnOutcome {
     let mut events = Vec::new();
     let mut parse_errors = 0u64;
+    let mut error_details = Vec::new();
     let mut tz_anchor = None;
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
@@ -218,6 +378,7 @@ pub fn parse_notifications_with_dailies(
             break; // trailing partial line: leave for next run
         }
         let (line, len) = lines[i];
+        let line_no = base_line.map(|b| b + i as u64 + 1).unwrap_or(0);
         if !is_header(line) {
             // Stray continuation line outside a record: skip it.
             consumed += len;
@@ -228,6 +389,16 @@ pub fn parse_notifications_with_dailies(
             Some(x) => x,
             None => {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "notifications",
+                    "malformed_header",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    base_offset + consumed as u64,
+                );
                 consumed += len;
                 i += 1;
                 continue;
@@ -275,6 +446,16 @@ pub fn parse_notifications_with_dailies(
             }
             if malformed {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "notifications",
+                    "malformed_json_block",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    rec_offset,
+                );
                 consumed += len + block_len;
                 i = j;
                 continue;
@@ -296,6 +477,16 @@ pub fn parse_notifications_with_dailies(
             Ok(v) => v,
             Err(_) => {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "notifications",
+                    "bad_json",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    rec_offset,
+                );
                 continue;
             }
         };
@@ -319,6 +510,16 @@ pub fn parse_notifications_with_dailies(
             let item = find_tpl(&m, 0);
             if item.is_none() {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "notifications",
+                    "missing_flea_tpl",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    rec_offset,
+                );
             }
             let mut d = Map::new();
             if let Some(it) = item {
@@ -343,6 +544,16 @@ pub fn parse_notifications_with_dailies(
                 let qid = toks.next().unwrap_or("");
                 if !is_24hex(qid) {
                     parse_errors += 1;
+                    push_parse_error(
+                        &mut error_details,
+                        "notifications",
+                        "invalid_quest_id",
+                        None,
+                        session,
+                        file,
+                        line_no,
+                        rec_offset,
+                    );
                     continue;
                 }
                 anchor_tz(&mut tz_anchor);
@@ -394,7 +605,7 @@ pub fn parse_notifications_with_dailies(
             _ => {}
         }
     }
-    PnOutcome { events, consumed, parse_errors, tz_anchor }
+    PnOutcome { events, consumed, parse_errors, error_details, tz_anchor }
 }
 
 pub fn map_from_bundle(b: &str) -> Option<&'static str> {
@@ -588,6 +799,7 @@ pub struct LineOutcome {
     pub events: Vec<Event>,
     pub consumed: usize,
     pub parse_errors: u64,
+    pub error_details: Vec<ParseErrorDetail>,
 }
 
 /// Parse application_*.log lines (raid lifecycle + session mode).
@@ -600,8 +812,33 @@ pub fn parse_application(
     pending: &mut PendingRaid,
     seen_short_ids: &mut HashSet<String>,
 ) -> LineOutcome {
+    let base_line = if base_offset == 0 { Some(0) } else { None };
+    parse_application_from_line(
+        session,
+        file,
+        base_offset,
+        base_line,
+        data,
+        tz_correction,
+        pending,
+        seen_short_ids,
+    )
+}
+
+/// Same as `parse_application`, with an optional 0-based count of already-consumed lines.
+pub fn parse_application_from_line(
+    session: &str,
+    file: &str,
+    base_offset: u64,
+    base_line: Option<u64>,
+    data: &[u8],
+    tz_correction: i64,
+    pending: &mut PendingRaid,
+    seen_short_ids: &mut HashSet<String>,
+) -> LineOutcome {
     let mut events = Vec::new();
     let mut parse_errors = 0u64;
+    let mut error_details = Vec::new();
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
     for (idx, (line, len)) in lines.iter().enumerate() {
@@ -609,6 +846,8 @@ pub fn parse_application(
             break; // trailing partial line: leave for next run
         }
         consumed += len;
+        let off = base_offset + (consumed - len) as u64;
+        let line_no = base_line.map(|b| b + idx as u64 + 1).unwrap_or(0);
         if !is_header(line) {
             continue;
         }
@@ -616,11 +855,20 @@ pub fn parse_application(
             Some(x) => x,
             None => {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "application",
+                    "malformed_header",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    off,
+                );
                 continue;
             }
         };
         let ts = naive_ts + tz_correction;
-        let off = base_offset + (consumed - len) as u64;
         if let Some(pos) = msg.find("Session mode:") {
             let raw_mode: String = msg[pos + 13..]
                 .trim_start()
@@ -631,6 +879,16 @@ pub fn parse_application(
                 events.push(make_event(session, file, off, ts, "session.mode", json!({ "mode": mode })));
             } else {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "application",
+                    "unknown_session_mode",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    off,
+                );
             }
         } else if msg.contains("scene preset path:maps/") {
             if let Some(b) = field_after(&msg, "scene preset path:maps/") {
@@ -639,9 +897,29 @@ pub fn parse_application(
                     pending.scene_map = Some(m.to_string());
                 } else {
                     parse_errors += 1;
+                    push_parse_error(
+                        &mut error_details,
+                        "application",
+                        "unknown_scene_map",
+                        None,
+                        session,
+                        file,
+                        line_no,
+                        off,
+                    );
                 }
             } else {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "application",
+                    "malformed_scene_path",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    off,
+                );
             }
         } else if msg.contains("TRACE-NetworkGameCreate profileStatus:") {
             let map = field_after(&msg, "Location:").map(normalize_location);
@@ -650,6 +928,16 @@ pub fn parse_application(
                 Some(s) if is_valid_short_id(s) => Some(s.to_string()),
                 Some(_) => {
                     parse_errors += 1;
+                    push_parse_error(
+                        &mut error_details,
+                        "application",
+                        "invalid_short_id",
+                        None,
+                        session,
+                        file,
+                        line_no,
+                        off,
+                    );
                     None
                 }
                 None => None,
@@ -683,7 +971,7 @@ pub fn parse_application(
             pending.short_id = None;
         }
     }
-    LineOutcome { events, consumed, parse_errors }
+    LineOutcome { events, consumed, parse_errors, error_details }
 }
 
 /// Parse network-connection_*.log lines using the verified 11-line EFT state-machine
@@ -697,8 +985,22 @@ pub fn parse_network(
     data: &[u8],
     tz_correction: i64,
 ) -> LineOutcome {
+    let base_line = if base_offset == 0 { Some(0) } else { None };
+    parse_network_from_line(session, file, base_offset, base_line, data, tz_correction)
+}
+
+/// Same as `parse_network`, with an optional 0-based count of already-consumed lines.
+pub fn parse_network_from_line(
+    session: &str,
+    file: &str,
+    base_offset: u64,
+    base_line: Option<u64>,
+    data: &[u8],
+    tz_correction: i64,
+) -> LineOutcome {
     let mut events = Vec::new();
     let mut parse_errors = 0u64;
+    let mut error_details = Vec::new();
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
     for (idx, (line, len)) in lines.iter().enumerate() {
@@ -706,6 +1008,8 @@ pub fn parse_network(
             break;
         }
         consumed += len;
+        let off = base_offset + (consumed - len) as u64;
+        let line_no = base_line.map(|b| b + idx as u64 + 1).unwrap_or(0);
         if !is_header(line) {
             continue;
         }
@@ -713,15 +1017,48 @@ pub fn parse_network(
             Some(x) => x,
             None => {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "network",
+                    "malformed_header",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    off,
+                );
                 continue;
             }
         };
         let trimmed = msg.trim();
-        if channel != "network-connection" || trimmed.is_empty() {
+        if channel != "network-connection" {
             parse_errors += 1;
+            push_parse_error(
+                &mut error_details,
+                "network",
+                "unknown_channel",
+                None,
+                session,
+                file,
+                line_no,
+                off,
+            );
             continue;
         }
-        let off = base_offset + (consumed - len) as u64;
+        if trimmed.is_empty() {
+            parse_errors += 1;
+            push_parse_error(
+                &mut error_details,
+                "network",
+                "empty_network_message",
+                None,
+                session,
+                file,
+                line_no,
+                off,
+            );
+            continue;
+        }
         if trimmed.starts_with("Enter to the 'Connected' state (") {
             events.push(make_event(session, file, off, naive_ts + tz_correction, "net.connect", json!({})));
         } else if trimmed.starts_with("Enter to the 'Disconnected' state (") {
@@ -740,15 +1077,26 @@ pub fn parse_network(
             continue;
         } else {
             parse_errors += 1;
+            push_parse_error(
+                &mut error_details,
+                "network",
+                "unknown_network_line",
+                sanitize_network_template(trimmed),
+                session,
+                file,
+                line_no,
+                off,
+            );
         }
     }
-    LineOutcome { events, consumed, parse_errors }
+    LineOutcome { events, consumed, parse_errors, error_details }
 }
 
 pub struct OutputOutcome {
     pub events: Vec<Event>,
     pub consumed: usize,
     pub parse_errors: u64,
+    pub error_details: Vec<ParseErrorDetail>,
 }
 
 /// Parse output_*.log with substring pre-filters ONLY. Lines are never copied
@@ -762,8 +1110,33 @@ pub fn parse_output(
     level_max: &mut i64,
     last_ts: &mut Option<i64>,
 ) -> OutputOutcome {
+    let base_line = if base_offset == 0 { Some(0) } else { None };
+    parse_output_from_line(
+        session,
+        file,
+        base_offset,
+        base_line,
+        data,
+        tz_correction,
+        level_max,
+        last_ts,
+    )
+}
+
+/// Same as `parse_output`, with an optional 0-based count of already-consumed lines.
+pub fn parse_output_from_line(
+    session: &str,
+    file: &str,
+    base_offset: u64,
+    base_line: Option<u64>,
+    data: &[u8],
+    tz_correction: i64,
+    level_max: &mut i64,
+    last_ts: &mut Option<i64>,
+) -> OutputOutcome {
     let mut events = Vec::new();
     let mut parse_errors = 0u64;
+    let mut error_details = Vec::new();
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
     for (idx, (line, len)) in lines.iter().enumerate() {
@@ -772,11 +1145,22 @@ pub fn parse_output(
         }
         consumed += len;
         let off = base_offset + (consumed - len) as u64;
+        let line_no = base_line.map(|b| b + idx as u64 + 1).unwrap_or(0);
         if is_header(line) {
             if let Some((naive_ts, _)) = header_parts(line) {
                 *last_ts = Some(naive_ts + tz_correction);
             } else {
                 parse_errors += 1;
+                push_parse_error(
+                    &mut error_details,
+                    "output",
+                    "malformed_header",
+                    None,
+                    session,
+                    file,
+                    line_no,
+                    off,
+                );
             }
         }
         if line.windows(25).any(|w| w == b"payloadType=userMatchOver") {
@@ -810,9 +1194,180 @@ pub fn parse_output(
                     }
                 } else {
                     parse_errors += 1;
+                    push_parse_error(
+                        &mut error_details,
+                        "output",
+                        "invalid_level",
+                        None,
+                        session,
+                        file,
+                        line_no,
+                        off,
+                    );
                 }
             }
         }
     }
-    OutputOutcome { events, consumed, parse_errors }
+    OutputOutcome { events, consumed, parse_errors, error_details }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_network_template_strips_sensitive_data() {
+        assert_eq!(
+            sanitize_network_template(
+                "Rejected packets (malformed: 1, unknown source: 2, connections: 3/4)"
+            ),
+            Some("Rejected packets".to_string())
+        );
+        assert_eq!(
+            sanitize_network_template(
+                "Unexpected packet 12345 from 203.0.113.42:17000"
+            ),
+            Some("Unexpected packet".to_string())
+        );
+        assert_eq!(
+            sanitize_network_template(
+                "Handshake failed (id=507f1f77bcf86cd799439011, uuid=12345678-1234-1234-1234-123456789abc)"
+            ),
+            Some("Handshake failed".to_string())
+        );
+        assert_eq!(sanitize_network_template("203.0.113.42:17000"), None);
+        assert_eq!(sanitize_network_template("507f1f77bcf86cd799439011 failed"), None);
+        assert_eq!(sanitize_network_template("12345678-1234-1234-1234-123456789abc"), None);
+        assert_eq!(sanitize_network_template("deadbeefdeadbeef"), None);
+        assert_eq!(sanitize_network_template("C:\\Users\\alice\\secret.log"), None);
+        assert_eq!(sanitize_network_template("(secret_payload)"), None);
+        let long = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi";
+        let got = sanitize_network_template(long).unwrap();
+        assert!(got.len() <= MAX_TEMPLATE_LEN);
+        assert!(got.bytes().all(|b| b.is_ascii_alphabetic() || b == b' '));
+    }
+
+    #[test]
+    fn parse_network_emits_structured_deduped_details_without_leaks() {
+        let sess = "log_2026.12.29_13-15-55_1.4.0.1.49629";
+        let file = "2026.12.29_13-15-55_1.4.0.1.49629 network-connection_000.log";
+        let line1 = "2026-12-29 13:20:00.000|1.4.0.1.49629|Info|network-connection|Enter to the 'Connected' state (address: 203.0.113.42:17000)\n";
+        let line2 = "2026-12-29 13:20:05.000|1.4.0.1.49629|Info|network-connection|Rejected packets (malformed: 0, unknown source: 1, connections: 1/2)\n";
+        let line3 = "2026-12-29 13:20:10.000|1.4.0.1.49629|Info|network-connection|Rejected packets (malformed: 2, unknown source: 3, connections: 1/2)\n";
+        let line4 = "2026-12-29 13:20:15.000|1.4.0.1.49629|Info|other-channel|secret user=alice ip=198.51.100.7\n";
+        let line5 = "2026-12-29 13:20:20.000|1.4.0.1.49629|Info|network-connection|WeirdToken (ip=198.51.100.9, id=507f1f77bcf86cd799439011, uuid=12345678-1234-1234-1234-123456789abc)\n";
+        let raw = format!("{line1}{line2}{line3}{line4}{line5}");
+
+        let out = parse_network(sess, file, 0, raw.as_bytes(), 0);
+        assert_eq!(out.parse_errors, 4);
+        assert_eq!(out.error_details.len(), 3);
+
+        let d0 = &out.error_details[0];
+        assert_eq!(d0.kind, "network");
+        assert_eq!(d0.reason, "unknown_network_line");
+        assert_eq!(d0.template.as_deref(), Some("Rejected packets"));
+        assert_eq!(d0.log_file, format!("{sess}/{file}"));
+        assert_eq!(d0.line, 2);
+        assert_eq!(d0.offset, line1.len() as u64);
+        assert_eq!(d0.count, 2);
+        assert_eq!(d0.client_version.as_deref(), Some("1.4.0.1.49629"));
+
+        let d1 = &out.error_details[1];
+        assert_eq!(d1.reason, "unknown_channel");
+        assert_eq!(d1.template, None);
+        assert_eq!(d1.line, 4);
+        assert_eq!(d1.count, 1);
+
+        let d2 = &out.error_details[2];
+        assert_eq!(d2.reason, "unknown_network_line");
+        assert_eq!(d2.template.as_deref(), Some("WeirdToken"));
+        assert_eq!(d2.line, 5);
+        assert_eq!(d2.count, 1);
+
+        let serialized = serde_json::to_string(&out.error_details).unwrap();
+        for forbidden in [
+            "203.0.113.42",
+            "198.51.100.7",
+            "198.51.100.9",
+            "17000",
+            "507f1f77bcf86cd799439011",
+            "12345678-1234-1234-1234-123456789abc",
+            "alice",
+            "secret",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "leaked forbidden value {forbidden} in {serialized}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_details_dedup_and_cap_at_50() {
+        let mut details = Vec::new();
+        for i in 0..80u64 {
+            record_error_detail(
+                &mut details,
+                ParseErrorDetail {
+                    kind: "network".into(),
+                    reason: "unknown_network_line".into(),
+                    template: Some("Alpha".into()),
+                    log_file: format!("log_1/file_{i}.log"),
+                    line: 1,
+                    offset: 0,
+                    count: 1,
+                    client_version: Some("1.4.0.1.49629".into()),
+                },
+            );
+        }
+        assert_eq!(details.len(), MAX_PARSE_ERROR_DETAILS);
+        // Repeating an existing entry still increments its count even when at cap.
+        record_error_detail(
+            &mut details,
+            ParseErrorDetail {
+                kind: "network".into(),
+                reason: "unknown_network_line".into(),
+                template: Some("Alpha".into()),
+                log_file: "log_1/file_0.log".into(),
+                line: 99,
+                offset: 500,
+                count: 1,
+                client_version: Some("1.4.0.1.49629".into()),
+            },
+        );
+        assert_eq!(details.len(), MAX_PARSE_ERROR_DETAILS);
+        assert_eq!(details[0].count, 2);
+        assert_eq!(details[0].line, 1);
+    }
+
+    #[test]
+    fn parse_error_detail_strips_host_paths_from_log_file() {
+        let out = parse_network(
+            "C:\\Users\\alice\\Logs\\log_2026.12.29_13-15-55_1.4.0.1.49629",
+            "C:\\Users\\alice\\Logs\\2026.12.29_13-15-55_1.4.0.1.49629 network-connection_000.log",
+            0,
+            b"2026-12-29 13:20:05.000|1.4.0.1.49629|Info|network-connection|Unknown event (token=xyz)\n",
+            0,
+        );
+        assert_eq!(out.error_details.len(), 1);
+        let lf = &out.error_details[0].log_file;
+        assert!(!lf.contains("C:\\"));
+        assert!(!lf.contains("alice"));
+        assert_eq!(
+            lf,
+            "log_2026.12.29_13-15-55_1.4.0.1.49629/2026.12.29_13-15-55_1.4.0.1.49629 network-connection_000.log"
+        );
+    }
+
+    #[test]
+    fn parse_incremental_from_line_and_legacy_unknown_line() {
+        let data = b"2026-12-29 13:20:05.000|1.4.0.1.49629|Info|network-connection|Alpha event (1)\n";
+        let known = parse_network_from_line("log_2026.12.29_1.4.0.1.49629", "net.log", 200, Some(32), data, 0);
+        assert_eq!(known.error_details[0].line, 33);
+        assert_eq!(known.error_details[0].offset, 200);
+
+        let legacy = parse_network_from_line("log_2026.12.29_1.4.0.1.49629", "net.log", 200, None, data, 0);
+        assert_eq!(legacy.error_details[0].line, 0);
+        assert_eq!(legacy.error_details[0].offset, 200);
+    }
 }

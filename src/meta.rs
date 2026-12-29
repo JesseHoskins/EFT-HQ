@@ -837,6 +837,8 @@ pub struct MapPosition {
     pub zone_id: String,
     pub x: f64,
     pub y: f64,
+    #[serde(default)]
+    pub possible: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -847,6 +849,10 @@ pub struct MapObjectiveMeta {
     pub obj_type: String,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub count: Option<i64>,
+    #[serde(default)]
+    pub location_kind: String,
     #[serde(default)]
     pub positions: Vec<MapPosition>,
 }
@@ -1000,6 +1006,17 @@ impl MapsMeta {
             }
         }
 
+        struct PinObjective {
+            id: String,
+            obj_type: String,
+            text: String,
+            count: Option<i64>,
+            location_kind: String,
+            exact_count: usize,
+            possible_count: usize,
+            map_positions: usize,
+        }
+
         struct ZonePin {
             quest_id: String,
             quest_name: String,
@@ -1008,7 +1025,9 @@ impl MapsMeta {
             zone_id: String,
             x: f64,
             y: f64,
-            objectives: Vec<(String, String, String)>, // (id, type, text)
+            has_exact: bool,
+            has_possible: bool,
+            objectives: Vec<PinObjective>,
             multi_map: bool,
         }
 
@@ -1097,6 +1116,28 @@ impl MapsMeta {
             let mut pin_idx_by_coord: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
             if let Some(tmeta) = task_opt {
                 for obj in &tmeta.objectives {
+                    let obj_exact = obj
+                        .positions
+                        .iter()
+                        .filter(|p| p.x.is_finite() && p.y.is_finite() && !p.possible)
+                        .count();
+                    let obj_possible = obj
+                        .positions
+                        .iter()
+                        .filter(|p| p.x.is_finite() && p.y.is_finite() && p.possible)
+                        .count();
+                    let obj_total = obj_exact + obj_possible;
+                    let obj_loc_kind = if !obj.location_kind.is_empty() {
+                        obj.location_kind.clone()
+                    } else if obj_exact > 0 && obj_possible > 0 {
+                        "mixed".to_string()
+                    } else if obj_possible > 0 {
+                        "possible".to_string()
+                    } else if obj_exact > 0 {
+                        "exact".to_string()
+                    } else {
+                        "none".to_string()
+                    };
                     for pos in &obj.positions {
                         if !pos.x.is_finite() || !pos.y.is_finite() {
                             continue;
@@ -1125,28 +1166,40 @@ impl MapsMeta {
                                 zone_id: pos.zone_id.clone(),
                                 x,
                                 y,
+                                has_exact: false,
+                                has_possible: false,
                                 objectives: Vec::new(),
                                 multi_map,
                             });
                             i
                         };
                         let g = &mut quest_pins[idx];
+                        if pos.possible {
+                            g.has_possible = true;
+                        } else {
+                            g.has_exact = true;
+                        }
                         if g.zone_id.is_empty() && !pos.zone_id.is_empty() {
                             g.zone_id = pos.zone_id.clone();
                         }
-                        let already = g.objectives.iter().any(|(oid, _, otext)| {
-                            if !obj.id.is_empty() && !oid.is_empty() {
-                                oid == &obj.id
+                        let already = g.objectives.iter().any(|po| {
+                            if !obj.id.is_empty() && !po.id.is_empty() {
+                                po.id == obj.id
                             } else {
-                                otext == &obj.text
+                                po.text == obj.text
                             }
                         });
                         if !already {
-                            g.objectives.push((
-                                obj.id.clone(),
-                                obj.obj_type.clone(),
-                                obj.text.clone(),
-                            ));
+                            g.objectives.push(PinObjective {
+                                id: obj.id.clone(),
+                                obj_type: obj.obj_type.clone(),
+                                text: obj.text.clone(),
+                                count: obj.count.filter(|&c| c > 0),
+                                location_kind: obj_loc_kind.clone(),
+                                exact_count: obj_exact,
+                                possible_count: obj_possible,
+                                map_positions: obj_total,
+                            });
                         }
                     }
                 }
@@ -1165,11 +1218,11 @@ impl MapsMeta {
                 }
                 let mut owner_by_obj: HashMap<String, usize> = HashMap::new();
                 for (i, pin) in quest_pins.iter().enumerate() {
-                    for (oid, _, otext) in &pin.objectives {
-                        let okey = if !oid.is_empty() {
-                            format!("id:{oid}")
+                    for po in &pin.objectives {
+                        let okey = if !po.id.is_empty() {
+                            format!("id:{}", po.id)
                         } else {
-                            format!("text:{otext}")
+                            format!("text:{}", po.text)
                         };
                         if let Some(&other) = owner_by_obj.get(&okey) {
                             let ra = find(&mut parent, i);
@@ -1274,24 +1327,39 @@ impl MapsMeta {
                 let first_id = p
                     .objectives
                     .first()
-                    .map(|o| o.0.as_str())
+                    .map(|o| o.id.as_str())
                     .unwrap_or("");
                 let first_text = p
                     .objectives
                     .first()
-                    .map(|o| o.2.as_str())
+                    .map(|o| o.text.as_str())
                     .unwrap_or("");
                 let objs_json: Vec<serde_json::Value> = p
                     .objectives
                     .iter()
-                    .map(|(oid, otype, otext)| {
-                        serde_json::json!({
-                            "id": oid,
-                            "type": otype,
-                            "text": otext,
-                        })
+                    .map(|o| {
+                        let mut m = serde_json::Map::new();
+                        m.insert("id".to_string(), serde_json::json!(o.id));
+                        m.insert("type".to_string(), serde_json::json!(o.obj_type));
+                        m.insert("text".to_string(), serde_json::json!(o.text));
+                        if let Some(c) = o.count {
+                            m.insert("count".to_string(), serde_json::json!(c));
+                        }
+                        if !o.location_kind.is_empty() {
+                            m.insert("location_kind".to_string(), serde_json::json!(o.location_kind));
+                        }
+                        m.insert("exact_count".to_string(), serde_json::json!(o.exact_count));
+                        m.insert("possible_count".to_string(), serde_json::json!(o.possible_count));
+                        m.insert("map_positions".to_string(), serde_json::json!(o.map_positions));
+                        serde_json::Value::Object(m)
                     })
                     .collect();
+                let pin_possible = p.has_possible && !p.has_exact;
+                let pin_location_kind = match (p.has_exact, p.has_possible) {
+                    (true, true) => "mixed",
+                    (false, true) => "possible",
+                    _ => "exact",
+                };
                 let group_key = format!("{}:{}", p.quest_id, legend_number);
                 pin_json.push(serde_json::json!({
                     "legend_number": legend_number,
@@ -1305,6 +1373,9 @@ impl MapsMeta {
                     "zone_id": p.zone_id,
                     "x": p.x,
                     "y": p.y,
+                    "possible": pin_possible,
+                    "has_possible": p.has_possible,
+                    "location_kind": pin_location_kind,
                     "objective_id": first_id,
                     "objective_text": first_text,
                     "objectives": objs_json,
@@ -1874,7 +1945,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_meta_embedded_all_three_maps_valid() {
+    fn maps_meta_embedded_all_nine_maps_valid() {
         let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
         let list = maps.list_maps(&serde_json::json!({ "quests": [] }));
         assert_eq!(list["default_map"], "woods");
@@ -1884,12 +1955,31 @@ mod tests {
             .iter()
             .map(|m| m["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, vec!["customs", "interchange", "woods"]);
+        assert_eq!(
+            ids,
+            vec![
+                "customs",
+                "factory",
+                "ground-zero",
+                "interchange",
+                "lighthouse",
+                "reserve",
+                "shoreline",
+                "streets-of-tarkov",
+                "woods",
+            ]
+        );
 
         for (id, min_extracts, min_labels) in [
             ("woods", 15, 10),
             ("interchange", 10, 50),
             ("customs", 20, 20),
+            ("factory", 5, 15),
+            ("ground-zero", 5, 10),
+            ("lighthouse", 10, 15),
+            ("reserve", 8, 20),
+            ("shoreline", 15, 15),
+            ("streets-of-tarkov", 15, 30),
         ] {
             let view = maps
                 .build_map_view(id, &serde_json::json!({ "quests": [] }))
@@ -1900,6 +1990,10 @@ mod tests {
                 format!("/assets/maps/{id}-topdown.svg")
             );
             assert_eq!(view["map"]["available"], true);
+            assert!(
+                Path::new(&format!("ui/assets/maps/{id}-topdown.svg")).exists(),
+                "missing SVG asset for {id}"
+            );
             let extracts = view["extracts"].as_array().unwrap();
             assert!(
                 extracts.len() >= min_extracts,
@@ -1919,6 +2013,12 @@ mod tests {
                 "{id}: expected >= {min_labels} labels, got {}",
                 labels.len()
             );
+            for l in labels {
+                let x = l["x"].as_f64().unwrap();
+                let y = l["y"].as_f64().unwrap();
+                assert!(x.is_finite() && (0.0..=1.0).contains(&x), "{id} label x out of range: {x}");
+                assert!(y.is_finite() && (0.0..=1.0).contains(&y), "{id} label y out of range: {y}");
+            }
         }
 
         // Guard against tarkov.dev broadcasting ZB-013 Power Switch onto every Customs extract.
@@ -1934,6 +2034,113 @@ mod tests {
             .any(|c| c == "Switch required"));
         let crossroads = exts.iter().find(|e| e["name"] == "Crossroads").unwrap();
         assert!(crossroads["conditions"].as_array().unwrap().is_empty());
+
+        // Ensure real embedded metadata populates `possible` and `count` cleanly.
+        let gz = maps.maps.get("ground-zero").unwrap();
+        let mole = gz
+            .tasks
+            .values()
+            .find(|t| t.name == "Saving the Mole")
+            .expect("Saving the Mole should exist on ground-zero");
+        let hd_obj = mole
+            .objectives
+            .iter()
+            .find(|o| o.text.contains("hard drive"))
+            .expect("Saving the Mole hard drive objective");
+        assert_eq!(hd_obj.location_kind, "possible");
+        assert_eq!(hd_obj.count, Some(1));
+        assert!(hd_obj.positions.iter().all(|p| p.possible));
+    }
+
+    #[test]
+    fn maps_meta_possible_locations_and_objective_counts() {
+        let raw = serde_json::json!({
+            "version": 1,
+            "maps": {
+                "shoreline": {
+                    "id": "shoreline",
+                    "name": "Shoreline",
+                    "available": true,
+                    "tasks": {
+                        "q_pos": {
+                            "name": "Possible Test",
+                            "trader": "Therapist",
+                            "primary_map": true,
+                            "objectives": [
+                                {
+                                    "id": "obj_exact",
+                                    "type": "plantItem",
+                                    "text": "Stash 3 items",
+                                    "count": 3,
+                                    "location_kind": "exact",
+                                    "positions": [
+                                        { "zone_id": "z1", "x": 0.2, "y": 0.3, "possible": false },
+                                        { "zone_id": "z2", "x": 0.4, "y": 0.5, "possible": false }
+                                    ]
+                                },
+                                {
+                                    "id": "obj_possible",
+                                    "type": "findQuestItem",
+                                    "text": "Find 1 case",
+                                    "count": 1,
+                                    "location_kind": "possible",
+                                    "positions": [
+                                        { "zone_id": "", "x": 0.4, "y": 0.5, "possible": true },
+                                        { "zone_id": "", "x": 0.8, "y": 0.7, "possible": true }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let maps = MapsMeta::parse_json(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        let snap = serde_json::json!({
+            "quests": [{
+                "id": "q_pos",
+                "name": "Possible Test",
+                "trader": "Therapist",
+                "map": "Shoreline",
+                "state": "active"
+            }]
+        });
+        let mv = maps.build_map_view("shoreline", &snap).unwrap();
+        let pins = mv["pins"].as_array().unwrap();
+        assert_eq!(pins.len(), 3);
+        // All 3 pins union into 1 legend group because obj_exact & obj_possible share (0.4, 0.5).
+        assert_eq!(mv["metadata"]["legend_entry_count"], 1);
+
+        let p_exact = pins.iter().find(|p| p["zone_id"] == "z1").unwrap();
+        assert_eq!(p_exact["possible"], false);
+        assert_eq!(p_exact["has_possible"], false);
+        assert_eq!(p_exact["location_kind"], "exact");
+        let oe = &p_exact["objectives"][0];
+        assert_eq!(oe["count"], 3);
+        assert_eq!(oe["location_kind"], "exact");
+        assert_eq!(oe["exact_count"], 2);
+        assert_eq!(oe["possible_count"], 0);
+        assert_eq!(oe["map_positions"], 2);
+
+        let p_mixed = pins.iter().find(|p| p["zone_id"] == "z2").unwrap();
+        assert_eq!(p_mixed["possible"], false, "mixed pin must not be marked possible=true");
+        assert_eq!(p_mixed["has_possible"], true);
+        assert_eq!(p_mixed["location_kind"], "mixed");
+        assert_eq!(p_mixed["objectives"].as_array().unwrap().len(), 2);
+
+        let p_poss = pins
+            .iter()
+            .find(|p| p["x"].as_f64().unwrap() == 0.8)
+            .unwrap();
+        assert_eq!(p_poss["possible"], true);
+        assert_eq!(p_poss["has_possible"], true);
+        assert_eq!(p_poss["location_kind"], "possible");
+        let op = &p_poss["objectives"][0];
+        assert_eq!(op["count"], 1);
+        assert_eq!(op["location_kind"], "possible");
+        assert_eq!(op["exact_count"], 0);
+        assert_eq!(op["possible_count"], 2);
+        assert_eq!(op["map_positions"], 2);
     }
 
     #[test]

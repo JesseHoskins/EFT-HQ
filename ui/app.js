@@ -1015,7 +1015,7 @@ async function patchHideoutLevel(stationName, level) {
   if (!stationName || pendingHideoutStations.has(stationName)) return;
   pendingHideoutStations.add(stationName);
   editingHideoutStation = null;
-  if (activeView === "session") renderSession();
+  if (activeView === "hideout") renderHideout();
   try {
     const nextSnap = await fetchSnapshot("/api/manual", {
       method: "PATCH",
@@ -1111,6 +1111,7 @@ function render() {
   renderPlayerCluster();
   renderTasks();
   renderSession();
+  renderHideout();
   if (activeView === "maps") {
     renderMaps();
   }
@@ -1280,8 +1281,13 @@ function renderHealthChip() {
   const lastEv = h.last_event_utc ? fmtAgo(h.last_event_utc) : "";
   const dotCls = parseErrors > 0 ? "bad" : unidCount > 0 ? "warn" : "ok";
   const parts = [];
+  const parseErrorDetails = Array.isArray(h.parse_error_details) ? h.parse_error_details : [];
+  const parseErrorTip = parseErrorDetails.length
+    ? parseErrorDetails.map((d) => `${d.kind}: ${d.reason}${d.template ? ` — ${d.template}` : ""} (×${d.count})`).join("\n")
+    : "";
+  const parseErrorTitleAttr = parseErrorTip ? ` title="${esc(parseErrorTip)}"` : "";
   if (parseErrors > 0) {
-    parts.push(`<span class="hc-item hc-bad"><span class="num">${parseErrors}</span> ${parseErrors === 1 ? "error" : "errors"}</span>`);
+    parts.push(`<span class="hc-item hc-bad"${parseErrorTitleAttr}><span class="num">${parseErrors}</span> ${parseErrors === 1 ? "error" : "errors"}</span>`);
   }
   if (unidCount > 0) {
     parts.push(`<span class="hc-item hc-warn"><span class="num">${unidCount}</span> unid</span>`);
@@ -1558,12 +1564,17 @@ function renderPlayerCluster() {
   }
 
   const healthLines = [];
+  const parseErrorDetails = Array.isArray(h.parse_error_details) ? h.parse_error_details : [];
+  const parseErrorTip = parseErrorDetails.length
+    ? parseErrorDetails.map((d) => `${d.kind}: ${d.reason}${d.template ? ` — ${d.template}` : ""} (×${d.count})`).join("\n")
+    : "";
   if (parseErrors > 0) {
     const kindParts = Object.entries(byKind)
       .filter(([, n]) => Number(n) > 0)
       .map(([k, n]) => `${esc(k)} <span class="num">${esc(n)}</span>`);
     const suffix = kindParts.length ? ` (${kindParts.join(", ")})` : "";
-    healthLines.push(`<div class="health-bad"><span class="num">${parseErrors}</span> ${parseErrors === 1 ? "parse error" : "parse errors"}${suffix}</div>`);
+    const tipAttr = parseErrorTip ? ` title="${esc(parseErrorTip)}"` : "";
+    healthLines.push(`<div class="health-bad"${tipAttr}><span class="num">${parseErrors}</span> ${parseErrors === 1 ? "parse error" : "parse errors"}${suffix}</div>`);
   }
   if (unknownCount > 0) {
     healthLines.push(`<div class="health-warn"><span class="num">${unknownCount}</span> unidentified ${unknownCount === 1 ? "quest" : "quests"}</div>`);
@@ -2269,30 +2280,74 @@ function renderCaptureSection() {
   wireCaptureEvents();
 }
 
-function renderHideoutSection() {
+function computeHideoutSummary() {
   const h = (S && S.hideout && typeof S.hideout === "object") ? S.hideout : null;
   const stations = Array.isArray(h?.stations) ? h.stations : [];
   const hasCaptured = !!(h && h.has_captured_levels);
   const hasStatuses = !!(h && h.has_captured_statuses);
   const capturedUtc = h?.captured_utc || S?.hideout_captured_utc || null;
   const isFallback = h?.fallback === true || S?.hideout_fallback === true;
+  let builtCount = 0;
+  let readyCount = 0;
+  for (const st of stations) {
+    const hasLevel = st?.level !== null && st?.level !== undefined && Number.isFinite(Number(st?.level));
+    if (hasLevel && Number(st.level) > 0) builtCount += 1;
+    const statusText = typeof st?.status === "string" ? st.status.trim().toLowerCase() : "";
+    if (statusText.includes("ready")) readyCount += 1;
+  }
+  return {
+    stations,
+    hasCaptured,
+    hasStatuses,
+    capturedUtc,
+    isFallback,
+    builtCount,
+    totalCount: stations.length,
+    readyCount,
+  };
+}
 
-  const metaHtml = (hasCaptured || hasStatuses) && capturedUtc
-    ? `<span class="hideout-meta">as of <span class="num">${esc(fmtCaptureTime(capturedUtc))}</span></span>`
-    : "";
+function renderHideout() {
+  const el = $("#hideout-body");
+  if (!el) return;
+  const {
+    stations,
+    hasCaptured,
+    hasStatuses,
+    capturedUtc,
+    isFallback,
+    builtCount,
+    totalCount,
+    readyCount,
+  } = computeHideoutSummary();
+
+  const capturedLabel = (hasCaptured || hasStatuses) && capturedUtc
+    ? fmtCaptureTime(capturedUtc)
+    : "Not captured yet";
   const fallbackHtml = isFallback
     ? `<div class="hideout-fallback-note">Using standard dataset — in-season requirements may differ.</div>`
     : "";
 
-  if ((!hasCaptured && !hasStatuses) || !stations.length) {
-    return `<div class="panel session-section hideout-section">
-      <div class="hideout-head">
-        <h2>Hideout</h2>
-        ${metaHtml}
+  const summaryHtml = `<div class="panel hideout-summary">
+    <div class="hideout-summary-head">
+      <h1>Hideout</h1>
+      <div class="hideout-summary-stats">
+        <span class="hideout-stat"><span class="hideout-stat-k">Stations built</span><span class="hideout-stat-v num">${builtCount}/${totalCount}</span></span>
+        <span class="hideout-stat${readyCount > 0 ? " is-ready" : ""}"><span class="hideout-stat-k">Ready to upgrade</span><span class="hideout-stat-v num">${readyCount}</span></span>
+        <span class="hideout-stat"><span class="hideout-stat-k">Last captured</span><span class="hideout-stat-v num">${esc(capturedLabel)}</span></span>
       </div>
-      ${fallbackHtml}
-      <div class="empty-msg hideout-empty">Open your hideout with capture on to load station levels</div>
+    </div>
+    ${fallbackHtml}
+  </div>`;
+
+  if ((!hasCaptured && !hasStatuses) || !stations.length) {
+    el.innerHTML = `<div class="session-stack hideout-stack">
+      ${summaryHtml}
+      <div class="panel session-section hideout-section">
+        <div class="empty-msg hideout-empty">Open your hideout with capture on to load station levels</div>
+      </div>
     </div>`;
+    return;
   }
 
   const rowsHtml = stations.map((st) => {
@@ -2374,25 +2429,24 @@ function renderHideoutSection() {
     </div>`;
   }).join("");
 
-  return `<div class="panel session-section hideout-section">
-    <div class="hideout-head">
-      <h2>Hideout</h2>
-      ${metaHtml}
+  el.innerHTML = `<div class="session-stack hideout-stack">
+    ${summaryHtml}
+    <div class="panel session-section hideout-section">
+      <div class="hideout-list">${rowsHtml}</div>
     </div>
-    ${fallbackHtml}
-    <div class="hideout-list">${rowsHtml}</div>
   </div>`;
+  wireHideoutEvents();
 }
 
 function wireHideoutEvents() {
-  const root = $("#session-body");
+  const root = $("#hideout-body");
   if (!root) return;
   root.querySelectorAll("[data-hideout-toggle]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const name = btn.dataset.hideoutToggle;
       editingHideoutStation = editingHideoutStation === name ? null : name;
-      renderSession();
+      renderHideout();
     });
   });
   root.querySelectorAll("[data-hideout-set]").forEach((btn) => {
@@ -2408,7 +2462,7 @@ function wireHideoutEvents() {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       editingHideoutStation = null;
-      renderSession();
+      renderHideout();
     });
   });
 }
@@ -2425,6 +2479,22 @@ function renderSession() {
   stripItems.push(`<span><span class="k">Quests ready</span><span class="num">${runnable}</span></span>`);
   stripItems.push(`<span><span class="k">Blocked</span><span class="num">${blocked}</span></span>`);
   stripItems.push(`<span><span class="k">Completed</span><span class="num">${completed}</span></span>`);
+
+  const hs = computeHideoutSummary();
+  const hideoutMetaParts = hs.totalCount > 0
+    ? [
+        `<span class="num">${hs.builtCount}/${hs.totalCount}</span> built`,
+        `<span class="num">${hs.readyCount}</span> ready`,
+        `last captured <span class="num">${esc(hs.capturedUtc ? fmtCaptureTime(hs.capturedUtc) : "never")}</span>`,
+      ]
+    : [`Not captured yet`];
+  const hideoutSummaryRowHtml = `<div class="panel session-hideout-row">
+    <div class="session-hideout-info">
+      <span class="session-hideout-label">Hideout</span>
+      <span class="session-hideout-meta">${hideoutMetaParts.join(' <span class="faint">·</span> ')}</span>
+    </div>
+    <button type="button" class="session-hideout-link" id="session-open-hideout">Open Hideout →</button>
+  </div>`;
 
   const raids = (S.raids || []).map((r) => `<tr>
     <td>${esc(r.map || "Unknown")}</td>
@@ -2445,10 +2515,25 @@ function renderSession() {
     : unidentifiedQuests().length;
   const parseErrors = Number(h.parse_errors || 0);
   const raidsParsed = h.raids_parsed != null ? Number(h.raids_parsed) : (S.raids || []).length;
+  const parseErrorDetails = Array.isArray(h.parse_error_details) ? h.parse_error_details : [];
+  let parseErrorDetailsHtml = "";
+  if (parseErrorDetails.length > 0) {
+    const rows = parseErrorDetails.map((d) => {
+      const loc = Number(d.line) > 0
+        ? `${d.log_file}:L${d.line}`
+        : `${d.log_file}@${d.offset}`;
+      const tmpl = d.template ? ` — “${esc(d.template)}”` : "";
+      const ver = d.client_version ? ` <span class="faint">v${esc(d.client_version)}</span>` : "";
+      return `<div class="health-detail-row"><span class="health-detail-tag">${esc(d.kind)}</span> <code>${esc(d.reason)}</code>${tmpl} <span class="num">×${esc(d.count)}</span><div class="health-detail-loc">${esc(loc)}${ver}</div></div>`;
+    }).join("");
+    parseErrorDetailsHtml = `<div class="health-details">${rows}</div>`;
+  } else if (parseErrors > 0) {
+    parseErrorDetailsHtml = `<div class="health-line faint">Recorded before parse-error detail tracking was enabled; new errors will appear here.</div>`;
+  }
 
   $("#session-body").innerHTML = `<div class="session-stack">
     <div class="panel session-strip">${stripItems.join("")}</div>
-    ${renderHideoutSection()}
+    ${hideoutSummaryRowHtml}
     <div class="panel session-section">
       <h2>Recent raids</h2>
       ${raids ? `<table><thead><tr><th>Map</th><th>Start</th><th>Duration</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
@@ -2460,10 +2545,14 @@ function renderSession() {
       <div class="health-line">Raids parsed: <b class="num">${esc(raidsParsed)}</b></div>
       <div class="health-line ${unidCount > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unidCount}</b></div>
       <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b></div>
+      ${parseErrorDetailsHtml}
       <div id="capture-status-area" class="capture-area">${buildCaptureStatusHtml()}</div>
     </div>
   </div>`;
-  wireHideoutEvents();
+  const openHideoutBtn = $("#session-open-hideout");
+  if (openHideoutBtn) {
+    openHideoutBtn.addEventListener("click", () => setView("hideout"));
+  }
   wireCaptureEvents();
 }
 
@@ -3072,7 +3161,7 @@ function renderMapsSelector() {
       : `<span class="map-soon-tag">Soon</span>`;
     const subLine = available
       ? `${Number(m.extract_count || 0)} extracts · ${Number(m.active_quest_count || 0)} active`
-      : "Prototype: Woods only";
+      : "Unavailable";
     const cls = ["map-row", isSel ? "on" : "", !available ? "is-unavailable" : ""].filter(Boolean).join(" ");
     return `<button type="button" class="${cls}" style="${mapAccentStyle(name)}" data-select-map="${esc(id)}" ${available ? "" : "disabled"}>
       ${thumbHtml}
@@ -3159,6 +3248,116 @@ function renderMapsFilters(data) {
   });
 }
 
+function collectGroupObjectives(groupPins) {
+  const seen = new Set();
+  const out = [];
+  for (const p of groupPins) {
+    const objs = Array.isArray(p.objectives) ? p.objectives : [];
+    for (const o of objs) {
+      const okey = o?.id ? `id:${o.id}` : `text:${o?.text || ""}`;
+      if (seen.has(okey)) continue;
+      seen.add(okey);
+      out.push(o);
+    }
+  }
+  return out;
+}
+
+function buildLegendHonestyTags(groupPins, leadPin) {
+  const tags = [];
+  const seenLabels = new Set();
+  const addTag = (label, cls, title = "") => {
+    const k = `${cls}:${label}`;
+    if (seenLabels.has(k)) return;
+    seenLabels.add(k);
+    const titleAttr = title ? ` title="${esc(title)}"` : "";
+    tags.push(`<span class="${cls}"${titleAttr}>${esc(label)}</span>`);
+  };
+
+  const objs = collectGroupObjectives(groupPins);
+  const allPossible = groupPins.every((p) => p.possible === true);
+  const anyMixed = groupPins.some((p) => p.location_kind === "mixed");
+  const anyPossible = groupPins.some((p) => p.has_possible === true);
+
+  if (anyMixed) {
+    addTag("exact + possible", "legend-mixed-tag", "Exact visit zone + possible item spawn at same spot");
+  }
+
+  let hasSpecificCountTag = false;
+  for (const o of objs) {
+    const pCnt = Number(o?.possible_count || 0);
+    const eCnt = Number(o?.exact_count || 0);
+    const reqCnt = Number(o?.count) > 0 ? Number(o.count) : 0;
+    if (pCnt > 1) {
+      hasSpecificCountTag = true;
+      if (reqCnt > 0 && reqCnt < pCnt) {
+        addTag(`${reqCnt} of ${pCnt} possible`, "legend-possible-tag", `Possible locations — only ${reqCnt} active per raid`);
+      } else {
+        addTag(`${pCnt} possible`, "legend-possible-tag", "Possible spawn locations — only 1 is active per raid");
+      }
+    } else if (pCnt === 1 && eCnt === 0 && !anyMixed) {
+      hasSpecificCountTag = true;
+      addTag("possible spawn", "legend-possible-tag", "Single possible spawn point from tarkov.dev");
+    } else if (eCnt > 1 && reqCnt === 1) {
+      hasSpecificCountTag = true;
+      addTag(`any 1 of ${eCnt} zones`, "legend-zone-tag", "Complete any 1 of these zones");
+    } else if (reqCnt > 1 && eCnt > 0 && eCnt < reqCnt) {
+      hasSpecificCountTag = true;
+      addTag(`${eCnt} ${eCnt === 1 ? "zone" : "zones"} for ${reqCnt} required`, "legend-warn-tag", "tarkov.dev lists fewer zone pins than the objective count");
+    }
+  }
+
+  if (!hasSpecificCountTag && groupPins.length > 1) {
+    if (allPossible) {
+      addTag(`1 of ${groupPins.length} possible`, "legend-possible-tag", "Possible spawn locations — only 1 is active per raid");
+    } else {
+      addTag(`${groupPins.length} zones`, "legend-zone-tag", "Click row repeatedly to cycle zones");
+    }
+  } else if (!hasSpecificCountTag && anyPossible && !anyMixed) {
+    addTag("possible spawn", "legend-possible-tag", "Single possible spawn point from tarkov.dev");
+  }
+
+  if (objs.length > 1 && groupPins.length === 1) {
+    addTag(`${objs.length} objectives`, "legend-multi-tag", "Co-located objectives share this pin");
+  }
+  if (leadPin.multi_map) {
+    addTag("Multi-map", "legend-multi-tag");
+  }
+  return tags;
+}
+
+function buildPinTooltipSub(pin) {
+  const parts = [];
+  if (pin.trader) parts.push(pin.trader);
+  if (pin.objective_text) parts.push(pin.objective_text);
+  let sub = parts.join(" — ");
+  const objs = Array.isArray(pin.objectives) ? pin.objectives : [];
+  let extra = "";
+  if (pin.location_kind === "mixed") {
+    extra = "Exact zone + possible spawn";
+  } else if (pin.possible === true) {
+    const possObj = objs.find((o) => Number(o?.possible_count || 0) > 0);
+    const pCnt = Number(possObj?.possible_count || 0);
+    const reqCnt = Number(possObj?.count) > 0 ? Number(possObj.count) : 0;
+    if (pCnt > 1) {
+      extra = reqCnt > 0 && reqCnt < pCnt
+        ? `Possible spawn — ${reqCnt} of ${pCnt} candidates`
+        : `Possible spawn — ${pCnt} candidates`;
+    } else {
+      extra = "Possible spawn";
+    }
+  } else {
+    const anyObj = objs.find((o) => Number(o?.exact_count || 0) > 1 && Number(o?.count) === 1);
+    if (anyObj) {
+      extra = `any 1 of ${Number(anyObj.exact_count)} zones`;
+    }
+  }
+  if (extra) {
+    sub = sub ? `${sub} · ${extra}` : extra;
+  }
+  return sub;
+}
+
 function renderMapMarkersAndLabels(data) {
   const labelsEl = $("#map-labels-layer");
   const markersEl = $("#map-markers-layer");
@@ -3198,12 +3397,18 @@ function renderMapMarkersAndLabels(data) {
     const key = mapPinKey(pin);
     const num = pin.legend_number;
     const sel = key === mapSelectedPinKey ? " is-selected" : "";
+    const kindCls = pin.possible === true
+      ? " is-possible"
+      : (pin.location_kind === "mixed" ? " has-possible" : "");
     const color = mapTraderColor(pin.trader);
     const zCount = Number(pin.zone_count) > 1 ? Number(pin.zone_count) : 1;
     const zIdx = Number(pin.zone_index) >= 1 ? Number(pin.zone_index) : 1;
     const zoneSuffix = zCount > 1 ? ` (${zIdx}/${zCount})` : "";
-    const label = `#${num} ${pin.quest_name || "Quest"}${zoneSuffix}`;
-    return `<button type="button" class="map-pin${sel}" data-pin-key="${esc(key)}" data-pin-idx="${idx}" data-nx="${x}" data-ny="${y}" style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
+    const kindSuffix = pin.location_kind === "mixed"
+      ? " (exact + possible spawn)"
+      : (pin.possible === true ? " (possible spawn)" : "");
+    const label = `#${num} ${pin.quest_name || "Quest"}${zoneSuffix}${kindSuffix}`;
+    return `<button type="button" class="map-pin${kindCls}${sel}" data-pin-key="${esc(key)}" data-pin-idx="${idx}" data-nx="${x}" data-ny="${y}" style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
   }).join("");
 
   markersEl.innerHTML = extractHtml + pinHtml;
@@ -3226,7 +3431,7 @@ function renderMapMarkersAndLabels(data) {
       const zIdx = Number(pin.zone_index) >= 1 ? Number(pin.zone_index) : 1;
       const zoneSuffix = zCount > 1 ? ` (${zIdx}/${zCount})` : "";
       const title = `#${pin.legend_number} ${pin.quest_name || ""}${zoneSuffix}`;
-      const sub = [pin.trader, pin.objective_text].filter(Boolean).join(" — ");
+      const sub = buildPinTooltipSub(pin);
       showMapTooltip(btn, title, sub, "pin");
     });
     btn.addEventListener("pointerleave", hideMapTooltip);
@@ -3274,25 +3479,23 @@ function renderMapsLegend(data) {
     pinsBody = pinGroups.map(({ key, pin, pins: groupPins }) => {
       const sel = key === mapSelectedPinKey ? " is-selected" : "";
       const color = mapTraderColor(pin.trader);
-      const objs = Array.isArray(pin.objectives) && pin.objectives.length > 1
-        ? `<ul class="legend-obj-list">${pin.objectives.map((o) => `<li>${esc(o.text || "")}</li>`).join("")}</ul>`
+      const objs = collectGroupObjectives(groupPins);
+      const objsHtml = objs.length > 1
+        ? `<ul class="legend-obj-list">${objs.map((o) => `<li>${esc(o.text || "")}</li>`).join("")}</ul>`
         : (pin.objective_text ? `<div class="legend-obj-text">${esc(pin.objective_text)}</div>` : "");
-      const tags = [];
-      if (groupPins.length > 1) {
-        tags.push(`<span class="legend-zone-tag" title="Click row repeatedly to cycle zones">${groupPins.length} zones</span>`);
-      }
-      if (pin.multi_map) {
-        tags.push(`<span class="legend-multi-tag">Multi-map</span>`);
-      }
+      const tags = buildLegendHonestyTags(groupPins, pin);
       const tagsHtml = tags.length ? `<span class="legend-tag-row">${tags.join("")}</span>` : "";
+      const allPossible = groupPins.every((p) => p.possible === true);
+      const anyMixed = groupPins.some((p) => p.location_kind === "mixed") || (groupPins.some((p) => p.has_possible === true) && !allPossible);
+      const numCls = allPossible ? " is-possible" : (anyMixed ? " has-possible" : "");
       return `<button type="button" class="legend-pin-row${sel}" data-pin-key="${esc(key)}">
-        <span class="legend-num" style="--pin-bg:${color}">${esc(pin.legend_number)}</span>
+        <span class="legend-num${numCls}" style="--pin-bg:${color}">${esc(pin.legend_number)}</span>
         <span class="legend-pin-body">
           <span class="legend-pin-top">
             <span class="legend-quest-name">${esc(pin.quest_name || "")}</span>
             <span class="legend-trader">${esc(pin.trader || "")}</span>
           </span>
-          ${objs}
+          ${objsHtml}
           ${tagsHtml}
         </span>
       </button>`;
@@ -3355,11 +3558,17 @@ function renderMapsLegend(data) {
   if (meta.source) metaParts.push(meta.source);
   if (meta.fetched_utc) metaParts.push(`fetched ${fmtAgo(meta.fetched_utc) || fmtTs(meta.fetched_utc)}`);
 
+  const hasAnyPossible = mapShowQuests && pins.some((p) => p.has_possible === true);
+  const possibleKeyHtml = hasAnyPossible
+    ? `<div class="legend-key-note"><span class="legend-key-swatch" aria-hidden="true"></span><span>Dashed pin = possible spawn — check candidate spots</span></div>`
+    : "";
+
   el.innerHTML = `<section class="legend-section">
       <div class="legend-head">
         <span>Pinned objectives</span>
         <span class="num">${mapShowQuests ? pinGroups.length : 0}</span>
       </div>
+      ${possibleKeyHtml}
       ${pinsBody}
     </section>
     <section class="legend-section">
@@ -3503,7 +3712,7 @@ document.addEventListener("click", (e) => {
   }
   if (editingHideoutStation && !e.target.closest(".hideout-level-ctrl")) {
     editingHideoutStation = null;
-    if (activeView === "session") renderSession();
+    if (activeView === "hideout") renderHideout();
   }
   if (searchOpen && !e.target.closest(".tb-search-wrap")) {
     closeItemResults();
@@ -3522,22 +3731,29 @@ document.addEventListener("keydown", (e) => {
     }
     if (editingHideoutStation) {
       editingHideoutStation = null;
-      if (activeView === "session") renderSession();
+      if (activeView === "hideout") renderHideout();
     }
   }
 });
 
+function setView(view) {
+  if (!view) return;
+  activeView = view;
+  openStateKey = null;
+  renderTopBar();
+  if (activeView === "session") {
+    fetchCaptureStatus();
+  } else if (activeView === "maps") {
+    ensureMapsLoaded();
+  } else if (activeView === "hideout") {
+    renderHideout();
+  }
+  syncCapturePolling();
+}
+
 document.querySelectorAll(".tb-nav button").forEach((b) => {
   b.addEventListener("click", () => {
-    activeView = b.dataset.view;
-    openStateKey = null;
-    renderTopBar();
-    if (activeView === "session") {
-      fetchCaptureStatus();
-    } else if (activeView === "maps") {
-      ensureMapsLoaded();
-    }
-    syncCapturePolling();
+    setView(b.dataset.view);
   });
 });
 

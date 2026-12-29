@@ -6,9 +6,11 @@ Projection math mirrors the-hideout/tarkov-dev's src/pages/map/index.jsx
 (pos(p) = [p.z, p.x], applyRotation by coordinateRotation, L.CRS.Simple
 transformation normalized against getBounds(bounds)).
 
-Defaults to Woods, Interchange, and Customs
-(--maps woods,interchange,customs). Adding other maps later requires only
-listing their normalized slug (e.g. --maps woods,interchange,customs,shoreline).
+Defaults to all 9 verified interactive SVG maps:
+woods, interchange, customs, factory, ground-zero, lighthouse, reserve,
+shoreline, streets-of-tarkov. Adding other maps later requires only listing
+their normalized slug when both an interactive projection config and matching
+SVG exist.
 
 Never invents or guesses pin coordinates: objectives without tarkov.dev
 zones or possibleLocations on the target map get an empty positions array.
@@ -40,7 +42,17 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 OUT_META = os.path.join(REPO_ROOT, "data", "maps-meta.json")
 OUT_SVG_DIR = os.path.join(REPO_ROOT, "ui", "assets", "maps")
 
-DEFAULT_MAPS = ["woods", "interchange", "customs"]
+DEFAULT_MAPS = [
+    "woods",
+    "interchange",
+    "customs",
+    "factory",
+    "ground-zero",
+    "lighthouse",
+    "reserve",
+    "shoreline",
+    "streets-of-tarkov",
+]
 
 
 def fetch_json(url, required=True):
@@ -162,6 +174,9 @@ def _extract_matches_switch_name(disp_name, sw_name):
         return True
     # tarkov.dev spells the ZB-1013 switch "ZB-013 Power Switch".
     if d == "zb1013" and "zb013" in s:
+        return True
+    # tarkov.dev spells the Medical Block Elevator switch "Med Elevator Extract Button".
+    if d == "medicalblockelevator" and "medelevator" in s:
         return True
     return False
 
@@ -294,29 +309,66 @@ def build_map_tasks(map_tarkov_id, tasks_by_mode, project, trader_name_fn, item_
                     has_any_obj_on_map = True
                     positions = []
                     seen_pos = set()
+                    exact_coords = set()
                     for z in zones:
                         p = z["position"]
                         u, v = project(p["x"], p["z"], clamp=True)
                         zid = z.get("id") or ""
-                        key = (zid, round(u, 4), round(v, 4))
+                        coord = (round(u, 4), round(v, 4))
+                        key = (zid, coord[0], coord[1])
+                        exact_coords.add(coord)
                         if key not in seen_pos:
                             seen_pos.add(key)
-                            positions.append({"zone_id": zid, "x": u, "y": v})
+                            positions.append({
+                                "zone_id": zid,
+                                "x": u,
+                                "y": v,
+                                "possible": False,
+                            })
                     for pl in plocs:
                         for p in pl.get("positions") or []:
                             if "x" not in p or "z" not in p:
                                 continue
                             u, v = project(p["x"], p["z"], clamp=True)
-                            key = ("", round(u, 4), round(v, 4))
+                            coord = (round(u, 4), round(v, 4))
+                            # If the exact same rounded coordinate already came from zones,
+                            # keep the exact ("possible": False) entry.
+                            if coord in exact_coords:
+                                continue
+                            key = ("", coord[0], coord[1])
                             if key not in seen_pos:
                                 seen_pos.add(key)
-                                positions.append({"zone_id": "", "x": u, "y": v})
-                    obj_entries.append({
+                                positions.append({
+                                    "zone_id": "",
+                                    "x": u,
+                                    "y": v,
+                                    "possible": True,
+                                })
+                    has_exact = any(not p["possible"] for p in positions)
+                    has_possible = any(p["possible"] for p in positions)
+                    if has_exact and has_possible:
+                        location_kind = "mixed"
+                    elif has_exact:
+                        location_kind = "exact"
+                    elif has_possible:
+                        location_kind = "possible"
+                    else:
+                        location_kind = "none"
+                    obj_entry = {
                         "id": obj.get("id") or "",
                         "type": obj.get("type") or "",
                         "text": format_objective_text(obj, t_en, item_name_fn),
+                        "location_kind": location_kind,
                         "positions": positions,
-                    })
+                    }
+                    raw_count = obj.get("count")
+                    if (
+                        isinstance(raw_count, (int, float))
+                        and not isinstance(raw_count, bool)
+                        and int(raw_count) > 0
+                    ):
+                        obj_entry["count"] = int(raw_count)
+                    obj_entries.append(obj_entry)
             if not on_this_map and not has_any_obj_on_map:
                 continue
             out[qid] = {
@@ -342,7 +394,7 @@ def main():
     parser.add_argument(
         "--maps",
         default=",".join(DEFAULT_MAPS),
-        help="Comma-separated normalized map slugs (default: woods,interchange,customs)",
+        help="Comma-separated normalized map slugs (default: all 9 verified interactive SVG maps)",
     )
     parser.add_argument(
         "--svg",
@@ -402,6 +454,10 @@ def main():
             continue
 
         bounds = td_cfg["bounds"]
+        svg_bounds = td_cfg.get("svgBounds")
+        # tarkov-dev renders SVG overlays against svgBounds when provided,
+        # falling back to bounds (see src/pages/map/index.jsx).
+        proj_bounds = svg_bounds if svg_bounds else bounds
         transform = td_cfg["transform"]
         rotation = td_cfg.get("coordinateRotation", 0)
         svg_url = td_cfg.get("svgPath", "")
@@ -424,11 +480,11 @@ def main():
         if svg_text:
             vw, vh = svg_viewbox_size(svg_text)
         else:
-            dx = abs(bounds[1][0] - bounds[0][0])
-            dz = abs(bounds[1][1] - bounds[0][1])
+            dx = abs(proj_bounds[1][0] - proj_bounds[0][0])
+            dz = abs(proj_bounds[1][1] - proj_bounds[0][1])
             vw, vh = (dx, dz)
 
-        project = make_projector(bounds, transform, rotation)
+        project = make_projector(proj_bounds, transform, rotation)
         extracts = build_extracts(
             raw_map.get("extracts"),
             maps_en,
@@ -466,6 +522,8 @@ def main():
             "extracts": extracts,
             "tasks": tasks_map,
         }
+        if svg_bounds:
+            out_maps[slug]["svg_bounds"] = svg_bounds
         print(
             f"  {slug}: {len(extracts)} extracts, {len(labels)} labels, "
             f"{len(tasks_map)} tasks ({pinned_tasks} with zone positions)"
