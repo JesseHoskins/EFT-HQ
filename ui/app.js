@@ -136,6 +136,34 @@ let captureStatus = null;
 let capturePending = false;
 let capturePollTimer = null;
 let capturePollInFlight = false;
+// Maps view state (lazy-loaded only when the user opens Maps; zero cost otherwise).
+let mapsList = null;
+let mapsListLoaded = false;
+let mapsListLoading = false;
+let mapsListError = "";
+let mapSelectedId = "woods";
+const mapDataCache = new Map();
+let mapLoadingId = null;
+let mapError = "";
+let mapTraderFilter = "all";
+let mapShowQuests = true;
+let mapShowExtracts = false;
+let mapSelectedPinKey = null;
+let mapSelectedExtractId = null;
+let mapLoadedImageUrl = "";
+let mapWired = false;
+let mapDragState = null;
+let mapResizeObs = null;
+const mapViewState = {
+  scale: 1,
+  minScale: 0.5,
+  maxScale: 6,
+  tx: 0,
+  ty: 0,
+  baseW: 1000,
+  baseH: 964,
+  fitted: false,
+};
 const expandedOppKeys = new Set();
 const packedItems = new Set();
 const pendingKeys = new Set();
@@ -163,6 +191,13 @@ function safeUrl(u) {
   } catch {
     return "";
   }
+}
+
+function safeAssetUrl(u) {
+  if (!u) return "";
+  const s = String(u).trim();
+  if (s.startsWith("/") && !s.startsWith("//")) return s;
+  return safeUrl(s);
 }
 
 function slugify(name) {
@@ -746,6 +781,12 @@ async function load(url = "/api/snapshot", opts) {
     }
     showError("");
     render();
+    if (activeView === "maps") {
+      ensureMapsLoaded(true);
+    } else {
+      mapsListLoaded = false;
+      mapDataCache.clear();
+    }
     syncCapturePolling();
   } catch (err) {
     showError(`Failed to load snapshot: ${err.message}`);
@@ -878,6 +919,7 @@ async function patchManual(key, body, optimisticFn, revertFn) {
       body: JSON.stringify({ key, ...body }),
     });
     S = nextSnap;
+    invalidateMapsCache();
     showError("");
   } catch (err) {
     if (revertFn) revertFn();
@@ -980,6 +1022,7 @@ async function confirmQuestMapping(questId, name, trader, rawOcr) {
       }),
     });
     S = nextSnap;
+    invalidateMapsCache();
     showError("");
   } catch (err) {
     showError(`Failed to confirm quest mapping: ${err.message}`);
@@ -1004,6 +1047,7 @@ async function rejectQuestMapping(questId, name) {
       }),
     });
     S = nextSnap;
+    invalidateMapsCache();
     showError("");
   } catch (err) {
     showError(`Failed to reject quest mapping: ${err.message}`);
@@ -1037,6 +1081,9 @@ function render() {
   renderPlayerCluster();
   renderTasks();
   renderSession();
+  if (activeView === "maps") {
+    renderMaps();
+  }
   renderFooter();
   syncStickyOffsets();
 }
@@ -2359,6 +2406,753 @@ function renderSession() {
   wireCaptureEvents();
 }
 
+// ---------- Maps view (lazy-loaded, zero cost when inactive) ----------
+function invalidateMapsCache() {
+  mapsListLoaded = false;
+  mapDataCache.clear();
+  if (activeView === "maps") {
+    ensureMapsLoaded(true);
+  }
+}
+
+function mapTraderColor(trader) {
+  return (TRADER_META[trader] && TRADER_META[trader].color) || "#5f6672";
+}
+
+function mapPinKey(pin) {
+  return String(pin?.legend_number ?? "");
+}
+
+function currentMapData() {
+  return mapDataCache.get(mapSelectedId) || null;
+}
+
+function visibleMapPins(data) {
+  if (!data || !mapShowQuests) return [];
+  const pins = Array.isArray(data.pins) ? data.pins : [];
+  if (mapTraderFilter === "all") return pins;
+  return pins.filter((p) => String(p.trader || "") === mapTraderFilter);
+}
+
+function visibleMapUnpinned(data) {
+  if (!data) return [];
+  const list = Array.isArray(data.unpinned) ? data.unpinned : [];
+  if (mapTraderFilter === "all") return list;
+  return list.filter((u) => String(u.trader || "") === mapTraderFilter);
+}
+
+function visibleMapExtracts(data) {
+  if (!data || !mapShowExtracts) return [];
+  return Array.isArray(data.extracts) ? data.extracts : [];
+}
+
+function mapClamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function applyMapTransform(animate = false) {
+  const stage = $("#map-stage");
+  const markers = $("#map-markers-layer");
+  const labels = $("#map-labels-layer");
+  const readout = $("#map-zoom-readout");
+  if (!stage) return;
+  stage.classList.toggle("is-centering", animate);
+  stage.style.width = `${mapViewState.baseW}px`;
+  stage.style.height = `${mapViewState.baseH}px`;
+  stage.style.transform = `translate3d(${mapViewState.tx.toFixed(2)}px, ${mapViewState.ty.toFixed(2)}px, 0) scale(${mapViewState.scale.toFixed(4)})`;
+  const inv = 1 / Math.max(mapViewState.scale, 0.1);
+  if (markers) markers.style.setProperty("--map-inv-scale", inv.toFixed(4));
+  if (labels) labels.style.setProperty("--map-inv-scale", inv.toFixed(4));
+  if (readout) readout.textContent = `${Math.round(mapViewState.scale * 100)}%`;
+}
+
+function fitMapToViewport(animate = false) {
+  const viewport = $("#map-viewport");
+  if (!viewport) return;
+  const vw = viewport.clientWidth;
+  const vh = viewport.clientHeight;
+  if (vw <= 0 || vh <= 0) return;
+  const pad = 20;
+  const availW = Math.max(100, vw - pad * 2);
+  const availH = Math.max(100, vh - pad * 2);
+  const fit = Math.min(availW / mapViewState.baseW, availH / mapViewState.baseH);
+  mapViewState.minScale = Math.max(0.2, Math.min(0.5, fit * 0.85));
+  mapViewState.scale = mapClamp(fit, mapViewState.minScale, mapViewState.maxScale);
+  mapViewState.tx = (vw - mapViewState.baseW * mapViewState.scale) / 2;
+  mapViewState.ty = (vh - mapViewState.baseH * mapViewState.scale) / 2;
+  mapViewState.fitted = true;
+  applyMapTransform(animate);
+}
+
+function zoomMapAt(clientX, clientY, factor) {
+  const viewport = $("#map-viewport");
+  if (!viewport) return;
+  const rect = viewport.getBoundingClientRect();
+  const mx = clientX - rect.left;
+  const my = clientY - rect.top;
+  const prev = mapViewState.scale;
+  const next = mapClamp(prev * factor, mapViewState.minScale, mapViewState.maxScale);
+  if (Math.abs(next - prev) < 0.0001) return;
+  const ratio = next / prev;
+  mapViewState.tx = mx - (mx - mapViewState.tx) * ratio;
+  mapViewState.ty = my - (my - mapViewState.ty) * ratio;
+  mapViewState.scale = next;
+  applyMapTransform(false);
+}
+
+function zoomMapByCenter(factor) {
+  const viewport = $("#map-viewport");
+  if (!viewport) return;
+  const rect = viewport.getBoundingClientRect();
+  zoomMapAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+}
+
+function centerMapOn(nx, ny) {
+  const viewport = $("#map-viewport");
+  if (!viewport || !Number.isFinite(nx) || !Number.isFinite(ny)) return;
+  const vw = viewport.clientWidth;
+  const vh = viewport.clientHeight;
+  if (vw <= 0 || vh <= 0) return;
+  const px = nx * mapViewState.baseW;
+  const py = ny * mapViewState.baseH;
+  mapViewState.tx = vw / 2 - px * mapViewState.scale;
+  mapViewState.ty = vh / 2 - py * mapViewState.scale;
+  applyMapTransform(true);
+}
+
+function hideMapTooltip() {
+  const tip = $("#map-tooltip");
+  if (tip) tip.classList.add("hidden");
+}
+
+function showMapTooltip(anchorEl, title, sub, kind) {
+  const viewport = $("#map-viewport");
+  const tip = $("#map-tooltip");
+  if (!viewport || !tip || !anchorEl) return;
+  tip.className = `map-tooltip${kind === "extract" ? " kind-extract" : ""}`;
+  tip.innerHTML = `<div class="map-tooltip-title">${esc(title)}</div>${sub ? `<div class="map-tooltip-sub">${esc(sub)}</div>` : ""}`;
+  const vRect = viewport.getBoundingClientRect();
+  const aRect = anchorEl.getBoundingClientRect();
+  const tipW = tip.offsetWidth || 180;
+  const tipH = tip.offsetHeight || 44;
+  let left = aRect.left - vRect.left + aRect.width / 2 + 12;
+  let top = aRect.top - vRect.top - tipH - 8;
+  if (left + tipW > vRect.width - 8) {
+    left = aRect.left - vRect.left - tipW - 10;
+  }
+  if (left < 8) left = 8;
+  if (top < 8) {
+    top = aRect.bottom - vRect.top + 10;
+  }
+  if (top + tipH > vRect.height - 8) {
+    top = Math.max(8, vRect.height - tipH - 8);
+  }
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function updateMapSelectionStyles() {
+  document.querySelectorAll("#map-markers-layer .map-pin").forEach((el) => {
+    el.classList.toggle("is-selected", el.dataset.pinKey === mapSelectedPinKey);
+  });
+  document.querySelectorAll("#map-markers-layer .map-extract").forEach((el) => {
+    el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
+  });
+  document.querySelectorAll("#maps-legend-panel .legend-pin-row").forEach((el) => {
+    el.classList.toggle("is-selected", el.dataset.pinKey === mapSelectedPinKey);
+  });
+  document.querySelectorAll("#maps-legend-panel .legend-extract-row").forEach((el) => {
+    el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
+  });
+}
+
+function selectMapPin(key, opts = {}) {
+  const next = mapSelectedPinKey === key && opts.toggle ? null : key;
+  mapSelectedPinKey = next;
+  mapSelectedExtractId = null;
+  updateMapSelectionStyles();
+  if (!next) return;
+  const data = currentMapData();
+  const pin = visibleMapPins(data).find((p) => mapPinKey(p) === next);
+  if (!pin) return;
+  if (opts.scrollLegend) {
+    const row = document.querySelector(`#maps-legend-panel .legend-pin-row[data-pin-key="${CSS.escape(next)}"]`);
+    if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  if (opts.centerMap) {
+    centerMapOn(Number(pin.x), Number(pin.y));
+  }
+}
+
+function selectMapExtract(id, opts = {}) {
+  const next = mapSelectedExtractId === id && opts.toggle ? null : id;
+  mapSelectedExtractId = next;
+  mapSelectedPinKey = null;
+  updateMapSelectionStyles();
+  if (!next) return;
+  const data = currentMapData();
+  const ext = visibleMapExtracts(data).find((e) => String(e.id || "") === next);
+  if (!ext) return;
+  if (opts.scrollLegend) {
+    const row = document.querySelector(`#maps-legend-panel .legend-extract-row[data-extract-id="${CSS.escape(next)}"]`);
+    if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  if (opts.centerMap) {
+    centerMapOn(Number(ext.x), Number(ext.y));
+  }
+}
+
+function clearMapSelection() {
+  if (!mapSelectedPinKey && !mapSelectedExtractId) return;
+  mapSelectedPinKey = null;
+  mapSelectedExtractId = null;
+  updateMapSelectionStyles();
+}
+
+function wireMapViewportOnce() {
+  if (mapWired) return;
+  const viewport = $("#map-viewport");
+  if (!viewport) return;
+  mapWired = true;
+
+  $("#map-zoom-in")?.addEventListener("click", () => zoomMapByCenter(1.25));
+  $("#map-zoom-out")?.addEventListener("click", () => zoomMapByCenter(1 / 1.25));
+  $("#map-zoom-reset")?.addEventListener("click", () => fitMapToViewport(true));
+
+  viewport.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
+    zoomMapAt(e.clientX, e.clientY, factor);
+  }, { passive: false });
+
+  viewport.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest(".map-pin") || e.target.closest(".map-extract")) return;
+    hideMapTooltip();
+    mapDragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTx: mapViewState.tx,
+      startTy: mapViewState.ty,
+      moved: false,
+    };
+    viewport.setPointerCapture(e.pointerId);
+    viewport.classList.add("is-dragging");
+  });
+
+  viewport.addEventListener("pointermove", (e) => {
+    if (!mapDragState || mapDragState.pointerId !== e.pointerId) return;
+    const dx = e.clientX - mapDragState.startX;
+    const dy = e.clientY - mapDragState.startY;
+    if (!mapDragState.moved && Math.hypot(dx, dy) > 3) {
+      mapDragState.moved = true;
+    }
+    if (mapDragState.moved) {
+      mapViewState.tx = mapDragState.startTx + dx;
+      mapViewState.ty = mapDragState.startTy + dy;
+      applyMapTransform(false);
+    }
+  });
+
+  const endDrag = (e) => {
+    if (!mapDragState || mapDragState.pointerId !== e.pointerId) return;
+    const wasDrag = mapDragState.moved;
+    mapDragState = null;
+    viewport.classList.remove("is-dragging");
+    try {
+      viewport.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if already released
+    }
+    if (!wasDrag && !e.target.closest(".map-pin") && !e.target.closest(".map-extract")) {
+      clearMapSelection();
+    }
+  };
+  viewport.addEventListener("pointerup", endDrag);
+  viewport.addEventListener("pointercancel", endDrag);
+
+  viewport.addEventListener("pointerleave", () => {
+    hideMapTooltip();
+  });
+
+  if (typeof ResizeObserver === "function" && !mapResizeObs) {
+    mapResizeObs = new ResizeObserver(() => {
+      if (activeView === "maps" && mapViewState.fitted && currentMapData()) {
+        // Keep current zoom if user already interacted; refit only when viewport was zero-sized before.
+        if (mapViewState.scale <= mapViewState.minScale + 0.001) {
+          fitMapToViewport(false);
+        }
+      }
+    });
+    mapResizeObs.observe(viewport);
+  }
+}
+
+async function ensureMapsLoaded(force = false) {
+  wireMapViewportOnce();
+  if (!mapsListLoaded || force) {
+    if (mapsListLoading) return;
+    mapsListLoading = true;
+    mapsListError = "";
+    renderMaps();
+    try {
+      const data = await fetchSnapshot("/api/maps");
+      mapsList = data;
+      mapsListLoaded = true;
+      const list = Array.isArray(data?.maps) ? data.maps : [];
+      const wantedExists = list.some((m) => m.id === mapSelectedId && m.available !== false);
+      if (!wantedExists) {
+        mapSelectedId = data?.default_map || list.find((m) => m.available !== false)?.id || "woods";
+      }
+    } catch (err) {
+      mapsListError = `Failed to load maps list: ${err.message}`;
+    } finally {
+      mapsListLoading = false;
+    }
+  }
+  if (mapsListError) {
+    renderMaps();
+    return;
+  }
+  await ensureMapDataLoaded(mapSelectedId, force);
+}
+
+async function ensureMapDataLoaded(mapId, force = false) {
+  if (!mapId) return;
+  if (!force && mapDataCache.has(mapId)) {
+    mapError = "";
+    renderMaps();
+    return;
+  }
+  if (mapLoadingId === mapId) return;
+  mapLoadingId = mapId;
+  mapError = "";
+  renderMaps();
+  try {
+    const data = await fetchSnapshot(`/api/map?id=${encodeURIComponent(mapId)}`);
+    mapDataCache.set(mapId, data);
+    // Reset trader filter if the previously chosen trader doesn't appear on this map.
+    const traders = Array.isArray(data?.traders) ? data.traders : [];
+    if (mapTraderFilter !== "all" && !traders.includes(mapTraderFilter)) {
+      mapTraderFilter = "all";
+    }
+    mapSelectedPinKey = null;
+    mapSelectedExtractId = null;
+    mapViewState.fitted = false;
+  } catch (err) {
+    mapError = `Failed to load map "${mapId}": ${err.message}`;
+  } finally {
+    mapLoadingId = null;
+    renderMaps();
+  }
+}
+
+function renderMapsSelector() {
+  const el = $("#maps-selector");
+  if (!el) return;
+  if (mapsListLoading && !mapsList) {
+    el.innerHTML = `<div class="legend-empty">Loading maps…</div>`;
+    return;
+  }
+  if (mapsListError) {
+    el.innerHTML = `<div class="legend-empty">${esc(mapsListError)}</div>`;
+    return;
+  }
+  const maps = Array.isArray(mapsList?.maps) ? mapsList.maps : [];
+  if (!maps.length) {
+    el.innerHTML = `<div class="legend-empty">No maps configured.</div>`;
+    return;
+  }
+  el.innerHTML = maps.map((m) => {
+    const id = String(m.id || "");
+    const name = String(m.name || id);
+    const available = m.available !== false;
+    const isSel = id === mapSelectedId;
+    const art = MAP_ART[name];
+    const thumbHtml = art
+      ? `<span class="map-thumb${art.night ? " is-night" : ""}" style="background-image:url('${esc(art.src)}')" aria-hidden="true"></span>`
+      : `<span class="map-thumb map-thumb-neutral" aria-hidden="true"></span>`;
+    const pinnedCount = Number.isFinite(Number(m.pinned_count)) ? Number(m.pinned_count) : 0;
+    const unpinnedCount = Number.isFinite(Number(m.unpinned_count)) ? Number(m.unpinned_count) : 0;
+    const countHtml = available
+      ? `<span class="map-counts"><span class="map-ready">${pinnedCount}</span>${unpinnedCount > 0 ? `<span class="frict-alert">${unpinnedCount} txt</span>` : ""}</span>`
+      : `<span class="map-soon-tag">Soon</span>`;
+    const subLine = available
+      ? `${Number(m.extract_count || 0)} extracts · ${Number(m.active_quest_count || 0)} active`
+      : "Prototype: Woods only";
+    const cls = ["map-row", isSel ? "on" : "", !available ? "is-unavailable" : ""].filter(Boolean).join(" ");
+    return `<button type="button" class="${cls}" style="${mapAccentStyle(name)}" data-select-map="${esc(id)}" ${available ? "" : "disabled"}>
+      ${thumbHtml}
+      <span class="map-row-body">
+        <span class="map-line1">
+          <span class="map-name">${esc(name)}</span>
+          ${countHtml}
+        </span>
+        <span class="map-line2">
+          <span>${esc(subLine)}</span>
+        </span>
+      </span>
+    </button>`;
+  }).join("");
+
+  el.querySelectorAll("[data-select-map]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.selectMap;
+      if (!id || id === mapSelectedId) return;
+      mapSelectedId = id;
+      mapSelectedPinKey = null;
+      mapSelectedExtractId = null;
+      mapViewState.fitted = false;
+      ensureMapDataLoaded(id);
+    });
+  });
+}
+
+function renderMapsFilters(data) {
+  const el = $("#maps-filters");
+  if (!el) return;
+  const traders = Array.isArray(data?.traders) ? data.traders : [];
+  const pinCount = Array.isArray(data?.pins) ? data.pins.length : 0;
+  const extractCount = Array.isArray(data?.extracts) ? data.extracts.length : 0;
+
+  const traderChipsHtml = traders.length
+    ? `<button type="button" class="maps-trader-chip all-chip${mapTraderFilter === "all" ? " on" : ""}" data-map-trader="all">All</button>` +
+      traders.map((t) => {
+        const active = mapTraderFilter === t;
+        return `<button type="button" class="maps-trader-chip${active ? " on" : ""}" data-map-trader="${esc(t)}" aria-pressed="${active ? "true" : "false"}">${renderTraderDot(t)}<span>${esc(t)}</span></button>`;
+      }).join("")
+    : `<span class="faint" style="font-size:11.5px">No active quests on map</span>`;
+
+  el.innerHTML = `<div class="maps-filter-group">
+      <div class="maps-filter-label">Layers</div>
+      <div class="maps-layer-toggles">
+        <button type="button" class="maps-layer-btn${mapShowQuests ? " on" : ""}" data-map-layer="quests" aria-pressed="${mapShowQuests ? "true" : "false"}">
+          <span class="maps-layer-left"><span class="maps-swatch maps-swatch-quest" aria-hidden="true"></span><span>Quests (<span class="num">${pinCount}</span>)</span></span>
+          <span class="maps-layer-state">${mapShowQuests ? "On" : "Off"}</span>
+        </button>
+        <button type="button" class="maps-layer-btn${mapShowExtracts ? " on" : ""}" data-map-layer="extracts" aria-pressed="${mapShowExtracts ? "true" : "false"}">
+          <span class="maps-layer-left"><span class="maps-swatch maps-swatch-extract" aria-hidden="true"></span><span>Extracts (<span class="num">${extractCount}</span>)</span></span>
+          <span class="maps-layer-state">${mapShowExtracts ? "On" : "Off"}</span>
+        </button>
+      </div>
+    </div>
+    <div class="maps-filter-group">
+      <div class="maps-filter-label">Trader</div>
+      <div class="maps-trader-chips">${traderChipsHtml}</div>
+    </div>`;
+
+  el.querySelectorAll("[data-map-layer]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const layer = btn.dataset.mapLayer;
+      if (layer === "quests") {
+        mapShowQuests = !mapShowQuests;
+        if (!mapShowQuests) mapSelectedPinKey = null;
+      } else if (layer === "extracts") {
+        mapShowExtracts = !mapShowExtracts;
+        if (!mapShowExtracts) mapSelectedExtractId = null;
+      }
+      renderMapsContent(currentMapData());
+    });
+  });
+
+  el.querySelectorAll("[data-map-trader]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = btn.dataset.mapTrader || "all";
+      mapTraderFilter = mapTraderFilter === t && t !== "all" ? "all" : t;
+      mapSelectedPinKey = null;
+      renderMapsContent(currentMapData());
+    });
+  });
+}
+
+function renderMapMarkersAndLabels(data) {
+  const labelsEl = $("#map-labels-layer");
+  const markersEl = $("#map-markers-layer");
+  if (!markersEl) return;
+  hideMapTooltip();
+
+  // Render subtle landmark labels from the map API (the vector SVG has no baked-in text).
+  if (labelsEl) {
+    const labels = Array.isArray(data?.labels) ? data.labels : [];
+    labelsEl.innerHTML = labels.map((lbl) => {
+      const x = Number(lbl?.x);
+      const y = Number(lbl?.y);
+      const text = String(lbl?.text || "").trim();
+      if (!text || !Number.isFinite(x) || !Number.isFinite(y)) return "";
+      return `<span class="map-landmark-label" style="left:${(x * 100).toFixed(3)}%;top:${(y * 100).toFixed(3)}%">${esc(text)}</span>`;
+    }).join("");
+  }
+
+  const pins = visibleMapPins(data);
+  const extracts = visibleMapExtracts(data);
+
+  const extractHtml = extracts.map((ext) => {
+    const x = Number(ext.x);
+    const y = Number(ext.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return "";
+    const id = String(ext.id || ext.name || "");
+    const faction = String(ext.faction || "shared").toLowerCase();
+    const sel = id === mapSelectedExtractId ? " is-selected" : "";
+    const name = String(ext.name || "Extract");
+    return `<button type="button" class="map-extract faction-${esc(faction)}${sel}" data-extract-id="${esc(id)}" style="left:${(x * 100).toFixed(3)}%;top:${(y * 100).toFixed(3)}%" aria-label="${esc(name)} extract (${esc(faction)})"></button>`;
+  }).join("");
+
+  const pinHtml = pins.map((pin) => {
+    const x = Number(pin.x);
+    const y = Number(pin.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return "";
+    const key = mapPinKey(pin);
+    const num = pin.legend_number;
+    const sel = key === mapSelectedPinKey ? " is-selected" : "";
+    const color = mapTraderColor(pin.trader);
+    const label = `#${num} ${pin.quest_name || "Quest"}`;
+    return `<button type="button" class="map-pin${sel}" data-pin-key="${esc(key)}" style="left:${(x * 100).toFixed(3)}%;top:${(y * 100).toFixed(3)}%;--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
+  }).join("");
+
+  markersEl.innerHTML = extractHtml + pinHtml;
+
+  markersEl.querySelectorAll(".map-pin").forEach((btn) => {
+    const key = btn.dataset.pinKey;
+    const pin = pins.find((p) => mapPinKey(p) === key);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectMapPin(key, { scrollLegend: true, centerMap: false, toggle: false });
+    });
+    btn.addEventListener("pointerenter", () => {
+      if (!pin || mapDragState) return;
+      const title = `#${pin.legend_number} ${pin.quest_name || ""}`;
+      const sub = [pin.trader, pin.objective_text].filter(Boolean).join(" — ");
+      showMapTooltip(btn, title, sub, "pin");
+    });
+    btn.addEventListener("pointerleave", hideMapTooltip);
+  });
+
+  markersEl.querySelectorAll(".map-extract").forEach((btn) => {
+    const id = btn.dataset.extractId;
+    const ext = extracts.find((x) => String(x.id || x.name || "") === id);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectMapExtract(id, { scrollLegend: true, centerMap: false, toggle: false });
+    });
+    btn.addEventListener("pointerenter", () => {
+      if (!ext || mapDragState) return;
+      const faction = String(ext.faction || "shared").toUpperCase();
+      const conds = Array.isArray(ext.conditions) && ext.conditions.length
+        ? ext.conditions.join(" · ")
+        : "";
+      const sub = conds ? `${faction} · ${conds}` : faction;
+      showMapTooltip(btn, ext.name || "Extract", sub, "extract");
+    });
+    btn.addEventListener("pointerleave", hideMapTooltip);
+  });
+}
+
+function renderMapsLegend(data) {
+  const el = $("#maps-legend-panel");
+  if (!el) return;
+  if (!data) {
+    el.innerHTML = `<div class="legend-empty">${mapError ? esc(mapError) : "Loading legend…"}</div>`;
+    return;
+  }
+
+  const pins = visibleMapPins(data);
+  const unpinned = visibleMapUnpinned(data);
+  const extracts = visibleMapExtracts(data);
+
+  let pinsBody = "";
+  if (!mapShowQuests) {
+    pinsBody = `<div class="legend-empty">Quests layer is off.</div>`;
+  } else if (!pins.length) {
+    pinsBody = `<div class="legend-empty">${mapTraderFilter === "all" ? "No pinned quest objectives on this map." : `No pinned quests for ${esc(mapTraderFilter)}.`}</div>`;
+  } else {
+    pinsBody = pins.map((pin) => {
+      const key = mapPinKey(pin);
+      const sel = key === mapSelectedPinKey ? " is-selected" : "";
+      const color = mapTraderColor(pin.trader);
+      const objs = Array.isArray(pin.objectives) && pin.objectives.length > 1
+        ? `<ul class="legend-obj-list">${pin.objectives.map((o) => `<li>${esc(o.text || "")}</li>`).join("")}</ul>`
+        : (pin.objective_text ? `<div class="legend-obj-text">${esc(pin.objective_text)}</div>` : "");
+      const multiTag = pin.multi_map ? `<span class="legend-tag-row"><span class="legend-multi-tag">Multi-map</span></span>` : "";
+      return `<button type="button" class="legend-pin-row${sel}" data-pin-key="${esc(key)}">
+        <span class="legend-num" style="--pin-bg:${color}">${esc(pin.legend_number)}</span>
+        <span class="legend-pin-body">
+          <span class="legend-pin-top">
+            <span class="legend-quest-name">${esc(pin.quest_name || "")}</span>
+            <span class="legend-trader">${esc(pin.trader || "")}</span>
+          </span>
+          ${objs}
+          ${multiTag}
+        </span>
+      </button>`;
+    }).join("");
+  }
+
+  const unpinnedBody = unpinned.length
+    ? unpinned.map((u) => {
+        const objs = Array.isArray(u.objectives) && u.objectives.length
+          ? `<ul class="legend-obj-list">${u.objectives.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
+          : "";
+        const noteHtml = u.note ? `<div class="legend-note">${esc(u.note)}</div>` : "";
+        const multiTag = u.multi_map ? `<span class="legend-multi-tag">Multi-map</span>` : "";
+        return `<div class="legend-unpinned-row">
+          <span class="legend-pin-top">
+            <span class="legend-quest-name">${esc(u.quest_name || "")}</span>
+            <span class="legend-trader">${esc(u.trader || "")}</span>
+          </span>
+          <span class="legend-tag-row">
+            <span class="legend-reason-tag">${esc(u.reason_label || "No zone position data")}</span>
+            ${multiTag}
+          </span>
+          ${objs}
+          ${noteHtml}
+        </div>`;
+      }).join("")
+    : `<div class="legend-empty">${mapTraderFilter === "all" ? "All active quests on this map have zone pins." : `No text-only quests for ${esc(mapTraderFilter)}.`}</div>`;
+
+  let extractsSection = "";
+  if (mapShowExtracts) {
+    const extRows = extracts.length
+      ? extracts.map((ext) => {
+          const id = String(ext.id || ext.name || "");
+          const sel = id === mapSelectedExtractId ? " is-selected" : "";
+          const faction = String(ext.faction || "shared").toUpperCase();
+          const conds = Array.isArray(ext.conditions) && ext.conditions.length
+            ? `<div class="legend-extract-conds">${esc(ext.conditions.join(" · "))}</div>`
+            : "";
+          return `<button type="button" class="legend-extract-row${sel}" data-extract-id="${esc(id)}">
+            <span class="legend-extract-diamond" aria-hidden="true"></span>
+            <span class="legend-extract-body">
+              <div class="legend-extract-name">${esc(ext.name || "Extract")}</div>
+              ${conds}
+            </span>
+            <span class="legend-faction-pill">${esc(faction)}</span>
+          </button>`;
+        }).join("")
+      : `<div class="legend-empty">No extracts available for this map.</div>`;
+    extractsSection = `<section class="legend-section">
+      <div class="legend-head is-extract">
+        <span>Extracts</span>
+        <span class="num">${extracts.length}</span>
+      </div>
+      ${extRows}
+    </section>`;
+  }
+
+  const meta = data.metadata || {};
+  const metaParts = [];
+  if (meta.source) metaParts.push(meta.source);
+  if (meta.fetched_utc) metaParts.push(`fetched ${fmtAgo(meta.fetched_utc) || fmtTs(meta.fetched_utc)}`);
+
+  el.innerHTML = `<section class="legend-section">
+      <div class="legend-head">
+        <span>Pinned objectives</span>
+        <span class="num">${mapShowQuests ? pins.length : 0}</span>
+      </div>
+      ${pinsBody}
+    </section>
+    <section class="legend-section">
+      <div class="legend-head is-unpinned">
+        <span>Unpinned / Text-only</span>
+        <span class="num">${unpinned.length}</span>
+      </div>
+      <div class="legend-hint">Missing zone position data — shown here instead of guessing a pin.</div>
+      ${unpinnedBody}
+    </section>
+    ${extractsSection}
+    ${metaParts.length ? `<div class="legend-meta-foot">${esc(metaParts.join(" · "))}</div>` : ""}`;
+
+  el.querySelectorAll(".legend-pin-row").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectMapPin(btn.dataset.pinKey, { scrollLegend: false, centerMap: true, toggle: false });
+    });
+  });
+  el.querySelectorAll(".legend-extract-row").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectMapExtract(btn.dataset.extractId, { scrollLegend: false, centerMap: true, toggle: false });
+    });
+  });
+}
+
+function renderMapsContent(data) {
+  renderMapsFilters(data);
+  const headEl = $("#maps-stage-head");
+  const titleEl = $("#maps-title");
+  const metaEl = $("#maps-meta");
+  const imgEl = $("#map-base-img");
+  const emptyEl = $("#map-empty-state");
+
+  if (!data) {
+    if (titleEl) titleEl.textContent = mapSelectedId ? mapSelectedId.replace(/-/g, " ") : "Maps";
+    if (metaEl) metaEl.textContent = "";
+    if (imgEl) imgEl.classList.add("hidden");
+    if (emptyEl) {
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = mapError || (mapLoadingId ? "Loading map data…" : "Select a map to view.");
+    }
+    const markersEl = $("#map-markers-layer");
+    if (markersEl) markersEl.innerHTML = "";
+    renderMapsLegend(null);
+    return;
+  }
+
+  const info = data.map || {};
+  const mapName = String(info.name || mapSelectedId || "Map");
+  if (headEl) headEl.setAttribute("style", mapAccentStyle(mapName));
+  if (titleEl) titleEl.textContent = mapName;
+
+  const visPins = visibleMapPins(data);
+  const visUnpinned = visibleMapUnpinned(data);
+  const metaParts = [];
+  if (mapShowQuests) metaParts.push(`${visPins.length} ${visPins.length === 1 ? "pin" : "pins"}`);
+  else metaParts.push("quests hidden");
+  if (visUnpinned.length) metaParts.push(`${visUnpinned.length} text-only`);
+  if (mapShowExtracts) metaParts.push(`${visibleMapExtracts(data).length} extracts`);
+  if (mapTraderFilter !== "all") metaParts.push(mapTraderFilter);
+  if (metaEl) metaEl.textContent = metaParts.join(" · ");
+
+  const aspect = Number(info.aspect_ratio) > 0
+    ? Number(info.aspect_ratio)
+    : (Number(info.width) > 0 && Number(info.height) > 0 ? Number(info.width) / Number(info.height) : 1.03674);
+  const baseW = 1000;
+  const baseH = Math.round(baseW / aspect);
+  const sizeChanged = mapViewState.baseW !== baseW || mapViewState.baseH !== baseH;
+  mapViewState.baseW = baseW;
+  mapViewState.baseH = baseH;
+
+  const imgUrl = safeAssetUrl(info.image_url);
+  if (imgEl && imgUrl) {
+    imgEl.alt = `${mapName} top-down map`;
+    imgEl.classList.remove("hidden");
+    if (mapLoadedImageUrl !== imgUrl) {
+      mapLoadedImageUrl = imgUrl;
+      imgEl.src = imgUrl;
+    }
+    if (emptyEl) emptyEl.classList.add("hidden");
+  } else {
+    if (imgEl) imgEl.classList.add("hidden");
+    if (emptyEl) {
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = "Base map image unavailable.";
+    }
+  }
+
+  renderMapMarkersAndLabels(data);
+  renderMapsLegend(data);
+
+  if (!mapViewState.fitted || sizeChanged) {
+    requestAnimationFrame(() => fitMapToViewport(false));
+  } else {
+    applyMapTransform(false);
+  }
+}
+
+function renderMaps() {
+  wireMapViewportOnce();
+  renderMapsSelector();
+  renderMapsContent(currentMapData());
+}
+
 // ---------- Global wiring ----------
 document.addEventListener("click", (e) => {
   if (openStateKey && !e.target.closest(".state-picker")) {
@@ -2399,6 +3193,8 @@ document.querySelectorAll(".tb-nav button").forEach((b) => {
     renderTopBar();
     if (activeView === "session") {
       fetchCaptureStatus();
+    } else if (activeView === "maps") {
+      ensureMapsLoaded();
     }
     syncCapturePolling();
   });
@@ -2460,6 +3256,12 @@ $("#refresh").addEventListener("click", async () => {
     }
     showError("");
     render();
+    if (activeView === "maps") {
+      ensureMapsLoaded(true);
+    } else {
+      mapsListLoaded = false;
+      mapDataCache.clear();
+    }
     syncCapturePolling();
   } catch (err) {
     showError(`Refresh failed: ${err.message}`);

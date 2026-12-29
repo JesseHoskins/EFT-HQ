@@ -12,7 +12,7 @@ const MAX_MANUAL_KEY_LEN: usize = 128;
 const MAX_MANUAL_NOTE_LEN: usize = 1000;
 
 use crate::capture::CaptureController;
-use crate::meta::Meta;
+use crate::meta::{MapsMeta, Meta};
 use crate::scoring::Anchors;
 use crate::state::{self, Config};
 use crate::timeutil;
@@ -46,6 +46,12 @@ fn embedded_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/assets/maps/the-lab.webp" => include_bytes!("../ui/assets/maps/the-lab.webp"),
         "/assets/maps/the-labyrinth.webp" => include_bytes!("../ui/assets/maps/the-labyrinth.webp"),
         "/assets/maps/woods.webp" => include_bytes!("../ui/assets/maps/woods.webp"),
+        "/assets/maps/woods-topdown.svg" => {
+            return Some((
+                "image/svg+xml; charset=utf-8",
+                include_bytes!("../ui/assets/maps/woods-topdown.svg"),
+            ));
+        }
         _ => return None,
     };
     Some(("image/webp", bytes))
@@ -422,6 +428,17 @@ fn read_json_body(req: &mut tiny_http::Request) -> Result<Value, (u16, String)> 
     serde_json::from_slice::<Value>(&body).map_err(|e| (400, e.to_string()))
 }
 
+fn query_param(raw_url: &str, key: &str) -> Option<String> {
+    let qs = raw_url.split_once('?')?.1;
+    for pair in qs.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 pub fn serve(cfg: Config) -> Result<(), String> {
     let addr = format!("127.0.0.1:{}", cfg.port);
     let server = Server::http(&addr).map_err(|e| format!("bind {} failed: {}", addr, e))?;
@@ -430,7 +447,8 @@ pub fn serve(cfg: Config) -> Result<(), String> {
     println!("eft-hq serving on http://{} (data: {})", addr, cfg.data_dir.display());
     for mut req in server.incoming_requests() {
         let method = req.method().clone();
-        let url = req.url().split('?').next().unwrap_or("/").to_string();
+        let raw_url = req.url().to_string();
+        let url = raw_url.split('?').next().unwrap_or("/").to_string();
         if method == Method::Post && url == "/api/shutdown" {
             let _ = req.respond(json_response(200, &json!({ "ok": true })));
             break;
@@ -443,6 +461,26 @@ pub fn serve(cfg: Config) -> Result<(), String> {
             (Method::Get, "/app.js") => text_response(200, "text/javascript; charset=utf-8", JS),
             (Method::Get, "/api/snapshot") => {
                 json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture))
+            }
+            (Method::Get, "/api/maps") => {
+                let maps = MapsMeta::load(&cfg.data_dir);
+                json_response(200, &maps.list_maps(&current_snapshot(&cfg)))
+            }
+            (Method::Get, "/api/map") => {
+                let map_id = query_param(&raw_url, "id").unwrap_or_else(|| "woods".to_string());
+                let maps = MapsMeta::load(&cfg.data_dir);
+                match maps.build_map_view(&map_id, &current_snapshot(&cfg)) {
+                    Some(v) => json_response(200, &v),
+                    None => json_response(404, &json!({ "error": "unknown map" })),
+                }
+            }
+            (Method::Get, p) if p.starts_with("/api/maps/") => {
+                let map_id = p.trim_start_matches("/api/maps/");
+                let maps = MapsMeta::load(&cfg.data_dir);
+                match maps.build_map_view(map_id, &current_snapshot(&cfg)) {
+                    Some(v) => json_response(200, &v),
+                    None => json_response(404, &json!({ "error": "unknown map" })),
+                }
             }
             (Method::Get, "/api/capture") => match serde_json::to_value(capture.status()) {
                 Ok(v) => json_response(200, &v),

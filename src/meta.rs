@@ -808,6 +808,516 @@ impl Meta {
     }
 }
 
+// ---------- maps-meta.json (per-map quest view) ----------
+
+const EMBEDDED_MAPS_META: &[u8] = include_bytes!("../data/maps-meta.json");
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapLabel {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapExtract {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub faction: String,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub conditions: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapPosition {
+    #[serde(default)]
+    pub zone_id: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapObjectiveMeta {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "type", default)]
+    pub obj_type: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub positions: Vec<MapPosition>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapTaskMeta {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub trader: Option<String>,
+    #[serde(default)]
+    pub primary_map: bool,
+    #[serde(default)]
+    pub objectives: Vec<MapObjectiveMeta>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapMeta {
+    pub id: String,
+    #[serde(default)]
+    pub tarkov_id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub available: bool,
+    #[serde(default)]
+    pub image_url: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub aspect_ratio: f64,
+    #[serde(default)]
+    pub coordinate_rotation: f64,
+    #[serde(default)]
+    pub labels: Vec<MapLabel>,
+    #[serde(default)]
+    pub extracts: Vec<MapExtract>,
+    #[serde(default)]
+    pub tasks: HashMap<String, MapTaskMeta>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct MapsMeta {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub fetched_utc: Option<String>,
+    #[serde(default)]
+    pub maps: BTreeMap<String, MapMeta>,
+}
+
+impl MapsMeta {
+    pub fn parse_json(bytes: &[u8]) -> Result<MapsMeta, String> {
+        serde_json::from_slice::<MapsMeta>(bytes).map_err(|e| e.to_string())
+    }
+
+    pub fn load_from_file(path: &Path) -> MapsMeta {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| Self::parse_json(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Prefer runtime `data_dir/maps-meta.json` so refreshed tarkov.dev data
+    /// takes effect with zero rebuild; fall back to the bundled snapshot.
+    pub fn load(data_dir: &Path) -> MapsMeta {
+        let disk = data_dir.join("maps-meta.json");
+        if let Ok(b) = std::fs::read(&disk) {
+            if let Ok(m) = Self::parse_json(&b) {
+                if !m.maps.is_empty() {
+                    return m;
+                }
+            }
+        }
+        Self::parse_json(EMBEDDED_MAPS_META).unwrap_or_default()
+    }
+
+    fn find_map(&self, map_id: &str) -> Option<&MapMeta> {
+        let needle = map_id.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        self.maps
+            .get(&needle)
+            .or_else(|| self.maps.values().find(|m| m.id.eq_ignore_ascii_case(&needle)))
+    }
+
+    pub fn list_maps(&self, snapshot: &serde_json::Value) -> serde_json::Value {
+        let mut entries: Vec<serde_json::Value> = Vec::with_capacity(self.maps.len());
+        let mut map_list: Vec<&MapMeta> = self.maps.values().collect();
+        map_list.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+        for m in map_list {
+            let (active_q, pin_cnt, unpinned_cnt) = if let Some(view) = self.build_map_view(&m.id, snapshot) {
+                let md = view.get("metadata");
+                (
+                    md.and_then(|x| x.get("active_quest_count")).and_then(|x| x.as_u64()).unwrap_or(0),
+                    md.and_then(|x| x.get("pin_count")).and_then(|x| x.as_u64()).unwrap_or(0),
+                    md.and_then(|x| x.get("unpinned_quest_count")).and_then(|x| x.as_u64()).unwrap_or(0),
+                )
+            } else {
+                (0, 0, 0)
+            };
+            entries.push(serde_json::json!({
+                "id": m.id,
+                "name": m.name,
+                "available": m.available,
+                "image_url": m.image_url,
+                "width": m.width,
+                "height": m.height,
+                "aspect_ratio": m.aspect_ratio,
+                "extract_count": m.extracts.len(),
+                "active_quest_count": active_q,
+                "pinned_count": pin_cnt,
+                "unpinned_count": unpinned_cnt,
+            }));
+        }
+        let default_map = if self.maps.contains_key("woods") {
+            Some("woods")
+        } else {
+            entries
+                .first()
+                .and_then(|v| v.get("id"))
+                .and_then(|v| v.as_str())
+        };
+        serde_json::json!({
+            "default_map": default_map,
+            "maps": entries,
+        })
+    }
+
+    pub fn build_map_view(
+        &self,
+        map_id: &str,
+        snapshot: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let map = self.find_map(map_id)?;
+
+        // Build normalized-name fallback lookup only for non-ID keys.
+        let mut task_by_norm_name: HashMap<String, (&str, &MapTaskMeta)> = HashMap::new();
+        for (tid, tmeta) in &map.tasks {
+            let norm = normalize_quest_name(&tmeta.name);
+            if !norm.is_empty() {
+                task_by_norm_name.entry(norm).or_insert((tid.as_str(), tmeta));
+            }
+        }
+
+        struct PinGroup {
+            quest_id: String,
+            quest_name: String,
+            trader: String,
+            trader_slug: String,
+            zone_id: String,
+            x: f64,
+            y: f64,
+            objectives: Vec<(String, String, String)>, // (id, type, text)
+            multi_map: bool,
+        }
+
+        struct UnpinnedEntry {
+            quest_id: String,
+            quest_name: String,
+            trader: String,
+            trader_slug: String,
+            objectives: Vec<String>,
+            note: Option<String>,
+            multi_map: bool,
+        }
+
+        let mut pins: Vec<PinGroup> = Vec::new();
+        let mut unpinned: Vec<UnpinnedEntry> = Vec::new();
+        let mut pinned_quest_count: usize = 0;
+        let mut traders_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+        let quests = snapshot
+            .get("quests")
+            .and_then(|v| v.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+
+        for q in quests {
+            if q.get("state").and_then(|v| v.as_str()) != Some("active") {
+                continue;
+            }
+            let qid = q
+                .get("id")
+                .and_then(|v| v.as_str())
+                .or_else(|| q.get("key").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            if qid.is_empty() {
+                continue;
+            }
+            let q_name = q
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(qid)
+                .to_string();
+            let q_map = q.get("map").and_then(|v| v.as_str()).unwrap_or("");
+            let q_map_matches = q_map.eq_ignore_ascii_case(&map.name)
+                || q_map.eq_ignore_ascii_case(&map.id);
+
+            let task_opt: Option<&MapTaskMeta> = map.tasks.get(qid).or_else(|| {
+                if !crate::parser::is_24hex(qid) {
+                    task_by_norm_name
+                        .get(&normalize_quest_name(&q_name))
+                        .map(|(_, t)| *t)
+                } else {
+                    None
+                }
+            });
+
+            if !q_map_matches && task_opt.is_none() {
+                continue;
+            }
+
+            let trader = q
+                .get("trader")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| task_opt.and_then(|t| t.trader.as_deref()))
+                .unwrap_or("Unknown")
+                .to_string();
+            let trader_slug = slugify(&trader);
+            if trader != "Unknown" {
+                traders_set.insert(trader.clone());
+            }
+            let multi_map = task_opt.map(|t| !t.primary_map).unwrap_or(false);
+
+            // Group positions by unique (rounded x, rounded y) within this quest.
+            let mut groups: Vec<PinGroup> = Vec::new();
+            let mut group_idx_by_key: HashMap<(i64, i64), usize> = HashMap::new();
+            if let Some(tmeta) = task_opt {
+                for obj in &tmeta.objectives {
+                    for pos in &obj.positions {
+                        if !pos.x.is_finite() || !pos.y.is_finite() {
+                            continue;
+                        }
+                        let x = pos.x.clamp(0.0, 1.0);
+                        let y = pos.y.clamp(0.0, 1.0);
+                        let key = ((x * 10_000.0).round() as i64, (y * 10_000.0).round() as i64);
+                        let idx = if let Some(&existing) = group_idx_by_key.get(&key) {
+                            existing
+                        } else {
+                            let i = groups.len();
+                            group_idx_by_key.insert(key, i);
+                            groups.push(PinGroup {
+                                quest_id: qid.to_string(),
+                                quest_name: q_name.clone(),
+                                trader: trader.clone(),
+                                trader_slug: trader_slug.clone(),
+                                zone_id: pos.zone_id.clone(),
+                                x,
+                                y,
+                                objectives: Vec::new(),
+                                multi_map,
+                            });
+                            i
+                        };
+                        let g = &mut groups[idx];
+                        if g.zone_id.is_empty() && !pos.zone_id.is_empty() {
+                            g.zone_id = pos.zone_id.clone();
+                        }
+                        let already = g.objectives.iter().any(|(oid, _, otext)| {
+                            if !obj.id.is_empty() && !oid.is_empty() {
+                                oid == &obj.id
+                            } else {
+                                otext == &obj.text
+                            }
+                        });
+                        if !already {
+                            g.objectives.push((
+                                obj.id.clone(),
+                                obj.obj_type.clone(),
+                                obj.text.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            if !groups.is_empty() {
+                pinned_quest_count += 1;
+                pins.extend(groups);
+            } else {
+                let mut obj_texts: Vec<String> = q
+                    .get("objectives")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str())
+                            .map(|s| s.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if obj_texts.is_empty() {
+                    if let Some(tmeta) = task_opt {
+                        obj_texts = tmeta
+                            .objectives
+                            .iter()
+                            .filter(|o| !o.text.trim().is_empty())
+                            .map(|o| o.text.clone())
+                            .collect();
+                    }
+                }
+                let note = q
+                    .get("note")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string());
+                unpinned.push(UnpinnedEntry {
+                    quest_id: qid.to_string(),
+                    quest_name: q_name,
+                    trader,
+                    trader_slug,
+                    objectives: obj_texts,
+                    note,
+                    multi_map,
+                });
+            }
+        }
+
+        pins.sort_by(|a, b| {
+            a.trader
+                .to_ascii_lowercase()
+                .cmp(&b.trader.to_ascii_lowercase())
+                .then_with(|| {
+                    a.quest_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.quest_name.to_ascii_lowercase())
+                })
+                .then_with(|| a.y.total_cmp(&b.y))
+                .then_with(|| a.x.total_cmp(&b.x))
+        });
+
+        unpinned.sort_by(|a, b| {
+            a.trader
+                .to_ascii_lowercase()
+                .cmp(&b.trader.to_ascii_lowercase())
+                .then_with(|| {
+                    a.quest_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.quest_name.to_ascii_lowercase())
+                })
+        });
+
+        let pin_json: Vec<serde_json::Value> = pins
+            .into_iter()
+            .enumerate()
+            .map(|(idx, p)| {
+                let first_id = p
+                    .objectives
+                    .first()
+                    .map(|o| o.0.as_str())
+                    .unwrap_or("");
+                let first_text = p
+                    .objectives
+                    .first()
+                    .map(|o| o.2.as_str())
+                    .unwrap_or("");
+                let objs_json: Vec<serde_json::Value> = p
+                    .objectives
+                    .iter()
+                    .map(|(oid, otype, otext)| {
+                        serde_json::json!({
+                            "id": oid,
+                            "type": otype,
+                            "text": otext,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "legend_number": idx + 1,
+                    "quest_id": p.quest_id,
+                    "quest_name": p.quest_name,
+                    "trader": p.trader,
+                    "trader_slug": p.trader_slug,
+                    "zone_id": p.zone_id,
+                    "x": p.x,
+                    "y": p.y,
+                    "objective_id": first_id,
+                    "objective_text": first_text,
+                    "objectives": objs_json,
+                    "multi_map": p.multi_map,
+                })
+            })
+            .collect();
+
+        let unpinned_json: Vec<serde_json::Value> = unpinned
+            .into_iter()
+            .map(|u| {
+                serde_json::json!({
+                    "quest_id": u.quest_id,
+                    "quest_name": u.quest_name,
+                    "trader": u.trader,
+                    "trader_slug": u.trader_slug,
+                    "reason": "no_zone_data",
+                    "reason_label": "No zone position data",
+                    "objectives": u.objectives,
+                    "note": u.note,
+                    "multi_map": u.multi_map,
+                })
+            })
+            .collect();
+
+        let extracts_json: Vec<serde_json::Value> = map
+            .extracts
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "id": e.id,
+                    "name": e.name,
+                    "faction": e.faction,
+                    "x": e.x.clamp(0.0, 1.0),
+                    "y": e.y.clamp(0.0, 1.0),
+                    "conditions": e.conditions,
+                })
+            })
+            .collect();
+
+        let labels_json: Vec<serde_json::Value> = map
+            .labels
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "text": l.text,
+                    "x": l.x.clamp(0.0, 1.0),
+                    "y": l.y.clamp(0.0, 1.0),
+                })
+            })
+            .collect();
+
+        let pin_count = pin_json.len();
+        let unpinned_count = unpinned_json.len();
+        let active_quest_count = pinned_quest_count + unpinned_count;
+        let extract_count = extracts_json.len();
+        let traders: Vec<String> = traders_set.into_iter().collect();
+
+        Some(serde_json::json!({
+            "map": {
+                "id": map.id,
+                "tarkov_id": map.tarkov_id,
+                "name": map.name,
+                "available": map.available,
+                "image_url": map.image_url,
+                "width": map.width,
+                "height": map.height,
+                "aspect_ratio": map.aspect_ratio,
+                "coordinate_rotation": map.coordinate_rotation,
+            },
+            "labels": labels_json,
+            "pins": pin_json,
+            "unpinned": unpinned_json,
+            "extracts": extracts_json,
+            "traders": traders,
+            "metadata": {
+                "source": self.source,
+                "fetched_utc": self.fetched_utc,
+                "active_quest_count": active_quest_count,
+                "pinned_quest_count": pinned_quest_count,
+                "pin_count": pin_count,
+                "unpinned_quest_count": unpinned_count,
+                "extract_count": extract_count,
+            },
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1098,5 +1608,192 @@ mod tests {
         assert_eq!(meta.find_hideout_station("heating").unwrap().id, "st-heating");
         assert_eq!(meta.find_hideout_station("VENTS").unwrap().id, "st-vents");
         assert!(meta.find_hideout_station("nonexistent").is_none());
+    }
+
+    #[test]
+    fn maps_meta_woods_fixture_pins_unpinned_and_extracts() {
+        let raw = std::fs::read("tests/fixtures/woods_map_fixture.json").unwrap();
+        let maps = MapsMeta::parse_json(&raw).unwrap();
+        assert!(maps.build_map_view("nonexistent", &serde_json::json!({})).is_none());
+
+        let snapshot = serde_json::json!({
+            "quests": [
+                {
+                    "id": "5ae449b386f77446d8741719",
+                    "name": "Gratitude",
+                    "trader": "Ragman",
+                    "map": "Woods",
+                    "state": "active"
+                },
+                {
+                    "id": "5d25b6be86f77444001e1b89",
+                    "name": "The Survivalist Path - Thrifty",
+                    "trader": "Jaeger",
+                    "map": "Woods",
+                    "state": "active"
+                },
+                {
+                    "id": "5b4794cb86f774598100d5d4",
+                    "name": "Metal Birds",
+                    "trader": "Peacekeeper",
+                    "map": "Woods",
+                    "state": "active"
+                },
+                {
+                    "id": "669fa38fad7f1eac2607ed46",
+                    "name": "One Less Loose End",
+                    "trader": "Peacekeeper",
+                    "state": "active"
+                },
+                {
+                    "id": "63a5cf262964a7488f5243ce",
+                    "name": "Power of Persuasion",
+                    "trader": "Prapor",
+                    "state": "active"
+                },
+                {
+                    "id": "6b13eec0a832ab56bd9466c3",
+                    "name": "Rerouting…",
+                    "trader": "Peacekeeper",
+                    "map": "Woods",
+                    "state": "active",
+                    "objectives": ["Obtain the UNTAR mobile unit intelligence on Woods"]
+                },
+                {
+                    "id": "59675d6c86f7740a842fc482",
+                    "name": "Ice Cream Cones",
+                    "trader": "Prapor",
+                    "map": "Woods",
+                    "state": "completed"
+                }
+            ]
+        });
+
+        let view = maps.build_map_view("woods", &snapshot).unwrap();
+        assert_eq!(view["map"]["id"], "woods");
+        assert_eq!(view["map"]["image_url"], "/assets/maps/woods-topdown.svg");
+
+        let pins = view["pins"].as_array().unwrap();
+        // Thrifty (2 bunkers) + Metal Birds (2 plocs) + One Less Loose End (1) + Gratitude (1 grouped) = 6 pins
+        assert_eq!(pins.len(), 6);
+        for (i, p) in pins.iter().enumerate() {
+            assert_eq!(p["legend_number"], i + 1);
+            let x = p["x"].as_f64().unwrap();
+            let y = p["y"].as_f64().unwrap();
+            assert!((0.0..=1.0).contains(&x), "pin x out of range: {x}");
+            assert!((0.0..=1.0).contains(&y), "pin y out of range: {y}");
+        }
+
+        // Gratitude groups both sawmill-dock objectives into a single pin
+        let grat: Vec<_> = pins.iter().filter(|p| p["quest_name"] == "Gratitude").collect();
+        assert_eq!(grat.len(), 1);
+        assert_eq!(grat[0]["objectives"].as_array().unwrap().len(), 2);
+
+        // One Less Loose End is flagged multi_map
+        let olle = pins.iter().find(|p| p["quest_name"] == "One Less Loose End").unwrap();
+        assert_eq!(olle["multi_map"], true);
+
+        // Unpinned contains Power of Persuasion (empty zones) and Season 2 Rerouting (missing from tarkov.dev)
+        let unpinned = view["unpinned"].as_array().unwrap();
+        assert_eq!(unpinned.len(), 2);
+        let unpinned_names: Vec<_> = unpinned
+            .iter()
+            .map(|u| u["quest_name"].as_str().unwrap())
+            .collect();
+        assert!(unpinned_names.contains(&"Power of Persuasion"));
+        assert!(unpinned_names.contains(&"Rerouting…"));
+        assert!(unpinned.iter().all(|u| u["reason"] == "no_zone_data"));
+
+        // Extracts preserve faction + data-backed conditions and stay in [0..1]
+        let extracts = view["extracts"].as_array().unwrap();
+        assert_eq!(extracts.len(), 7);
+        for e in extracts {
+            let x = e["x"].as_f64().unwrap();
+            let y = e["y"].as_f64().unwrap();
+            assert!((0.0..=1.0).contains(&x));
+            assert!((0.0..=1.0).contains(&y));
+        }
+        let bridge = extracts
+            .iter()
+            .find(|e| e["name"] == "Friendship Bridge (Co-Op)")
+            .unwrap();
+        assert_eq!(bridge["faction"], "shared");
+        assert!(bridge["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "Co-op"));
+        let mine = extracts
+            .iter()
+            .find(|e| e["name"] == "Railway Bridge to Tarkov")
+            .unwrap();
+        assert!(mine["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.as_str().unwrap_or("").contains("Minefield map")));
+
+        let md = &view["metadata"];
+        assert_eq!(md["active_quest_count"], 6);
+        assert_eq!(md["pinned_quest_count"], 4);
+        assert_eq!(md["pin_count"], 6);
+        assert_eq!(md["unpinned_quest_count"], 2);
+        assert_eq!(md["extract_count"], 7);
+
+        let list = maps.list_maps(&snapshot);
+        assert_eq!(list["default_map"], "woods");
+        assert_eq!(list["maps"][0]["pinned_count"], 6);
+        assert_eq!(list["maps"][0]["unpinned_count"], 2);
+    }
+
+    #[test]
+    fn maps_meta_picks_up_new_positions_from_disk_with_no_code_change() {
+        let dir = TestDir::new("maps-disk");
+        let mut val: serde_json::Value =
+            serde_json::from_slice(&std::fs::read("tests/fixtures/woods_map_fixture.json").unwrap())
+                .unwrap();
+        val["maps"]["woods"]["tasks"]["6b13eec0a832ab56bd9466c3"] = serde_json::json!({
+            "name": "Rerouting…",
+            "trader": "Peacekeeper",
+            "primary_map": true,
+            "objectives": [{
+                "id": "rerouting-obj-1",
+                "type": "findQuestItem",
+                "text": "Obtain the UNTAR mobile unit intelligence on Woods",
+                "positions": [{ "zone_id": "untar_suv", "x": 0.30, "y": 0.25 }]
+            }]
+        });
+        std::fs::write(
+            dir.0.join("maps-meta.json"),
+            serde_json::to_vec(&val).unwrap(),
+        )
+        .unwrap();
+
+        let maps = MapsMeta::load(&dir.0);
+        let snapshot = serde_json::json!({
+            "quests": [{
+                "id": "6b13eec0a832ab56bd9466c3",
+                "name": "Rerouting…",
+                "trader": "Peacekeeper",
+                "map": "Woods",
+                "state": "active"
+            }]
+        });
+        let view = maps.build_map_view("woods", &snapshot).unwrap();
+        assert_eq!(view["pins"].as_array().unwrap().len(), 1);
+        assert_eq!(view["unpinned"].as_array().unwrap().len(), 0);
+        assert_eq!(view["pins"][0]["quest_name"], "Rerouting…");
+    }
+
+    #[test]
+    fn maps_meta_embedded_woods_bundle_parses_cleanly() {
+        let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
+        let view = maps
+            .build_map_view("woods", &serde_json::json!({ "quests": [] }))
+            .unwrap();
+        assert_eq!(view["map"]["id"], "woods");
+        assert!(view["extracts"].as_array().unwrap().len() >= 15);
+        assert!(view["pins"].as_array().unwrap().is_empty());
+        assert!(view["unpinned"].as_array().unwrap().is_empty());
     }
 }

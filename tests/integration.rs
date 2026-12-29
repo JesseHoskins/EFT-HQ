@@ -3293,3 +3293,157 @@ fn v21_hideout_e2e_patch_update_safety_and_item_check() {
     let manual_bytes_post = fs::read(app_dir.join("data/manual.json")).unwrap();
     assert_eq!(manual_bytes_post, manual_bytes_pre, "simulated update altered manual.json!");
 }
+
+#[test]
+fn v22_maps_woods_endpoint_end_to_end() {
+    let root = tmpdir("v22_maps");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&data).unwrap();
+
+    // Load the real captured Woods fixture as runtime data_dir/maps-meta.json.
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/woods_map_fixture.json");
+    fs::copy(&fixture_path, data.join("maps-meta.json")).unwrap();
+
+    // Fixture snapshot with pinned, multi-pin, grouped, multi-map, unpinned/text-only, and completed quests.
+    let snapshot = serde_json::json!({
+        "v": 1,
+        "quests": [
+            { "id": "5ae449b386f77446d8741719", "name": "Gratitude", "trader": "Ragman", "map": "Woods", "state": "active" },
+            { "id": "5d25b6be86f77444001e1b89", "name": "The Survivalist Path - Thrifty", "trader": "Jaeger", "map": "Woods", "state": "active" },
+            { "id": "669fa38fad7f1eac2607ed46", "name": "One Less Loose End", "trader": "Peacekeeper", "map": "Customs", "state": "active" },
+            { "id": "63a5cf262964a7488f5243ce", "name": "Power of Persuasion", "trader": "Prapor", "map": "Woods", "state": "active" },
+            {
+                "id": "6b13eec0a832ab56bd9466c3",
+                "name": "Rerouting…",
+                "trader": "Peacekeeper",
+                "map": "Woods",
+                "state": "active",
+                "objectives": ["Check the seasonal route on Woods"]
+            },
+            { "id": "5b4794cb86f774598100d5d4", "name": "Metal Birds", "trader": "Peacekeeper", "map": "Woods", "state": "completed" }
+        ]
+    });
+    fs::write(data.join("snapshot.json"), serde_json::to_vec(&snapshot).unwrap()).unwrap();
+
+    let port = 47999u16;
+    let child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = KillOnDrop(child);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/maps", None)) {
+            Ok((200, _)) => break,
+            _ => {
+                assert!(Instant::now() < deadline, "server did not start in time");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    // 1. GET /api/maps lists Woods as default available map with accurate counts.
+    let (st_list, body_list) = http(port, "GET", "/api/maps", None);
+    assert_eq!(st_list, 200);
+    let list_json: Value = serde_json::from_str(&body_list).unwrap();
+    assert_eq!(list_json["default_map"], "woods");
+    let maps = list_json["maps"].as_array().unwrap();
+    assert_eq!(maps.len(), 1);
+    assert_eq!(maps[0]["id"], "woods");
+    assert_eq!(maps[0]["available"], true);
+    assert_eq!(maps[0]["image_url"], "/assets/maps/woods-topdown.svg");
+    assert_eq!(maps[0]["active_quest_count"], 5);
+    assert_eq!(maps[0]["pinned_count"], 4); // Thrifty (2) + One Less Loose End (1) + Gratitude (1)
+    assert_eq!(maps[0]["unpinned_count"], 2); // Power of Persuasion + Rerouting…
+    assert_eq!(maps[0]["extract_count"], 7);
+
+    // 2. GET /api/map?id=woods and alias /api/maps/woods return matching contract.
+    let (st_map, body_map) = http(port, "GET", "/api/map?id=woods", None);
+    assert_eq!(st_map, 200);
+    let (st_alias, body_alias) = http(port, "GET", "/api/maps/woods", None);
+    assert_eq!(st_alias, 200);
+    assert_eq!(body_map, body_alias);
+
+    let view: Value = serde_json::from_str(&body_map).unwrap();
+    assert_eq!(view["map"]["id"], "woods");
+    assert_eq!(view["map"]["image_url"], "/assets/maps/woods-topdown.svg");
+    assert_eq!(view["metadata"]["pinned_quest_count"], 3);
+    assert_eq!(view["metadata"]["pin_count"], 4);
+    assert_eq!(view["metadata"]["unpinned_quest_count"], 2);
+    assert_eq!(view["metadata"]["extract_count"], 7);
+
+    let pins = view["pins"].as_array().unwrap();
+    assert_eq!(pins.len(), 4);
+    for (idx, p) in pins.iter().enumerate() {
+        assert_eq!(p["legend_number"], (idx + 1) as u64);
+        let x = p["x"].as_f64().unwrap();
+        let y = p["y"].as_f64().unwrap();
+        assert!(x.is_finite() && (0.0..=1.0).contains(&x), "pin x out of bounds: {}", x);
+        assert!(y.is_finite() && (0.0..=1.0).contains(&y), "pin y out of bounds: {}", y);
+        assert_ne!(p["quest_name"], "Metal Birds", "completed quest must not appear");
+    }
+    // Gratitude groups both Sawmill Docks objectives into one pin.
+    let grat = pins.iter().find(|p| p["quest_name"] == "Gratitude").unwrap();
+    assert_eq!(grat["objectives"].as_array().unwrap().len(), 2);
+    // One Less Loose End appears as multi-map pin.
+    let olle = pins.iter().find(|p| p["quest_name"] == "One Less Loose End").unwrap();
+    assert_eq!(olle["multi_map"], true);
+
+    // Unpinned quests carry explicit no_zone_data reason and NO guessed coordinates.
+    let unpinned = view["unpinned"].as_array().unwrap();
+    assert_eq!(unpinned.len(), 2);
+    for u in unpinned {
+        assert_eq!(u["reason"], "no_zone_data");
+        assert!(u.get("x").is_none(), "unpinned quest must not carry guessed x");
+        assert!(u.get("y").is_none(), "unpinned quest must not carry guessed y");
+    }
+    assert!(unpinned.iter().any(|u| u["quest_name"] == "Power of Persuasion"));
+    assert!(unpinned.iter().any(|u| u["quest_name"] == "Rerouting…"));
+
+    // Extracts present with bounded normalized coords and conditions.
+    let extracts = view["extracts"].as_array().unwrap();
+    assert_eq!(extracts.len(), 7);
+    for e in extracts {
+        let x = e["x"].as_f64().unwrap();
+        let y = e["y"].as_f64().unwrap();
+        assert!(x.is_finite() && (0.0..=1.0).contains(&x));
+        assert!(y.is_finite() && (0.0..=1.0).contains(&y));
+        assert!(matches!(e["faction"].as_str(), Some("pmc" | "scav" | "shared")));
+    }
+    assert!(extracts.iter().any(|e| e["name"] == "ZB-014"));
+
+    // 3. Unknown map returns 404 JSON error.
+    let (st_404, body_404) = http(port, "GET", "/api/map?id=nonexistent", None);
+    assert_eq!(st_404, 404);
+    let err_json: Value = serde_json::from_str(&body_404).unwrap();
+    assert_eq!(err_json["error"], "unknown map");
+
+    // 4. Embedded top-down SVG base map is served with image/svg+xml MIME.
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(b"GET /assets/maps/woods-topdown.svg HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut svg_buf = Vec::new();
+    s.read_to_end(&mut svg_buf).unwrap();
+    let head_end = svg_buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&svg_buf[..head_end]);
+    let svg_body = String::from_utf8_lossy(&svg_buf[head_end + 4..]);
+    assert!(head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200"), "unexpected svg status: {}", head);
+    assert!(head.to_ascii_lowercase().contains("image/svg+xml"), "unexpected svg content-type: {}", head);
+    assert!(svg_body.contains("<svg"), "svg response missing <svg root");
+
+    let (sh_st, _) = http(port, "POST", "/api/shutdown", None);
+    assert_eq!(sh_st, 200);
+}

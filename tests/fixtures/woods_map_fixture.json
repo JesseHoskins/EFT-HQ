@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "source": "json.tarkov.dev/pvp-season",
+  "fetched_utc": "2026-12-29T18:14:38Z",
+  "maps": {
+    "woods": {
+      "id": "woods",
+      "tarkov_id": "5704e3c2d2720bac5b8b4567",
+      "name": "Woods",
+      "available": true,
+      "image_url": "/assets/maps/woods-topdown.svg",
+      "width": 1473,
+      "height": 1421,
+      "aspect_ratio": 1.03674,
+      "coordinate_rotation": 180,
+      "labels": [
+        {
+          "text": "Sawmill",
+          "x": 0.45203,
+          "y": 0.67183
+        },
+        {
+          "text": "Scav Town",
+          "x": 0.80384,
+          "y": 0.38643
+        },
+        {
+          "text": "Old Sawmill",
+          "x": 0.82658,
+          "y": 0.51917
+        },
+        {
+          "text": "Cultist Village",
+          "x": 0.51599,
+          "y": 0.17257
+        }
+      ],
+      "extracts": [
+        {
+          "id": "d71465c84357271657810c0395fd1e69b7636e4a",
+          "name": "Power Line Passage (Flare)",
+          "faction": "pmc",
+          "x": 0.05118,
+          "y": 0.61117,
+          "conditions": [
+            "Flare"
+          ]
+        },
+        {
+          "id": "5c838439af24f720bd7b8b6abcb2ded710bcaba0",
+          "name": "Railway Bridge to Tarkov",
+          "faction": "pmc",
+          "x": 0.97827,
+          "y": 0.76941,
+          "conditions": [
+            "Minefield map (Woods)"
+          ]
+        },
+        {
+          "id": "7fc08de080485172b8367d4c8b890c20b1659666",
+          "name": "UN Bridge V-Ex",
+          "faction": "pmc",
+          "x": 0.80407,
+          "y": 0.30232,
+          "conditions": [
+            "Euros x150"
+          ]
+        },
+        {
+          "id": "c89cb6207811316f70945ed1de3e5e0d9f8cfc96",
+          "name": "ZB-014",
+          "faction": "pmc",
+          "x": 0.14127,
+          "y": 0.71642,
+          "conditions": []
+        },
+        {
+          "id": "66f71d2b38d7af05a0fa888343dda2d5df97b314",
+          "name": "ZB-016",
+          "faction": "pmc",
+          "x": 0.73572,
+          "y": 0.68218,
+          "conditions": []
+        },
+        {
+          "id": "ab12f6c1f417aae2de34a55560d4be3ff5f7c309",
+          "name": "Friendship Bridge (Co-Op)",
+          "faction": "shared",
+          "x": 0.39291,
+          "y": 0.05164,
+          "conditions": [
+            "Co-op"
+          ]
+        },
+        {
+          "id": "5e2529edb827c041cb4198afb28b8c1ded6eace9",
+          "name": "Outskirts",
+          "faction": "shared",
+          "x": 0.21106,
+          "y": 0.93848,
+          "conditions": []
+        }
+      ],
+      "tasks": {
+        "5ae449b386f77446d8741719": {
+          "name": "Gratitude",
+          "trader": "Ragman",
+          "primary_map": true,
+          "objectives": [
+            {
+              "id": "5ae9e1c786f77403fb3f9674",
+              "type": "plantItem",
+              "text": "Stash a Shemagh (Green) at the sawmill docks on Woods",
+              "positions": [
+                {
+                  "zone_id": "place_THX_15",
+                  "x": 0.44222,
+                  "y": 0.74767
+                }
+              ]
+            },
+            {
+              "id": "5ae9e2a286f7740de4152a0a",
+              "type": "plantItem",
+              "text": "Stash RayBench Hipster Reserve sunglasses at the sawmill docks on Woods",
+              "positions": [
+                {
+                  "zone_id": "place_THX_15",
+                  "x": 0.44222,
+                  "y": 0.74767
+                }
+              ]
+            }
+          ]
+        },
+        "5d25b6be86f77444001e1b89": {
+          "name": "The Survivalist Path - Thrifty",
+          "trader": "Jaeger",
+          "primary_map": true,
+          "objectives": [
+            {
+              "id": "5d25beca86f77409dd5cdbb3",
+              "type": "plantItem",
+              "text": "Stash an Iskra ration pack in the ZB-016 bunker on Woods",
+              "positions": [
+                {
+                  "zone_id": "huntsman_005_1",
+                  "x": 0.73404,
+                  "y": 0.6907
+                }
+              ]
+            },
+            {
+              "id": "5d25beeb86f77443fe45765f",
+              "type": "plantItem",
+              "text": "Stash a Bottle of water (0.6L) in the ZB-016 bunker on Woods",
+              "positions": [
+                {
+                  "zone_id": "huntsman_005_1",
+                  "x": 0.73404,
+                  "y": 0.6907
+                }
+              ]
+            },
+            {
+              "id": "5d2deedc86f77459121c3118",
+              "type": "plantItem",
+              "text": "Stash an Iskra ration pack in the ZB-014 bunker on Woods",
+              "positions": [
+                {
+                  "zone_id": "huntsman_005_2",
+                  "x": 0.14074,
+                  "y": 0.72662
+                }
+              ]
+            },
+            {
+              "id": "5d2defc586f774591510e6b9",
+              "type": "plantItem",
+              "text": "Stash a Bottle of water (0.6L) in the ZB-014 bunker on Woods",
+              "positions": [
+                {
+                  "zone_id": "huntsman_005_2",
+                  "x": 0.14074,
+                  "y": 0.72662
+                }
+              ]
+            }
+          ]
+        },
+        "5b4794cb86f774598100d5d4": {
+          "name": "Metal Birds",
+          "trader": "Peacekeeper",
+          "primary_map": true,
+          "objectives": [
+            {
+              "id": "66d078aadf338e6c13578080",
+              "type": "findQuestItem",
+              "text": "Locate and obtain the motor controller on Woods",
+              "positions": [
+                {
+                  "zone_id": "",
+                  "x": 0.29293,
+                  "y": 0.62161
+                }
+              ]
+            },
+            {
+              "id": "5b47958e86f774598100d5e2",
+              "type": "findQuestItem",
+              "text": "Locate and obtain the single-axis fiber optic gyroscope on Woods",
+              "positions": [
+                {
+                  "zone_id": "",
+                  "x": 0.41882,
+                  "y": 0.63694
+                }
+              ]
+            }
+          ]
+        },
+        "669fa38fad7f1eac2607ed46": {
+          "name": "One Less Loose End",
+          "trader": "Peacekeeper",
+          "primary_map": false,
+          "objectives": [
+            {
+              "id": "669faecceb01bf6324de66c4",
+              "type": "plantQuestItem",
+              "text": "Stash the journal at the old sawmill on Woods",
+              "positions": [
+                {
+                  "zone_id": "nf2024_1",
+                  "x": 0.82224,
+                  "y": 0.5426
+                }
+              ]
+            }
+          ]
+        },
+        "63a5cf262964a7488f5243ce": {
+          "name": "Power of Persuasion",
+          "trader": "Prapor",
+          "primary_map": false,
+          "objectives": [
+            {
+              "id": "63a5cf262964a7488f5243d1",
+              "type": "shoot",
+              "text": "Eliminate PMC operatives with an MP5SD on Woods, Ground Zero, Interchange, or Customs",
+              "positions": []
+            }
+          ]
+        }
+      }
+    }
+  }
+}
