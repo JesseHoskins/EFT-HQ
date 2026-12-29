@@ -805,8 +805,8 @@ function currentCapture() {
   const base = captureStatus && typeof captureStatus === "object"
     ? captureStatus
     : (S?.capture && typeof S.capture === "object" ? S.capture : null);
-  const wallet = (base && base.wallet && typeof base.wallet === "object")
-    ? base.wallet
+  const wallet = (base && Object.prototype.hasOwnProperty.call(base, "wallet"))
+    ? (base.wallet && typeof base.wallet === "object" ? base.wallet : null)
     : (S?.wallet && typeof S.wallet === "object" ? S.wallet : null);
   return {
     enabled: !!(base && base.enabled),
@@ -835,6 +835,19 @@ function fmtCaptureTime(iso) {
   return fmtLocalDateTime(iso) || "never";
 }
 
+function isValidTimestamp(iso) {
+  if (!iso) return false;
+  return !Number.isNaN(Date.parse(iso));
+}
+
+function fmtWalletTime(iso) {
+  if (!isValidTimestamp(iso)) return "unknown";
+  const abs = fmtLocalDateTime(iso);
+  const ago = fmtAgo(iso);
+  if (abs && ago) return `${abs} · ${ago}`;
+  return abs || ago || "unknown";
+}
+
 function syncCapturePolling() {
   const shouldPoll = activeView === "session" || currentCapture().enabled;
   if (shouldPoll && !capturePollTimer) {
@@ -857,6 +870,8 @@ async function fetchCaptureStatus() {
   try {
     const prevReadUtc = S?.capture?.last_read_utc || captureStatus?.last_read_utc || null;
     const prevHideoutUtc = S?.capture?.last_hideout_utc || captureStatus?.last_hideout_utc || null;
+    const prevWalletUtc = S?.capture?.wallet?.captured_utc || captureStatus?.wallet?.captured_utc || S?.wallet?.captured_utc || null;
+    const prevStandingsUtc = S?.capture?.last_standings_utc || captureStatus?.last_standings_utc || S?.standings_captured_utc || null;
     const r = await fetch("/api/capture");
     if (!r.ok) return;
     const data = await r.json();
@@ -864,11 +879,16 @@ async function fetchCaptureStatus() {
     captureStatus = data;
     if (S) {
       S.capture = data;
-      if (data.wallet) S.wallet = data.wallet;
+      if (Object.prototype.hasOwnProperty.call(data, "wallet")) {
+        S.wallet = data.wallet || null;
+      }
     }
-    const readChanged = data.last_read_utc && data.last_read_utc !== prevReadUtc;
-    const hideoutChanged = data.last_hideout_utc && data.last_hideout_utc !== prevHideoutUtc;
-    if (readChanged || hideoutChanged) {
+    const readChanged = !!(data.last_read_utc && data.last_read_utc !== prevReadUtc);
+    const hideoutChanged = !!(data.last_hideout_utc && data.last_hideout_utc !== prevHideoutUtc);
+    const nextWalletUtc = data.wallet?.captured_utc || null;
+    const walletChanged = !!(nextWalletUtc && nextWalletUtc !== prevWalletUtc);
+    const standingsChanged = !!(data.last_standings_utc && data.last_standings_utc !== prevStandingsUtc);
+    if (readChanged || hideoutChanged || walletChanged || standingsChanged) {
       await load();
     } else if (activeView === "session") {
       renderCaptureSection();
@@ -899,7 +919,9 @@ async function toggleCapture() {
     captureStatus = data;
     if (S) {
       S.capture = data;
-      if (data.wallet) S.wallet = data.wallet;
+      if (Object.prototype.hasOwnProperty.call(data, "wallet")) {
+        S.wallet = data.wallet || null;
+      }
     }
     showError("");
   } catch (err) {
@@ -2160,13 +2182,24 @@ function buildCaptureStatusHtml() {
   const standingsText = fmtCaptureTime(cap.last_standings_utc);
   const wallet = cap.wallet;
   const rubText = wallet && wallet.rub != null ? `₽${fmtCurrencyInt(wallet.rub)}` : "—";
+  const hasWalletValues = !!(wallet && (wallet.rub != null || wallet.eur != null || wallet.usd != null));
+  const hasWalletTs = !!(wallet && isValidTimestamp(wallet.captured_utc));
+  const walletTimeText = fmtWalletTime(wallet?.captured_utc);
+  const walletTimeHtml = (hasWalletValues || hasWalletTs)
+    ? ` <span class="muted">(${esc(walletTimeText)})</span>`
+    : "";
 
   const walletTipParts = [];
   if (wallet) {
     if (wallet.rub != null) walletTipParts.push(`₽${fmtCurrencyInt(wallet.rub)}`);
     if (wallet.eur != null) walletTipParts.push(`€${fmtCurrencyInt(wallet.eur)}`);
     if (wallet.usd != null) walletTipParts.push(`$${fmtCurrencyInt(wallet.usd)}`);
-    if (wallet.captured_utc) walletTipParts.push(`(${fmtTs(wallet.captured_utc)})`);
+    if (hasWalletTs) {
+      const walletAgo = fmtAgo(wallet.captured_utc);
+      walletTipParts.push(`captured ${fmtTs(wallet.captured_utc)}${walletAgo ? ` (${walletAgo})` : ""}`);
+    } else if (hasWalletValues) {
+      walletTipParts.push("capture time unknown");
+    }
   }
   const walletTip = walletTipParts.length ? walletTipParts.join(" · ") : "No wallet capture yet";
 
@@ -2183,6 +2216,11 @@ function buildCaptureStatusHtml() {
   const metaTipParts = [];
   if (cap.last_screen) metaTipParts.push(`Last screen: ${cap.last_screen}`);
   if (cap.last_read_utc) metaTipParts.push(`Read: ${fmtTs(cap.last_read_utc)}`);
+  if (hasWalletTs) {
+    metaTipParts.push(`Wallet: ${fmtTs(wallet.captured_utc)}`);
+  } else if (hasWalletValues) {
+    metaTipParts.push("Wallet: time unknown");
+  }
   if (cap.last_standings_utc) metaTipParts.push(`Standings: ${fmtTs(cap.last_standings_utc)}`);
   if (cap.ocr_backend) metaTipParts.push(`OCR: ${cap.ocr_backend}`);
   if (cap.enabled) {
@@ -2211,7 +2249,7 @@ function buildCaptureStatusHtml() {
       <span class="capture-toggle-dot" aria-hidden="true"></span>
       <span>${esc(toggleLabel)}</span>
     </button>
-    <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)}${windowHtml} · last read <span class="num">${esc(lastReadText)}</span> · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span></span> · standings <span class="num">${esc(standingsText)}</span></span>
+    <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)}${windowHtml} · last read <span class="num">${esc(lastReadText)}</span> · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span>${walletTimeHtml}</span> · standings <span class="num">${esc(standingsText)}</span></span>
   </div>${errHtml}${noteHtml}`;
 }
 
