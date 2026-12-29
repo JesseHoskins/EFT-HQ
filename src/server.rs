@@ -124,12 +124,13 @@ fn current_snapshot(cfg: &Config) -> Value {
 fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
     let has_need_rep = body.get("need_rep").is_some();
     let has_trader_state = body.get("trader_state").is_some();
+    let has_hideout_levels = body.get("hideout_levels").is_some();
     let key_opt = body
         .get("key")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if key_opt.is_none() && !has_need_rep && !has_trader_state {
+    if key_opt.is_none() && !has_need_rep && !has_trader_state && !has_hideout_levels {
         return Err("missing key".to_string());
     }
     if let Some(k) = key_opt {
@@ -207,6 +208,28 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
         }
         Some(_) => return Err("invalid trader_state".to_string()),
     };
+    let hideout_level_updates: Vec<(String, Option<i64>)> = match body.get("hideout_levels") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => {
+            let mut out = Vec::with_capacity(map.len());
+            for (station, val) in map {
+                let s = station.trim();
+                if s.is_empty() || s.chars().count() > 64 {
+                    return Err("invalid station in hideout_levels".to_string());
+                }
+                let parsed = match val {
+                    Value::Null => None,
+                    v => match v.as_i64() {
+                        Some(n) if (0..=10).contains(&n) => Some(n),
+                        _ => return Err("invalid level in hideout_levels".to_string()),
+                    },
+                };
+                out.push((s.to_string(), parsed));
+            }
+            out
+        }
+        Some(_) => return Err("invalid hideout_levels".to_string()),
+    };
     let tstate_update: Option<Option<String>> = match body.get("tstate") {
         None => None,
         Some(Value::Null) => Some(None),
@@ -262,6 +285,35 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
                 if entry.ll.is_some() || entry.rep.is_some() {
                     manual.trader_state.insert(trader, entry);
                 }
+            }
+        }
+    }
+    if !hideout_level_updates.is_empty() {
+        let now = timeutil::iso(timeutil::now());
+        let meta = Meta::load(&cfg.data_dir);
+        for (station, val) in hideout_level_updates {
+            let existing_key = manual
+                .hideout_levels
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(&station))
+                .cloned();
+            if let Some(k) = &existing_key {
+                manual.hideout_levels.remove(k);
+            }
+            if let Some(level) = val {
+                let canon_key = meta
+                    .find_hideout_station(&station)
+                    .map(|s| s.name.clone())
+                    .or(existing_key)
+                    .unwrap_or(station);
+                manual.hideout_levels.insert(
+                    canon_key,
+                    state::HideoutStationState {
+                        level,
+                        captured_utc: Some(now.clone()),
+                        source: Some("manual".to_string()),
+                    },
+                );
             }
         }
     }

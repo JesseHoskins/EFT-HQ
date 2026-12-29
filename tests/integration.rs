@@ -3094,3 +3094,202 @@ fn v20_capture_assisted_quest_identification_e2e() {
     let uo_bytes_post_update = fs::read(app_dir.join("data/user_overrides.json")).unwrap();
     assert_eq!(uo_bytes_post_update, uo_bytes_pre_update, "simulated update altered user_overrides.json!");
 }
+
+#[test]
+fn v21_hideout_e2e_patch_update_safety_and_item_check() {
+    use std::io::Cursor;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let root = tmpdir("v21-e2e");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    seed_data(&data);
+
+    // Frozen tarkov-meta.json with a shared quest+hideout item, a hideout-only item,
+    // a currency item, a maxed station, non-item prerequisites, and a self-req.
+    let shared_id = "aaaaaaaaaaaaaaaaaaaaaa01";
+    let hideout_only_id = "aaaaaaaaaaaaaaaaaaaaaa02";
+    let roubles_id = "5449016a4bdc2d6f028b456f";
+    let frozen_meta = serde_json::json!({
+        "version": 2,
+        "hideout_source": "regular",
+        "hideout_fallback": true,
+        "quests": {
+            "bbbbbbbbbbbbbbbbbbbbbb01": {
+                "name": "Alpha Quest",
+                "trader": "Prapor",
+                "map": "Customs",
+                "fir_items": [
+                    { "item": shared_id, "name": "Hunting matches", "count": 1 }
+                ]
+            }
+        },
+        "items": {
+            shared_id: "Hunting matches",
+            hideout_only_id: "Dry fuel",
+            roubles_id: "Roubles"
+        },
+        "item_icons": {},
+        "traders": { "54cb50c76803fa8b248b4571": "Prapor" },
+        "trader_levels": {},
+        "crafts": [],
+        "hideout_stations": {
+            "st_heating": {
+                "id": "st_heating",
+                "name": "Heating",
+                "normalized_name": "heating",
+                "levels": [
+                    { "level": 1, "items": [{ "item": roubles_id, "name": "Roubles", "count": 25000, "fir": false }], "trader_requirements": [], "skill_requirements": [], "station_requirements": [] },
+                    { "level": 2, "items": [
+                        { "item": roubles_id, "name": "Roubles", "count": 50000, "fir": false },
+                        { "item": shared_id, "name": "Hunting matches", "count": 2, "fir": false },
+                        { "item": hideout_only_id, "name": "Dry fuel", "count": 5, "fir": false }
+                    ], "trader_requirements": [{ "trader": "Ragman", "level": 2, "note": "Ragman LL2" }],
+                       "skill_requirements": [{ "skill": "Endurance", "level": 1, "note": "Endurance Lv. 1" }],
+                       "station_requirements": [{ "station": "Vents", "level": 1, "note": "Vents Lv. 1" }] },
+                    { "level": 3, "items": [{ "item": hideout_only_id, "name": "Dry fuel", "count": 99, "fir": false }], "trader_requirements": [], "skill_requirements": [], "station_requirements": [] }
+                ]
+            },
+            "st_med": {
+                "id": "st_med",
+                "name": "Medstation",
+                "normalized_name": "medstation",
+                "levels": [
+                    { "level": 1, "items": [], "trader_requirements": [], "skill_requirements": [], "station_requirements": [] },
+                    { "level": 2, "items": [], "trader_requirements": [], "skill_requirements": [], "station_requirements": [] },
+                    { "level": 3, "items": [], "trader_requirements": [], "skill_requirements": [], "station_requirements": [] }
+                ]
+            }
+        }
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&frozen_meta).unwrap()).unwrap();
+    // Seed an active quest referencing Alpha Quest so quest+hideout both apply.
+    let sess = logs.join("log_2026.12.29_11-00-00_1.4.0.0.49581");
+    fs::create_dir_all(&sess).unwrap();
+    let notif = sess.join("2026.12.29_11-00-00_1.4.0.0.49581 push-notifications_000.log");
+    fs::write(
+        &notif,
+        "2026-12-29 11:01:00.000|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived\n\
+{\"type\":\"new_message\",\"eventId\":\"000000000000000000000011\",\"dialogId\":\"54cb50c76803fa8b248b4571\",\"message\":{\"_id\":\"000000000000000000000011\",\"uid\":\"54cb50c76803fa8b248b4571\",\"type\":10,\"dt\":1798560060,\"text\":\"quest started\",\"templateId\":\"bbbbbbbbbbbbbbbbbbbbbb01 description\",\"hasRewards\":false,\"maxStorageTime\":604800}}\n",
+    ).unwrap();
+    run_digest(&cfg(&logs, &data)).unwrap();
+
+    // 1. Empty manual.json -> empty hideout computation (never invents levels).
+    let snap0: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    assert_eq!(snap0["hideout"]["has_captured_levels"], false);
+    assert_eq!(snap0["hideout"]["stations"].as_array().unwrap().len(), 0);
+    assert_eq!(snap0["hideout_fallback"], true);
+    assert_eq!(snap0["hideout_source"], "regular");
+
+    // 2. Start live server on unique port 47998 and PATCH /api/manual for hideout_levels.
+    let port = 47998u16;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/snapshot", None)) {
+            Ok((200, _)) => break,
+            _ => {
+                assert!(Instant::now() < deadline, "server did not start in time");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    // Set Heating = 1.
+    let (st, body) = http(port, "PATCH", "/api/manual", Some(r#"{"hideout_levels":{"Heating":1}}"#));
+    assert_eq!(st, 200, "patch Heating failed: {}", body);
+    let snap1: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(snap1["hideout"]["has_captured_levels"], true);
+    let sts1 = snap1["hideout"]["stations"].as_array().unwrap();
+    assert_eq!(sts1.len(), 1);
+    assert_eq!(sts1[0]["name"], "Heating");
+    assert_eq!(sts1[0]["level"], 1);
+    assert_eq!(sts1[0]["next_level"], 2);
+    assert_eq!(sts1[0]["maxed"], false);
+    assert_eq!(sts1[0]["items"].as_array().unwrap().len(), 3); // Roubles + Hunting matches + Dry fuel (next level only)
+    let prereqs: Vec<&str> = sts1[0]["prerequisites"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(prereqs.contains(&"Ragman LL2"));
+    assert!(prereqs.contains(&"Endurance Lv. 1"));
+    assert!(prereqs.contains(&"Vents Lv. 1"));
+
+    // Partial update with lowercase key "medstation": 3 -> keeps Heating, normalizes key, marks maxed.
+    let (st2, body2) = http(port, "PATCH", "/api/manual", Some(r#"{"hideout_levels":{"medstation":3}}"#));
+    assert_eq!(st2, 200, "patch medstation failed: {}", body2);
+    let snap2: Value = serde_json::from_str(&body2).unwrap();
+    let sts2 = snap2["hideout"]["stations"].as_array().unwrap();
+    assert_eq!(sts2.len(), 2);
+    assert_eq!(sts2[0]["name"], "Heating");
+    assert_eq!(sts2[1]["name"], "Medstation");
+    assert_eq!(sts2[1]["level"], 3);
+    assert_eq!(sts2[1]["maxed"], true);
+    assert!(sts2[1]["next_level"].is_null());
+
+    // Item Check: Hunting matches has BOTH quest need (idx 3) and hideout need (idx 4).
+    let idx = snap2["item_index"].as_array().unwrap();
+    let shared_row = idx.iter().find(|r| r[0] == shared_id).unwrap().as_array().unwrap();
+    assert_eq!(shared_row[3][0]["quest"], "Alpha Quest");
+    assert_eq!(shared_row[4][0]["station"], "Heating");
+    assert_eq!(shared_row[4][0]["next_level"], 2);
+    assert_eq!(shared_row[4][0]["count"], 2);
+
+    // Hideout-only Dry fuel has [] at idx 3 and Heating 2 (x5) at idx 4 (NOT level 3's 99).
+    let ho_row = idx.iter().find(|r| r[0] == hideout_only_id).unwrap().as_array().unwrap();
+    assert_eq!(ho_row[3].as_array().unwrap().len(), 0);
+    assert_eq!(ho_row[4][0]["station"], "Heating");
+    assert_eq!(ho_row[4][0]["next_level"], 2);
+    assert_eq!(ho_row[4][0]["count"], 5);
+
+    // Currencies excluded from item_index hideout needs.
+    let rub_row = idx.iter().find(|r| r[0] == roubles_id).unwrap().as_array().unwrap();
+    assert!(rub_row.len() < 5, "Roubles should not carry hideout_needs in item_index");
+
+    // Watch For (radar) does NOT contain hideout-only item.
+    let radar = snap2["radar"].as_array().unwrap();
+    assert!(!radar.iter().any(|r| r["item"] == hideout_only_id), "hideout-only item leaked into Watch For radar!");
+
+    let (sh_st, _) = http(port, "POST", "/api/shutdown", None);
+    assert_eq!(sh_st, 200);
+    let _ = child.wait();
+
+    // 3. Simulated update leaves manual.json (with hideout_levels) byte-identical.
+    let manual_bytes_pre = fs::read(data.join("manual.json")).expect("manual.json must exist");
+    let manual_json: Value = serde_json::from_slice(&manual_bytes_pre).unwrap();
+    assert_eq!(manual_json["hideout_levels"]["Heating"]["level"], 1);
+    assert_eq!(manual_json["hideout_levels"]["Medstation"]["level"], 3);
+    assert_eq!(manual_json["hideout_levels"]["Heating"]["source"], "manual");
+
+    let app_dir = root.join("app");
+    fs::create_dir_all(app_dir.join("data")).unwrap();
+    fs::write(app_dir.join("eft-hq.exe"), b"OLD").unwrap();
+    fs::write(app_dir.join("data/manual.json"), &manual_bytes_pre).unwrap();
+    let mut zip_buf = Vec::new();
+    {
+        let mut zw = ZipWriter::new(Cursor::new(&mut zip_buf));
+        let opts = SimpleFileOptions::default();
+        zw.start_file("eft-hq.exe", opts).unwrap();
+        zw.write_all(b"NEW").unwrap();
+        zw.start_file("data/manual.json", opts).unwrap();
+        zw.write_all(br#"{"hideout_levels":{"Heating":{"level":99}}}"#).unwrap();
+        zw.finish().unwrap();
+    }
+    eft_hq::update::apply_update_zip(&zip_buf, &app_dir).unwrap();
+    let manual_bytes_post = fs::read(app_dir.join("data/manual.json")).unwrap();
+    assert_eq!(manual_bytes_post, manual_bytes_pre, "simulated update altered manual.json!");
+}

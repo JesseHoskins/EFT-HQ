@@ -15,7 +15,7 @@ use std::path::Path;
 
 use crate::capture::{CaptureWorkItem, ScreenKind};
 use crate::meta::{self, Meta, QuestCandidate};
-use crate::state::{self, CapturedLevel, Manual, TraderState, Wallet};
+use crate::state::{self, CapturedLevel, HideoutStationState, Manual, TraderState, Wallet};
 
 /// Fixed order of traders in EFT's TRADING strip (left to right).
 pub const TRADERS: [&str; 9] = [
@@ -50,6 +50,103 @@ pub const WALLET_SUSPECTED_TRUNCATION_REASON: &str = "suspected truncation";
 
 /// Exact reason string written to capture.log when a quest name lacks two-read confirmation.
 pub const QUEST_NAME_NOT_CONFIRMED_REASON: &str = "quest name not confirmed";
+
+/// Exact reason string written to capture.log when a hideout level lacks two-read confirmation.
+pub const HIDEOUT_LEVEL_NOT_CONFIRMED_REASON: &str = "hideout level not confirmed";
+
+/// Minimum valid hideout station level (0 = unconstructed).
+pub const MIN_HIDEOUT_LEVEL: i64 = 0;
+
+/// Maximum valid hideout station level (Defective Wall goes up to 6).
+pub const MAX_HIDEOUT_LEVEL: i64 = 6;
+
+/// Canonical EFT hideout station display names (27 stations).
+pub const HIDEOUT_STATIONS: [&str; 27] = [
+    "Air Filtering Unit",
+    "Bitcoin Farm",
+    "Booze Generator",
+    "Christmas Tree",
+    "Cultist Circle",
+    "Defective Wall",
+    "Gear Rack",
+    "Generator",
+    "Gym",
+    "Hall of Fame",
+    "Heating",
+    "Illumination",
+    "Intelligence Center",
+    "Lavatory",
+    "Library",
+    "Medstation",
+    "Nutrition Unit",
+    "Rest Space",
+    "Scav Case",
+    "Security",
+    "Shooting Range",
+    "Solar Power",
+    "Stash",
+    "Vents",
+    "Water Collector",
+    "Weapon Rack",
+    "Workbench",
+];
+
+/// Single parsed hideout station + level reading from a `HIDEOUT` screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HideoutLevelReading {
+    pub station: String,
+    pub level: i64,
+    pub raw_ocr: String,
+}
+
+/// Requires two consecutive reads containing the exact same `(station_lower, level)`
+/// before any hideout station level is confirmed and persisted.
+///
+/// Mirrors `QuestNameConfirmer`'s anti-flicker discipline: a reading that disappears
+/// or changes on the next frame drops out of `pending` and must repeat twice in a row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HideoutLevelConfirmer {
+    pending: HashSet<(String, i64)>,
+}
+
+impl HideoutLevelConfirmer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Evaluate a batch of hideout readings from one frame.
+    /// Returns `(confirmed, unconfirmed)`, replacing `pending` with the keys seen
+    /// in the current batch.
+    pub fn confirm_batch(
+        &mut self,
+        readings: &[HideoutLevelReading],
+    ) -> (Vec<HideoutLevelReading>, Vec<HideoutLevelReading>) {
+        let mut confirmed = Vec::new();
+        let mut unconfirmed = Vec::new();
+        let mut next_pending = HashSet::new();
+        let mut seen = HashSet::new();
+
+        for r in readings {
+            let station_key = r.station.trim().to_ascii_lowercase();
+            if station_key.is_empty() || !(MIN_HIDEOUT_LEVEL..=MAX_HIDEOUT_LEVEL).contains(&r.level) {
+                continue;
+            }
+            let key = (station_key, r.level);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if self.pending.contains(&key) {
+                confirmed.push(r.clone());
+            } else {
+                unconfirmed.push(r.clone());
+            }
+            next_pending.insert(key);
+        }
+
+        self.pending = next_pending;
+        (confirmed, unconfirmed)
+    }
+}
 
 /// Maximum characters logged for raw OCR snippets on wallet parse discards.
 pub const MAX_LOGGED_OCR_LEN: usize = 200;
@@ -165,6 +262,7 @@ pub struct RecognitionOutcome {
     pub screen: ScreenKind,
     pub captured_utc: String,
     pub standings_captured_utc: Option<String>,
+    pub hideout_captured_utc: Option<String>,
     pub wallet: Option<Wallet>,
     pub wallet_unconfirmed: bool,
     pub is_worker_error: bool,
@@ -1754,6 +1852,348 @@ pub fn parse_tasks_list_text(list_raw: &str, strip_trader: Option<&str>) -> Vec<
     out
 }
 
+// ---------- Hideout station name & level parsing (pure, cross-platform) ----------
+
+const HIDEOUT_NON_HEADER_PREFIXES: [&str; 6] = [
+    "requires ",
+    "require ",
+    "need ",
+    "needs ",
+    "next ",
+    "increases ",
+];
+
+fn normalize_station_compare(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_uppercase());
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn ocr_station_skeleton(norm: &str, fold_l_to_i: bool) -> String {
+    norm.chars()
+        .map(|c| match c {
+            '0' => 'O',
+            '1' | '|' => 'I',
+            '5' => 'S',
+            '8' => 'B',
+            'L' if fold_l_to_i => 'I',
+            other => other,
+        })
+        .collect()
+}
+
+fn strip_trailing_hideout_level_clause(norm: &str) -> &str {
+    let tokens: Vec<&str> = norm.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return norm;
+    }
+    let last = tokens[tokens.len() - 1];
+    // Handle "... LEVEL 2", "... LVL 2", "... LV 2", "... LVL II"
+    if tokens.len() >= 3 {
+        let prev = tokens[tokens.len() - 2];
+        if matches!(prev, "LEVEL" | "LVL" | "LV" | "LV1" | "LVI")
+            && parse_hideout_level_value(&format!("{} {}", prev, last)).is_some()
+        {
+            let keep_len = norm.len().saturating_sub(prev.len() + 1 + last.len());
+            return norm[..keep_len].trim_end();
+        }
+    }
+    // Handle "... LEVEL2", "... LVL2", "... LV2", "... L2"
+    if parse_hideout_level_value(last).is_some()
+        && (last.starts_with("LEVEL")
+            || last.starts_with("LVL")
+            || last.starts_with("LV")
+            || (last.len() == 2 && last.starts_with('L')))
+    {
+        if let Some(pos) = norm.rfind(last) {
+            return norm[..pos].trim_end();
+        }
+    }
+    norm
+}
+
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr = vec![0usize; bc.len() + 1];
+    for (i, &ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in bc.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bc.len()]
+}
+
+fn match_station_candidate(norm: &str) -> Option<&'static str> {
+    if norm.len() < 3 || norm.chars().filter(|c| c.is_ascii_alphabetic()).count() < 3 {
+        return None;
+    }
+
+    // 1. Exact normalized match
+    for &st in &HIDEOUT_STATIONS {
+        if normalize_station_compare(st) == norm {
+            return Some(st);
+        }
+    }
+
+    // 2. OCR skeleton match (0/O, 1/I, 5/S, 8/B)
+    let skel = ocr_station_skeleton(norm, false);
+    let mut skel_hit: Option<&'static str> = None;
+    for &st in &HIDEOUT_STATIONS {
+        if ocr_station_skeleton(&normalize_station_compare(st), false) == skel {
+            if skel_hit.is_some() {
+                return None;
+            }
+            skel_hit = Some(st);
+        }
+    }
+    if skel_hit.is_some() {
+        return skel_hit;
+    }
+
+    // 3. Secondary OCR skeleton folding L->I (e.g. "HEATLNG" -> "Heating")
+    let skel_l = ocr_station_skeleton(norm, true);
+    let mut skel_l_hit: Option<&'static str> = None;
+    for &st in &HIDEOUT_STATIONS {
+        if ocr_station_skeleton(&normalize_station_compare(st), true) == skel_l {
+            if skel_l_hit.is_some() {
+                return None;
+            }
+            skel_l_hit = Some(st);
+        }
+    }
+    if skel_l_hit.is_some() {
+        return skel_l_hit;
+    }
+
+    // 4. Conservative unique Levenshtein match for longer station names only
+    let mut best: Option<(&'static str, usize)> = None;
+    let mut tied = false;
+    for &st in &HIDEOUT_STATIONS {
+        let target = ocr_station_skeleton(&normalize_station_compare(st), false);
+        let max_dist = if target.len() >= 10 {
+            2
+        } else if target.len() >= 6 {
+            1
+        } else {
+            continue;
+        };
+        if skel.len().abs_diff(target.len()) > max_dist {
+            continue;
+        }
+        let d = levenshtein_distance(&skel, &target);
+        if d <= max_dist {
+            match best {
+                None => {
+                    best = Some((st, d));
+                    tied = false;
+                }
+                Some((_, bd)) if d < bd => {
+                    best = Some((st, d));
+                    tied = false;
+                }
+                Some((_, bd)) if d == bd => {
+                    tied = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !tied {
+        best.map(|(st, _)| st)
+    } else {
+        None
+    }
+}
+
+/// Match a canonical EFT hideout station name from an OCR title line.
+///
+/// Tries exact normalized matching first, then OCR-tolerant skeleton matching
+/// (`0/O`, `1/I/L`, `5/S`, `8/B`) and conservative edit-distance matching for
+/// longer names. Rejects requirement/prose lines and short junk words.
+pub fn match_hideout_station_name(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim_matches(is_noise_boundary_char);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if HIDEOUT_NON_HEADER_PREFIXES.iter().any(|&p| lower.starts_with(p)) {
+        return None;
+    }
+
+    let norm = normalize_station_compare(trimmed);
+    if let Some(st) = match_station_candidate(&norm) {
+        return Some(st);
+    }
+
+    let stripped = strip_trailing_hideout_level_clause(&norm);
+    if stripped != norm {
+        if let Some(st) = match_station_candidate(stripped) {
+            return Some(st);
+        }
+    }
+
+    // Handle "STATION: Heating" or "Heating - Level 2" segmented on colon/dash.
+    for seg in trimmed.split([':', '|', '•', '·', '—', '–']) {
+        let seg_norm = normalize_station_compare(seg);
+        if seg_norm.is_empty() || seg_norm == norm {
+            continue;
+        }
+        if let Some(st) = match_station_candidate(&seg_norm) {
+            return Some(st);
+        }
+        let seg_stripped = strip_trailing_hideout_level_clause(&seg_norm);
+        if seg_stripped != seg_norm {
+            if let Some(st) = match_station_candidate(seg_stripped) {
+                return Some(st);
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_roman_or_digit_hideout_level(tok: &str) -> Option<i64> {
+    let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let upper = cleaned.to_ascii_uppercase();
+    // Check Roman numerals I..VI before single-letter OCR normalization.
+    let roman = match upper.as_str() {
+        "I" => Some(1),
+        "II" => Some(2),
+        "III" => Some(3),
+        "IV" => Some(4),
+        "V" => Some(5),
+        "VI" => Some(6),
+        _ => None,
+    };
+    if roman.is_some() {
+        return roman;
+    }
+    let digits = clean_digits(&upper)?;
+    // Reject multi-digit strings like "00" or "99" or "12".
+    if digits.len() != 1 {
+        return None;
+    }
+    let val = digits.parse::<i64>().ok()?;
+    if (MIN_HIDEOUT_LEVEL..=MAX_HIDEOUT_LEVEL).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Parse a hideout station level (`0..=6`) from OCR text.
+///
+/// Supports `LEVEL 2`, `LVL 2`, `LV. 2`, `LV 2`, `L2`, glued variants (`LEVEL2`,
+/// `LVL2`, `LV2`), Roman numerals `I`..`VI` after `LEVEL`/`LVL`/`LV`, and a bare
+/// single digit `0`..`6`. Rejects requirement/next-level lines and out-of-range
+/// values like `7` or `99`.
+pub fn parse_hideout_level_value(text: &str) -> Option<i64> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("require") || low.contains("next") || low.contains("need") {
+            continue;
+        }
+        // Standalone single digit "0".."6" (e.g. from a tight level-badge crop).
+        if trimmed.len() == 1 {
+            if let Some(v) = parse_roman_or_digit_hideout_level(trimmed) {
+                return Some(v);
+            }
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        for (i, tok) in tokens.iter().enumerate() {
+            let core = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':' && c != '.');
+            let upper = core.to_ascii_uppercase();
+            let suffix_opt = if let Some(r) = upper.strip_prefix("LEVEL") {
+                Some(r.trim_start_matches(['.', ':']))
+            } else if let Some(r) = upper.strip_prefix("LVL") {
+                Some(r.trim_start_matches(['.', ':']))
+            } else if let Some(r) = upper.strip_prefix("LV1") {
+                Some(r.trim_start_matches(['.', ':']))
+            } else if let Some(r) = upper.strip_prefix("LVI") {
+                Some(r.trim_start_matches(['.', ':']))
+            } else if let Some(r) = upper.strip_prefix("LV") {
+                Some(r.trim_start_matches(['.', ':']))
+            } else if upper.len() == 2 && upper.starts_with('L') {
+                // Only match compact "L0".."L6" (never arbitrary words starting with L).
+                let second = &upper[1..];
+                if second.chars().all(|c| matches!(c, '0'..='6' | 'O' | 'I')) {
+                    Some(second)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let Some(suffix) = suffix_opt else {
+                continue;
+            };
+            let cand = if !suffix.is_empty() {
+                suffix
+            } else if let Some(next) = tokens.get(i + 1) {
+                next.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ')' | ']'))
+            } else {
+                continue;
+            };
+            if let Some(v) = parse_roman_or_digit_hideout_level(cand) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// Parse a hideout station detail panel's title and level OCR strings into a
+/// single `HideoutLevelReading`. Falls back to combined text parsing when OCR
+/// places both lines into either crop.
+pub fn parse_hideout_detail_text(title_raw: &str, level_raw: &str) -> Option<HideoutLevelReading> {
+    let mut station = title_raw.lines().find_map(match_hideout_station_name);
+    let mut level = parse_hideout_level_value(level_raw);
+
+    let combined = if level_raw.trim().is_empty() {
+        title_raw.to_string()
+    } else if title_raw.trim().is_empty() {
+        level_raw.to_string()
+    } else {
+        format!("{}\n{}", title_raw, level_raw)
+    };
+
+    if station.is_none() {
+        station = combined.lines().find_map(match_hideout_station_name);
+    }
+    if level.is_none() {
+        level = parse_hideout_level_value(&combined);
+    }
+
+    let station = station?;
+    let level = level?;
+    Some(HideoutLevelReading {
+        station: station.to_string(),
+        level,
+        raw_ocr: format_ocr_snippet(&combined),
+    })
+}
+
 // ---------- Windows in-memory WinRT OCR ----------
 
 #[cfg(windows)]
@@ -2218,6 +2658,74 @@ fn recognize_bgra_with_engine(
                 raw_ocr: Some(list_text),
             }))
         }
+        ScreenKind::Hideout => {
+            // Left-side station info/detail panel crops.
+            // NOTE: Calibrated on synthetic frames only until real hideout PNG captures exist.
+            let x0 = (width as f32 * 0.02).round() as u32;
+            let x1 = (width as f32 * 0.42).round().min(width as f32) as u32;
+            let title_y0 = (height as f32 * 0.10).round() as u32;
+            let title_y1 = (height as f32 * 0.22).round().min(height as f32) as u32;
+            let level_y0 = (height as f32 * 0.20).round() as u32;
+            let level_y1 = (height as f32 * 0.34).round().min(height as f32) as u32;
+
+            let title_rect = Rect {
+                x: x0,
+                y: title_y0,
+                w: x1.saturating_sub(x0),
+                h: title_y1.saturating_sub(title_y0),
+            };
+            let level_rect = Rect {
+                x: x0,
+                y: level_y0,
+                w: x1.saturating_sub(x0),
+                h: level_y1.saturating_sub(level_y0),
+            };
+
+            let (tcrop, tcw, tch) =
+                preprocess_crop_for_ocr(bgra, width, height, title_rect, 2, 16, 70, 210);
+            let (lcrop, lcw, lch) =
+                preprocess_crop_for_ocr(bgra, width, height, level_rect, 2, 16, 70, 210);
+            if tcw == 0 || tch == 0 || lcw == 0 || lch == 0 {
+                return Err(RecognizeError::discard("empty HIDEOUT detail panel ROI", None));
+            }
+            let title_text = engine
+                .recognize_bgra(&tcrop, tcw, tch)
+                .map_err(RecognizeError::worker)?;
+            let level_text = engine
+                .recognize_bgra(&lcrop, lcw, lch)
+                .map_err(RecognizeError::worker)?;
+
+            if let Some(reading) = parse_hideout_detail_text(&title_text, &level_text) {
+                return Ok(FrameRead::Hideout(vec![reading], Some(format!("{} | {}", title_text, level_text))));
+            }
+
+            // Fallback: single combined crop covering both title and level lines.
+            let combo_rect = Rect {
+                x: x0,
+                y: title_y0,
+                w: x1.saturating_sub(x0),
+                h: (height as f32 * 0.36).round().min(height as f32) as u32 - title_y0,
+            };
+            let (ccrop, ccw, cch) =
+                preprocess_crop_for_ocr(bgra, width, height, combo_rect, 2, 16, 70, 210);
+            let combo_text = if ccw > 0 && cch > 0 {
+                engine.recognize_bgra(&ccrop, ccw, cch).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let reading = parse_hideout_detail_text(&combo_text, "").ok_or_else(|| {
+                let raw = if combo_text.trim().is_empty() {
+                    format!("{} | {}", title_text, level_text)
+                } else {
+                    combo_text.clone()
+                };
+                RecognizeError::discard(
+                    "could not parse hideout station name or level from HIDEOUT panel",
+                    Some(raw),
+                )
+            })?;
+            Ok(FrameRead::Hideout(vec![reading], Some(combo_text)))
+        }
         ScreenKind::Stash => {
             // STASH screen currency totals live in the top-right band (position varies
             // slightly by resolution/aspect ratio, so scan a widened proportional ROI
@@ -2252,6 +2760,7 @@ enum FrameRead {
     Trading(ParsedTrading),
     TaskDetail(QuestNameReading),
     TasksList(ParsedTasks),
+    Hideout(Vec<HideoutLevelReading>, Option<String>),
     Stash(Wallet, Option<String>),
 }
 
@@ -2344,6 +2853,39 @@ pub fn recognize_task_detail_frame(
     bgra: &[u8],
 ) -> Result<QuestNameReading, String> {
     recognize_task_detail_frame_inner(width, height, bgra).map_err(|e| e.reason)
+}
+
+#[cfg(windows)]
+fn recognize_hideout_frame_inner(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<(Vec<HideoutLevelReading>, Option<String>), RecognizeError> {
+    let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
+    match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Hideout, &engine)? {
+        FrameRead::Hideout(readings, raw) => Ok((readings, raw)),
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(not(windows))]
+fn recognize_hideout_frame_inner(
+    _width: u32,
+    _height: u32,
+    _bgra: &[u8],
+) -> Result<(Vec<HideoutLevelReading>, Option<String>), RecognizeError> {
+    Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
+}
+
+/// Run real OCR recognition on an in-memory HIDEOUT frame.
+pub fn recognize_hideout_frame(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<Vec<HideoutLevelReading>, String> {
+    recognize_hideout_frame_inner(width, height, bgra)
+        .map(|(readings, _)| readings)
+        .map_err(|e| e.reason)
 }
 
 /// Run real OCR recognition on an in-memory TASKS_LIST frame.
@@ -2552,6 +3094,7 @@ pub fn apply_trading_read_to_dir(
             screen: ScreenKind::Trading,
             captured_utc,
             standings_captured_utc: None,
+            hideout_captured_utc: None,
             wallet: None,
             wallet_unconfirmed: false,
             is_worker_error: false,
@@ -2595,6 +3138,7 @@ pub fn apply_trading_read_to_dir(
                 screen: ScreenKind::Trading,
                 captured_utc,
                 standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                hideout_captured_utc: None,
                 wallet: manual.wallet.clone(),
                 wallet_unconfirmed: false,
                 is_worker_error: true,
@@ -2672,6 +3216,7 @@ pub fn apply_trading_read_to_dir(
         screen: ScreenKind::Trading,
         captured_utc,
         standings_captured_utc: state::latest_standings_captured_utc(&manual),
+        hideout_captured_utc: None,
         wallet: manual.wallet.clone(),
         wallet_unconfirmed,
         is_worker_error: false,
@@ -2731,6 +3276,7 @@ pub fn apply_stash_read_to_dir_with_ocr(
             screen: ScreenKind::Stash,
             captured_utc,
             standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            hideout_captured_utc: None,
             wallet: manual.wallet.clone(),
             wallet_unconfirmed: false,
             is_worker_error: false,
@@ -2752,6 +3298,7 @@ pub fn apply_stash_read_to_dir_with_ocr(
             screen: ScreenKind::Stash,
             captured_utc,
             standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            hideout_captured_utc: None,
             wallet: manual.wallet.clone(),
             wallet_unconfirmed: true,
             is_worker_error: false,
@@ -2778,6 +3325,7 @@ pub fn apply_stash_read_to_dir_with_ocr(
                 screen: ScreenKind::Stash,
                 captured_utc,
                 standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                hideout_captured_utc: None,
                 wallet: manual.wallet.clone(),
                 wallet_unconfirmed: false,
                 is_worker_error: true,
@@ -2801,6 +3349,7 @@ pub fn apply_stash_read_to_dir_with_ocr(
         screen: ScreenKind::Stash,
         captured_utc,
         standings_captured_utc: state::latest_standings_captured_utc(&manual),
+        hideout_captured_utc: None,
         wallet: manual.wallet.clone(),
         wallet_unconfirmed: false,
         is_worker_error: false,
@@ -2839,6 +3388,7 @@ pub fn apply_task_readings_to_dir(
             screen,
             captured_utc,
             standings_captured_utc: None,
+            hideout_captured_utc: None,
             wallet: None,
             wallet_unconfirmed: false,
             is_worker_error: false,
@@ -2934,6 +3484,7 @@ pub fn apply_task_readings_to_dir(
         screen,
         captured_utc,
         standings_captured_utc: None,
+        hideout_captured_utc: None,
         wallet: None,
         wallet_unconfirmed: false,
         is_worker_error,
@@ -2942,34 +3493,241 @@ pub fn apply_task_readings_to_dir(
     }
 }
 
+/// Apply parsed hideout station level readings to `manual.hideout_levels`.
+///
+/// Updates ONLY the stations present in `readings` (replacing any differently
+/// cased existing key with the canonical name). Never clears or modifies other
+/// stations in `manual.hideout_levels`. Returns `true` iff any station level
+/// was newly added or changed.
+pub fn apply_hideout_levels_to_manual(
+    manual: &mut Manual,
+    readings: &[HideoutLevelReading],
+    captured_utc: &str,
+) -> bool {
+    let mut changed = false;
+    for r in readings {
+        if !(MIN_HIDEOUT_LEVEL..=MAX_HIDEOUT_LEVEL).contains(&r.level) {
+            continue;
+        }
+        let raw_station = r.station.trim();
+        if raw_station.is_empty() {
+            continue;
+        }
+        let canonical = match_hideout_station_name(raw_station).unwrap_or(raw_station);
+        let existing_key = manual
+            .hideout_levels
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(canonical))
+            .cloned();
+        let same = existing_key.as_deref().is_some_and(|k| {
+            k == canonical
+                && manual
+                    .hideout_levels
+                    .get(k)
+                    .is_some_and(|st| st.level == r.level)
+        });
+        if same {
+            continue;
+        }
+        if let Some(old_k) = existing_key {
+            if old_k != canonical {
+                manual.hideout_levels.remove(&old_k);
+            }
+        }
+        manual.hideout_levels.insert(
+            canonical.to_string(),
+            HideoutStationState {
+                level: r.level,
+                captured_utc: Some(captured_utc.to_string()),
+                source: Some("capture".to_string()),
+            },
+        );
+        changed = true;
+    }
+    changed
+}
+
+/// Apply parsed `HIDEOUT` station level readings to `<data_dir>/manual.json`
+/// and `<data_dir>/capture.log` using two-read confirmation via `hideout_confirmer`.
+pub fn apply_hideout_readings_to_dir(
+    data_dir: &Path,
+    readings: &[HideoutLevelReading],
+    raw_ocr: Option<&str>,
+    captured_utc: &str,
+    hideout_confirmer: &mut HideoutLevelConfirmer,
+) -> RecognitionOutcome {
+    let captured_utc = captured_utc.to_string();
+    if readings.is_empty() {
+        let ocr_part = raw_ocr
+            .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+            .unwrap_or_default();
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} HIDEOUT DISCARDED reason=\"no legible hideout station level parsed\"{}",
+                captured_utc, ocr_part
+            ),
+        );
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Hideout,
+            captured_utc,
+            standings_captured_utc: None,
+            hideout_captured_utc: None,
+            wallet: None,
+            wallet_unconfirmed: false,
+            is_worker_error: false,
+            level: None,
+            reason: Some("no legible hideout station level parsed".to_string()),
+        };
+    }
+
+    let (confirmed, unconfirmed) = hideout_confirmer.confirm_batch(readings);
+    for u in &unconfirmed {
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} HIDEOUT DISCARDED reason=\"{}\" station=\"{}\" level={} ocr=\"{}\"",
+                captured_utc,
+                HIDEOUT_LEVEL_NOT_CONFIRMED_REASON,
+                format_ocr_snippet(&u.station),
+                u.level,
+                format_ocr_snippet(&u.raw_ocr)
+            ),
+        );
+    }
+
+    if confirmed.is_empty() {
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Hideout,
+            captured_utc,
+            standings_captured_utc: None,
+            hideout_captured_utc: None,
+            wallet: None,
+            wallet_unconfirmed: false,
+            is_worker_error: false,
+            level: None,
+            reason: Some(HIDEOUT_LEVEL_NOT_CONFIRMED_REASON.to_string()),
+        };
+    }
+
+    let mut manual = state::load_manual(data_dir);
+    let updated = apply_hideout_levels_to_manual(&mut manual, &confirmed, &captured_utc);
+    if updated {
+        if let Err(e) = state::save_manual(data_dir, &manual) {
+            let reason = format!("save manual.json failed: {}", e);
+            append_capture_log(
+                data_dir,
+                &format!("{} HIDEOUT DISCARDED reason=\"{}\"", captured_utc, reason),
+            );
+            return RecognitionOutcome {
+                accepted: false,
+                updated: false,
+                screen: ScreenKind::Hideout,
+                captured_utc,
+                standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                hideout_captured_utc: state::latest_hideout_captured_utc(&manual),
+                wallet: manual.wallet.clone(),
+                wallet_unconfirmed: false,
+                is_worker_error: true,
+                level: manual.level_captured.as_ref().map(|c| c.value),
+                reason: Some(reason),
+            };
+        }
+    }
+
+    for c in &confirmed {
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} HIDEOUT ACCEPTED station=\"{}\" level={} changed={} ocr=\"{}\"",
+                captured_utc,
+                format_ocr_snippet(&c.station),
+                c.level,
+                updated,
+                format_ocr_snippet(&c.raw_ocr)
+            ),
+        );
+    }
+
+    RecognitionOutcome {
+        accepted: true,
+        updated,
+        screen: ScreenKind::Hideout,
+        captured_utc,
+        standings_captured_utc: state::latest_standings_captured_utc(&manual),
+        hideout_captured_utc: state::latest_hideout_captured_utc(&manual),
+        wallet: manual.wallet.clone(),
+        wallet_unconfirmed: false,
+        is_worker_error: false,
+        level: manual.level_captured.as_ref().map(|c| c.value),
+        reason: None,
+    }
+}
+
 /// Entry point called by tests or single-shot callers without persistent confirmers.
 pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> RecognitionOutcome {
     let mut wallet_confirmer = WalletConfirmer::new();
     let mut quest_confirmer = QuestNameConfirmer::new();
-    process_capture_item_with_confirmers(data_dir, item, &mut wallet_confirmer, &mut quest_confirmer)
+    let mut hideout_confirmer = HideoutLevelConfirmer::new();
+    process_capture_item_with_all_confirmers(
+        data_dir,
+        item,
+        &mut wallet_confirmer,
+        &mut quest_confirmer,
+        &mut hideout_confirmer,
+    )
 }
 
-/// Backwards-compatible entry point using a fresh `QuestNameConfirmer`.
+/// Backwards-compatible entry point using fresh `QuestNameConfirmer` and `HideoutLevelConfirmer`.
 pub fn process_capture_item_with_confirmer(
     data_dir: &Path,
     item: &CaptureWorkItem,
     wallet_confirmer: &mut WalletConfirmer,
 ) -> RecognitionOutcome {
     let mut quest_confirmer = QuestNameConfirmer::new();
-    process_capture_item_with_confirmers(data_dir, item, wallet_confirmer, &mut quest_confirmer)
+    let mut hideout_confirmer = HideoutLevelConfirmer::new();
+    process_capture_item_with_all_confirmers(
+        data_dir,
+        item,
+        wallet_confirmer,
+        &mut quest_confirmer,
+        &mut hideout_confirmer,
+    )
 }
 
-/// Entry point called by the capture OCR worker thread.
-///
-/// Validates reads, enforces two-read confirmation for wallets and quest names,
-/// atomically persists `manual.json` / `quest_candidates.json` ONLY when values
-/// actually change, and appends summary lines to `<data_dir>/capture.log` for
-/// every accepted or discarded read.
+/// Backwards-compatible entry point using a fresh `HideoutLevelConfirmer`.
 pub fn process_capture_item_with_confirmers(
     data_dir: &Path,
     item: &CaptureWorkItem,
     wallet_confirmer: &mut WalletConfirmer,
     quest_confirmer: &mut QuestNameConfirmer,
+) -> RecognitionOutcome {
+    let mut hideout_confirmer = HideoutLevelConfirmer::new();
+    process_capture_item_with_all_confirmers(
+        data_dir,
+        item,
+        wallet_confirmer,
+        quest_confirmer,
+        &mut hideout_confirmer,
+    )
+}
+
+/// Entry point called by the capture OCR worker thread.
+///
+/// Validates reads, enforces two-read confirmation for wallets, quest names,
+/// and hideout station levels, atomically persists `manual.json` /
+/// `quest_candidates.json` ONLY when values actually change, and appends
+/// summary lines to `<data_dir>/capture.log` for every accepted or discarded read.
+pub fn process_capture_item_with_all_confirmers(
+    data_dir: &Path,
+    item: &CaptureWorkItem,
+    wallet_confirmer: &mut WalletConfirmer,
+    quest_confirmer: &mut QuestNameConfirmer,
+    hideout_confirmer: &mut HideoutLevelConfirmer,
 ) -> RecognitionOutcome {
     let captured_utc = item.captured_utc.clone();
     match item.screen {
@@ -2996,6 +3754,7 @@ pub fn process_capture_item_with_confirmers(
                         screen: ScreenKind::Trading,
                         captured_utc,
                         standings_captured_utc: None,
+                        hideout_captured_utc: None,
                         wallet: None,
                         wallet_unconfirmed: false,
                         is_worker_error: err.is_worker_error,
@@ -3029,6 +3788,7 @@ pub fn process_capture_item_with_confirmers(
                         screen: ScreenKind::TaskDetail,
                         captured_utc,
                         standings_captured_utc: None,
+                        hideout_captured_utc: None,
                         wallet: None,
                         wallet_unconfirmed: false,
                         is_worker_error: err.is_worker_error,
@@ -3070,6 +3830,7 @@ pub fn process_capture_item_with_confirmers(
                         screen: ScreenKind::TasksList,
                         captured_utc,
                         standings_captured_utc: None,
+                        hideout_captured_utc: None,
                         wallet: None,
                         wallet_unconfirmed: false,
                         is_worker_error: err.is_worker_error,
@@ -3085,6 +3846,46 @@ pub fn process_capture_item_with_confirmers(
                 parsed.raw_ocr.as_deref(),
                 &captured_utc,
                 quest_confirmer,
+            )
+        }
+        ScreenKind::Hideout => {
+            let (readings, raw_ocr) = match recognize_hideout_frame_inner(
+                item.frame.width,
+                item.frame.height,
+                &item.frame.bgra,
+            ) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let ocr_part = err
+                        .raw_ocr
+                        .as_deref()
+                        .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+                        .unwrap_or_default();
+                    append_capture_log(
+                        data_dir,
+                        &format!("{} HIDEOUT DISCARDED reason=\"{}\"{}", captured_utc, err.reason, ocr_part),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::Hideout,
+                        captured_utc,
+                        standings_captured_utc: None,
+                        hideout_captured_utc: None,
+                        wallet: None,
+                        wallet_unconfirmed: false,
+                        is_worker_error: err.is_worker_error,
+                        level: None,
+                        reason: Some(err.reason),
+                    };
+                }
+            };
+            apply_hideout_readings_to_dir(
+                data_dir,
+                &readings,
+                raw_ocr.as_deref(),
+                &captured_utc,
+                hideout_confirmer,
             )
         }
         ScreenKind::Stash => {
@@ -3110,6 +3911,7 @@ pub fn process_capture_item_with_confirmers(
                         screen: ScreenKind::Stash,
                         captured_utc,
                         standings_captured_utc: None,
+                        hideout_captured_utc: None,
                         wallet: None,
                         wallet_unconfirmed: false,
                         is_worker_error: err.is_worker_error,
@@ -4124,5 +4926,243 @@ REWARDS
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         SEQ.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn mk_hreading(station: &str, level: i64) -> HideoutLevelReading {
+        HideoutLevelReading {
+            station: station.to_string(),
+            level,
+            raw_ocr: format!("{} LEVEL {}", station, level),
+        }
+    }
+
+    #[test]
+    fn hideout_station_name_matching_exact_ocr_noise_and_rejections() {
+        assert_eq!(HIDEOUT_STATIONS.len(), 27);
+        for &st in &HIDEOUT_STATIONS {
+            assert_eq!(
+                match_hideout_station_name(st),
+                Some(st),
+                "exact station should match: {}",
+                st
+            );
+            assert_eq!(
+                match_hideout_station_name(&st.to_ascii_uppercase()),
+                Some(st),
+                "uppercase station should match: {}",
+                st
+            );
+        }
+
+        // Trailing punctuation and combined level suffix
+        assert_eq!(match_hideout_station_name("• HEATING: "), Some("Heating"));
+        assert_eq!(match_hideout_station_name("HEATING LEVEL 2"), Some("Heating"));
+        assert_eq!(match_hideout_station_name("STATION: Medstation"), Some("Medstation"));
+        assert_eq!(match_hideout_station_name("Bitcoin Farm - LVL 3"), Some("Bitcoin Farm"));
+
+        // OCR lookalikes (1/I/L, 0/O, 5/S) and minor edit distance on longer names
+        assert_eq!(match_hideout_station_name("HEAT1NG"), Some("Heating"));
+        assert_eq!(match_hideout_station_name("HEATLNG"), Some("Heating"));
+        assert_eq!(match_hideout_station_name("MEDSTAT10N"), Some("Medstation"));
+        assert_eq!(match_hideout_station_name("W0RKBENCH"), Some("Workbench"));
+        assert_eq!(match_hideout_station_name("5TASH"), Some("Stash"));
+        assert_eq!(match_hideout_station_name("MEDSTATON"), Some("Medstation"));
+        assert_eq!(match_hideout_station_name("INTELLIGENCE CENTE"), Some("Intelligence Center"));
+
+        // Reject garbage, short tokens, unrelated UI words, and requirement lines
+        assert_eq!(match_hideout_station_name(""), None);
+        assert_eq!(match_hideout_station_name("GY"), None);
+        assert_eq!(match_hideout_station_name("NO"), None);
+        assert_eq!(match_hideout_station_name("12345"), None);
+        assert_eq!(match_hideout_station_name("OBJECTIVES"), None);
+        assert_eq!(match_hideout_station_name("REWARDS"), None);
+        assert_eq!(match_hideout_station_name("TENTS"), None);
+        assert_eq!(match_hideout_station_name("Requires Generator level 2"), None);
+        assert_eq!(match_hideout_station_name("Increases heating efficiency"), None);
+    }
+
+    #[test]
+    fn hideout_level_parsing_variants_and_bounds() {
+        assert_eq!(parse_hideout_level_value("LEVEL 2"), Some(2));
+        assert_eq!(parse_hideout_level_value("LVL 1"), Some(1));
+        assert_eq!(parse_hideout_level_value("LV. 3"), Some(3));
+        assert_eq!(parse_hideout_level_value("LV 4"), Some(4));
+        assert_eq!(parse_hideout_level_value("L4"), Some(4));
+        assert_eq!(parse_hideout_level_value("LEVEL2"), Some(2));
+        assert_eq!(parse_hideout_level_value("LVL: 5"), Some(5));
+        assert_eq!(parse_hideout_level_value("LV1 3"), Some(3));
+        assert_eq!(parse_hideout_level_value("LEVEL 0"), Some(0));
+        assert_eq!(parse_hideout_level_value("0"), Some(0));
+        assert_eq!(parse_hideout_level_value("6"), Some(6));
+        assert_eq!(parse_hideout_level_value("LEVEL I"), Some(1));
+        assert_eq!(parse_hideout_level_value("LVL II"), Some(2));
+        assert_eq!(parse_hideout_level_value("LV. III"), Some(3));
+        assert_eq!(parse_hideout_level_value("LEVEL IV"), Some(4));
+        assert_eq!(parse_hideout_level_value("LVL V"), Some(5));
+        assert_eq!(parse_hideout_level_value("LEVEL VI"), Some(6));
+
+        // Invalid / out-of-bounds / requirement lines
+        assert_eq!(parse_hideout_level_value("LEVEL 7"), None);
+        assert_eq!(parse_hideout_level_value("LEVEL 99"), None);
+        assert_eq!(parse_hideout_level_value("L9"), None);
+        assert_eq!(parse_hideout_level_value("L20"), None);
+        assert_eq!(parse_hideout_level_value("99"), None);
+        assert_eq!(parse_hideout_level_value("Requires Generator level 2"), None);
+        assert_eq!(parse_hideout_level_value("Next level 3"), None);
+        assert_eq!(parse_hideout_level_value(""), None);
+
+        // Combined detail parsing
+        let r1 = parse_hideout_detail_text("HEATING", "LEVEL 2").unwrap();
+        assert_eq!((r1.station.as_str(), r1.level), ("Heating", 2));
+        let r2 = parse_hideout_detail_text("MEDSTATION\nLVL 3", "").unwrap();
+        assert_eq!((r2.station.as_str(), r2.level), ("Medstation", 3));
+        let r3 = parse_hideout_detail_text("WORKBENCH LV. 2", "").unwrap();
+        assert_eq!((r3.station.as_str(), r3.level), ("Workbench", 2));
+        assert!(parse_hideout_detail_text("HEATING", "LEVEL 99").is_none());
+        assert!(parse_hideout_detail_text("UNKNOWN", "LEVEL 2").is_none());
+    }
+
+    #[test]
+    fn hideout_confirmer_two_read_flicker_discipline() {
+        let mut c = HideoutLevelConfirmer::new();
+        let h1 = mk_hreading("Heating", 1);
+        let h2 = mk_hreading("Heating", 2);
+        let h3 = mk_hreading("Heating", 3);
+
+        // Heating=1 -> unconfirmed
+        let (conf, unconf) = c.confirm_batch(&[h1]);
+        assert!(conf.is_empty());
+        assert_eq!(unconf.len(), 1);
+
+        // Heating=2 -> unconfirmed (replaces pending Heating=1)
+        let (conf, unconf) = c.confirm_batch(&[h2.clone()]);
+        assert!(conf.is_empty());
+        assert_eq!(unconf, vec![h2.clone()]);
+
+        // Heating=2 -> confirmed
+        let (conf, unconf) = c.confirm_batch(&[h2.clone()]);
+        assert_eq!(conf, vec![h2.clone()]);
+        assert!(unconf.is_empty());
+
+        // Heating=3 -> unconfirmed
+        let (conf, unconf) = c.confirm_batch(&[h3.clone()]);
+        assert!(conf.is_empty());
+        assert_eq!(unconf, vec![h3.clone()]);
+
+        // Flicker to empty batch drops pending
+        let (conf, unconf) = c.confirm_batch(&[]);
+        assert!(conf.is_empty() && unconf.is_empty());
+
+        // Heating=3 again must re-confirm
+        let (conf, unconf) = c.confirm_batch(&[h3]);
+        assert!(conf.is_empty());
+        assert_eq!(unconf.len(), 1);
+    }
+
+    #[test]
+    fn apply_hideout_readings_partial_update_preserves_other_stations_and_logs() {
+        let dir = std::env::temp_dir().join(format!(
+            "eft-hq-hideout-apply-{}-{}",
+            std::process::id(),
+            timeutil_test_seq()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Seed an existing station (including lowercase key to verify canonical replacement).
+        let mut seed = Manual::default();
+        seed.hideout_levels.insert(
+            "generator".into(),
+            HideoutStationState {
+                level: 2,
+                captured_utc: Some("2026-12-28T00:00:00Z".into()),
+                source: Some("manual".into()),
+            },
+        );
+        seed.hideout_levels.insert(
+            "Stash".into(),
+            HideoutStationState {
+                level: 3,
+                captured_utc: Some("2026-12-28T00:00:00Z".into()),
+                source: Some("manual".into()),
+            },
+        );
+        state::save_manual(&dir, &seed).unwrap();
+
+        let mut confirmer = HideoutLevelConfirmer::new();
+        let heating2 = mk_hreading("Heating", 2);
+
+        // First read -> discarded (unconfirmed), manual untouched
+        let r1 = apply_hideout_readings_to_dir(
+            &dir,
+            &[heating2.clone()],
+            Some("HEATING LEVEL 2"),
+            "2026-12-29T06:00:00Z",
+            &mut confirmer,
+        );
+        assert!(!r1.accepted && !r1.updated);
+        assert_eq!(r1.reason.as_deref(), Some(HIDEOUT_LEVEL_NOT_CONFIRMED_REASON));
+        assert!(!state::load_manual(&dir).hideout_levels.contains_key("Heating"));
+
+        // Second consecutive read -> accepted and saved, Stash & generator preserved
+        let r2 = apply_hideout_readings_to_dir(
+            &dir,
+            &[heating2.clone()],
+            Some("HEATING LEVEL 2"),
+            "2026-12-29T06:00:02Z",
+            &mut confirmer,
+        );
+        assert!(r2.accepted && r2.updated);
+        assert_eq!(r2.hideout_captured_utc.as_deref(), Some("2026-12-29T06:00:02Z"));
+        let loaded = state::load_manual(&dir);
+        assert_eq!(loaded.hideout_levels.get("Heating").map(|s| s.level), Some(2));
+        assert_eq!(
+            loaded.hideout_levels.get("Heating").and_then(|s| s.source.as_deref()),
+            Some("capture")
+        );
+        assert_eq!(loaded.hideout_levels.get("Stash").map(|s| s.level), Some(3));
+        assert_eq!(loaded.hideout_levels.get("generator").map(|s| s.level), Some(2));
+
+        // Third identical read -> accepted, updated=false
+        let r3 = apply_hideout_readings_to_dir(
+            &dir,
+            &[heating2],
+            Some("HEATING LEVEL 2"),
+            "2026-12-29T06:00:04Z",
+            &mut confirmer,
+        );
+        assert!(r3.accepted && !r3.updated);
+
+        // Partial update for Generator normalizes lowercase key without duplicating or wiping others.
+        let mut m = state::load_manual(&dir);
+        assert!(apply_hideout_levels_to_manual(
+            &mut m,
+            &[mk_hreading("Generator", 3)],
+            "2026-12-29T06:00:06Z"
+        ));
+        assert!(!m.hideout_levels.contains_key("generator"));
+        assert_eq!(m.hideout_levels.get("Generator").map(|s| s.level), Some(3));
+        assert_eq!(m.hideout_levels.get("Heating").map(|s| s.level), Some(2));
+        assert_eq!(m.hideout_levels.get("Stash").map(|s| s.level), Some(3));
+
+        // Empty read logs discard
+        let r4 = apply_hideout_readings_to_dir(
+            &dir,
+            &[],
+            Some("NOISE"),
+            "2026-12-29T06:00:08Z",
+            &mut confirmer,
+        );
+        assert!(!r4.accepted && !r4.updated);
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains(
+            "HIDEOUT DISCARDED reason=\"hideout level not confirmed\" station=\"Heating\" level=2"
+        ));
+        assert!(log.contains("HIDEOUT ACCEPTED station=\"Heating\" level=2 changed=true"));
+        assert!(log.contains("HIDEOUT ACCEPTED station=\"Heating\" level=2 changed=false"));
+        assert!(log.contains("HIDEOUT DISCARDED reason=\"no legible hideout station level parsed\" ocr=\"NOISE\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

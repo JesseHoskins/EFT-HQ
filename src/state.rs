@@ -343,6 +343,15 @@ pub struct CapturedLevel {
     pub captured_utc: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct HideoutStationState {
+    pub level: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Manual {
     #[serde(default)]
@@ -357,6 +366,8 @@ pub struct Manual {
     pub trader_state: BTreeMap<String, TraderState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallet: Option<Wallet>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hideout_levels: BTreeMap<String, HideoutStationState>,
     #[serde(default)]
     pub quests: BTreeMap<String, ManualQuest>,
     #[serde(default)]
@@ -370,6 +381,128 @@ pub fn latest_standings_captured_utc(manual: &Manual) -> Option<String> {
         .filter_map(|t| t.captured_utc.as_deref())
         .max()
         .map(|s| s.to_string())
+}
+
+pub fn latest_hideout_captured_utc(manual: &Manual) -> Option<String> {
+    manual
+        .hideout_levels
+        .values()
+        .filter_map(|s| s.captured_utc.as_deref())
+        .max()
+        .map(|s| s.to_string())
+}
+
+const CURRENCY_IDS: &[&str] = &[
+    "5449016a4bdc2d6f028b456f", // Roubles
+    "5696686a4bdc2da3298b456a", // Dollars
+    "569668774bdc2da2298b4568", // Euros
+];
+
+pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
+    let source = meta.hideout_source();
+    let fallback = meta.hideout_fallback();
+    if manual.hideout_levels.is_empty() {
+        return json!({
+            "has_captured_levels": false,
+            "source": source,
+            "fallback": fallback,
+            "captured_utc": Value::Null,
+            "stations": []
+        });
+    }
+
+    let mut stations: Vec<Value> = Vec::new();
+    for (key, st) in &manual.hideout_levels {
+        let Some(smeta) = meta.find_hideout_station(key) else {
+            continue;
+        };
+        let max_level = smeta.levels.iter().map(|l| l.level).max().unwrap_or(0);
+        let next_level = if st.level >= max_level {
+            None
+        } else {
+            Some(st.level + 1)
+        };
+        let maxed = next_level.is_none();
+
+        let mut items: Vec<Value> = Vec::new();
+        let mut prerequisites: Vec<String> = Vec::new();
+        if let Some(nl) = next_level {
+            if let Some(lmeta) = smeta.levels.iter().find(|l| l.level == nl) {
+                for ir in &lmeta.items {
+                    let icon = meta
+                        .item_icon(&ir.item)
+                        .or_else(|| meta.item_icon_by_name(&ir.name));
+                    items.push(json!({
+                        "item": ir.item,
+                        "name": ir.name,
+                        "count": ir.count,
+                        "icon": icon,
+                        "fir": ir.fir,
+                    }));
+                }
+                for tr in &lmeta.trader_requirements {
+                    let note = if !tr.note.trim().is_empty() {
+                        tr.note.clone()
+                    } else {
+                        format!("{} LL{}", tr.trader, tr.level)
+                    };
+                    prerequisites.push(note);
+                }
+                for sk in &lmeta.skill_requirements {
+                    let note = if !sk.note.trim().is_empty() {
+                        sk.note.clone()
+                    } else {
+                        format!("{} Lv. {}", sk.skill, sk.level)
+                    };
+                    prerequisites.push(note);
+                }
+                for sr in &lmeta.station_requirements {
+                    if sr.station.eq_ignore_ascii_case(&smeta.name)
+                        || (!smeta.normalized_name.is_empty()
+                            && sr.station.eq_ignore_ascii_case(&smeta.normalized_name))
+                        || sr.station == smeta.id
+                    {
+                        continue;
+                    }
+                    let note = if !sr.note.trim().is_empty() {
+                        sr.note.clone()
+                    } else {
+                        format!("{} Lv. {}", sr.station, sr.level)
+                    };
+                    prerequisites.push(note);
+                }
+            }
+        }
+
+        stations.push(json!({
+            "id": smeta.id,
+            "name": smeta.name,
+            "level": st.level,
+            "max_level": max_level,
+            "next_level": next_level,
+            "maxed": maxed,
+            "captured_utc": st.captured_utc,
+            "source": st.source,
+            "items": items,
+            "prerequisites": prerequisites,
+        }));
+    }
+
+    stations.sort_by(|a, b| {
+        let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        an.to_ascii_lowercase()
+            .cmp(&bn.to_ascii_lowercase())
+            .then_with(|| an.cmp(bn))
+    });
+
+    json!({
+        "has_captured_levels": true,
+        "source": source,
+        "fallback": fallback,
+        "captured_utc": latest_hideout_captured_utc(manual),
+        "stations": stations,
+    })
 }
 
 pub fn load_manual_with_warning(data_dir: &Path) -> (Manual, Option<String>) {
@@ -1975,9 +2108,13 @@ pub fn build_snapshot_full(
         })
         .collect();
 
+    let hideout_json = compute_hideout_status(manual, meta);
+    let hideout_captured_utc = latest_hideout_captured_utc(manual);
+
     // Compact item_index: single source of truth for item search dropdown.
     // Includes all items from tarkov-meta.json (deduped by lowercase name) plus any
-    // radar / live-quest FiR items absent from meta.items, with stacked quest needs.
+    // radar / live-quest FiR / hideout next-level items absent from meta.items,
+    // with stacked quest needs (index 3) and optional hideout needs (index 4).
     const ITEM_ICON_BASE: &str = "https://assets.tarkov.dev/";
     #[derive(Clone)]
     struct ItemNeed {
@@ -1986,7 +2123,14 @@ pub fn build_snapshot_full(
         ahead: bool,
         blocked: bool,
     }
+    #[derive(Clone)]
+    struct HideoutItemNeed {
+        station: String,
+        next_level: i64,
+        count: i64,
+    }
     let mut needs_by_id: HashMap<String, Vec<ItemNeed>> = HashMap::new();
+    let mut hideout_needs_by_id: HashMap<String, Vec<HideoutItemNeed>> = HashMap::new();
     let mut needs_fallback_names: HashMap<String, String> = HashMap::new();
     let mut needs_fallback_icons: HashMap<String, String> = HashMap::new();
     let mut record_need = |id: &str, name: &str, icon: &str, quest: &str, count: i64, ahead: bool, blocked: bool| {
@@ -2052,20 +2196,62 @@ pub fn build_snapshot_full(
             }
         }
     }
+    if let Some(stations) = hideout_json.get("stations").and_then(|v| v.as_array()) {
+        for s in stations {
+            if s.get("maxed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let Some(next_level) = s.get("next_level").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let station_name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if station_name.is_empty() {
+                continue;
+            }
+            if let Some(items) = s.get("items").and_then(|v| v.as_array()) {
+                for iv in items {
+                    let id = iv.get("item").and_then(|v| v.as_str()).unwrap_or("");
+                    if id.is_empty() || CURRENCY_IDS.contains(&id) {
+                        continue;
+                    }
+                    let name = iv.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                    let icon = iv.get("icon").and_then(|v| v.as_str()).unwrap_or("");
+                    let count = iv.get("count").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+                    let list = hideout_needs_by_id.entry(id.to_string()).or_default();
+                    if let Some(ex) = list.iter_mut().find(|n| n.station == station_name && n.next_level == next_level) {
+                        ex.count += count;
+                    } else {
+                        list.push(HideoutItemNeed {
+                            station: station_name.to_string(),
+                            next_level,
+                            count,
+                        });
+                    }
+                    if !name.is_empty() {
+                        needs_fallback_names.entry(id.to_string()).or_insert_with(|| name.to_string());
+                    }
+                    if !icon.is_empty() {
+                        needs_fallback_icons.entry(id.to_string()).or_insert_with(|| icon.to_string());
+                    }
+                }
+            }
+        }
+    }
 
-    // Dedupe meta items by lowercase name, preferring: has_needs > has_icon > smallest id.
+    // Dedupe meta items by lowercase name, preferring: has_any_needs > has_icon > smallest id.
     let mut best_by_name: HashMap<String, (String, String)> = HashMap::new();
     let consider_item = |best: &mut HashMap<String, (String, String)>, id: &str, name: &str| {
         if name.trim().is_empty() {
             return;
         }
         let low = name.to_ascii_lowercase();
-        let has_needs = needs_by_id.contains_key(id);
+        let has_needs = needs_by_id.contains_key(id) || hideout_needs_by_id.contains_key(id);
         let has_icon = meta.item_icon(id).is_some() || needs_fallback_icons.contains_key(id);
         let rank = (has_needs, has_icon);
         match best.get(&low) {
             Some((old_id, _)) => {
-                let old_needs = needs_by_id.contains_key(old_id.as_str());
+                let old_needs = needs_by_id.contains_key(old_id.as_str())
+                    || hideout_needs_by_id.contains_key(old_id.as_str());
                 let old_icon = meta.item_icon(old_id).is_some() || needs_fallback_icons.contains_key(old_id.as_str());
                 let old_rank = (old_needs, old_icon);
                 if rank > old_rank || (rank == old_rank && id < old_id.as_str()) {
@@ -2083,7 +2269,7 @@ pub fn build_snapshot_full(
     for (id, name) in &needs_fallback_names {
         consider_item(&mut best_by_name, id, name);
     }
-    // Also merge needs from duplicate-named item IDs onto the chosen canonical entry.
+    // Also merge quest & hideout needs from duplicate-named item IDs onto the chosen canonical entry.
     let mut merged_needs: HashMap<String, Vec<ItemNeed>> = HashMap::new();
     for (id, list) in &needs_by_id {
         let name = meta
@@ -2111,6 +2297,30 @@ pub fn build_snapshot_full(
             }
         }
     }
+    let mut merged_hideout_needs: HashMap<String, Vec<HideoutItemNeed>> = HashMap::new();
+    for (id, list) in &hideout_needs_by_id {
+        let name = meta
+            .item_name(id)
+            .or_else(|| needs_fallback_names.get(id).map(|s| s.as_str()))
+            .unwrap_or(id);
+        let target_id = best_by_name
+            .get(&name.to_ascii_lowercase())
+            .map(|(cid, _)| cid.as_str())
+            .unwrap_or(id.as_str());
+        let dst = merged_hideout_needs.entry(target_id.to_string()).or_default();
+        for n in list {
+            if let Some(ex) = dst
+                .iter_mut()
+                .find(|x| x.station == n.station && x.next_level == n.next_level)
+            {
+                if n.count > ex.count {
+                    ex.count = n.count;
+                }
+            } else {
+                dst.push(n.clone());
+            }
+        }
+    }
     let mut item_entries: Vec<(String, String, String)> = best_by_name
         .into_iter()
         .map(|(low, (id, name))| (low, id, name))
@@ -2131,7 +2341,9 @@ pub fn build_snapshot_full(
             };
             let mut needs = merged_needs.remove(&id).unwrap_or_default();
             needs.sort_by(|a, b| a.ahead.cmp(&b.ahead).then_with(|| a.quest.cmp(&b.quest)));
-            if needs.is_empty() {
+            let mut hneeds = merged_hideout_needs.remove(&id).unwrap_or_default();
+            hneeds.sort_by(|a, b| a.station.cmp(&b.station).then_with(|| a.next_level.cmp(&b.next_level)));
+            if needs.is_empty() && hneeds.is_empty() {
                 match icon_val {
                     None => json!([id, name]),
                     Some(iv) => json!([id, name, iv]),
@@ -2148,7 +2360,21 @@ pub fn build_snapshot_full(
                         })
                     })
                     .collect();
-                json!([id, name, icon_val.unwrap_or(Value::Null), needs_json])
+                if hneeds.is_empty() {
+                    json!([id, name, icon_val.unwrap_or(Value::Null), needs_json])
+                } else {
+                    let hneeds_json: Vec<Value> = hneeds
+                        .into_iter()
+                        .map(|n| {
+                            json!({
+                                "station": n.station,
+                                "next_level": n.next_level,
+                                "count": n.count
+                            })
+                        })
+                        .collect();
+                    json!([id, name, icon_val.unwrap_or(Value::Null), needs_json, hneeds_json])
+                }
             }
         })
         .collect();
@@ -2165,6 +2391,10 @@ pub fn build_snapshot_full(
         "level": level_json,
         "wallet": manual.wallet,
         "standings_captured_utc": standings_captured_utc,
+        "hideout_captured_utc": hideout_captured_utc,
+        "hideout_source": meta.hideout_source(),
+        "hideout_fallback": meta.hideout_fallback(),
+        "hideout": hideout_json,
         "quests": quest_list,
         "quest_proposals": all_proposals,
         "rep_toggles": rep_toggles,
@@ -2249,9 +2479,17 @@ pub fn build_snapshot_full(
                 }
             }
             _ => {
-                // Last resort: drop zero-need entries from item_index so needed items survive.
+                // Last resort: drop zero-need entries from item_index so quest/hideout needed items survive.
                 if let Some(idx) = snap.get_mut("item_index").and_then(|v| v.as_array_mut()) {
-                    idx.retain(|row| row.as_array().map(|a| a.len() >= 4).unwrap_or(false));
+                    idx.retain(|row| {
+                        row.as_array()
+                            .map(|a| {
+                                a.len() >= 5
+                                    || (a.len() >= 4
+                                        && a[3].as_array().map(|q| !q.is_empty()).unwrap_or(false))
+                            })
+                            .unwrap_or(false)
+                    });
                 }
             }
         }
@@ -2682,5 +2920,230 @@ mod tests {
             .unwrap()
             .iter()
             .any(|v| v == qid));
+    }
+
+    fn write_frozen_hideout_meta(dir: &Path, source: &str, fallback: bool) {
+        let meta_json = json!({
+            "hideout_source": source,
+            "hideout_fallback": fallback,
+            "items": {
+                "5d1b317c86f7742523398392": "Classic matches",
+                "590a3b0486f7743954552bdb": "Printed circuit board",
+                "5d1b371186f774253763a656": "Crickent lighter",
+                "5449016a4bdc2d6f028b456f": "Roubles"
+            },
+            "quests": {
+                "111111111111111111111111": {
+                    "name": "Match Quest",
+                    "trader": "Prapor",
+                    "fir_items": [
+                        { "item": "5d1b317c86f7742523398392", "name": "Classic matches", "count": 3 }
+                    ]
+                }
+            },
+            "hideout_stations": {
+                "st-heating": {
+                    "id": "st-heating",
+                    "name": "Heating",
+                    "normalized_name": "heating",
+                    "levels": [
+                        {
+                            "level": 1,
+                            "items": [
+                                { "item": "5449016a4bdc2d6f028b456f", "name": "Roubles", "count": 25000, "fir": false }
+                            ]
+                        },
+                        {
+                            "level": 2,
+                            "items": [
+                                { "item": "5d1b317c86f7742523398392", "name": "Classic matches", "count": 2, "fir": false },
+                                { "item": "5d1b371186f774253763a656", "name": "Crickent lighter", "count": 1, "fir": false },
+                                { "item": "5449016a4bdc2d6f028b456f", "name": "Roubles", "count": 50000, "fir": false }
+                            ],
+                            "trader_requirements": [
+                                { "trader": "Ragman", "level": 2, "note": "Ragman LL2" }
+                            ],
+                            "skill_requirements": [
+                                { "skill": "Endurance", "level": 1, "note": "Endurance Lv. 1" }
+                            ],
+                            "station_requirements": [
+                                { "station": "Heating", "level": 1, "note": "Heating Lv. 1" },
+                                { "station": "Vents", "level": 1, "note": "Vents Lv. 1" }
+                            ]
+                        },
+                        {
+                            "level": 3,
+                            "items": [
+                                { "item": "590a3b0486f7743954552bdb", "name": "Printed circuit board", "count": 5, "fir": false }
+                            ]
+                        }
+                    ]
+                },
+                "st-vents": {
+                    "id": "st-vents",
+                    "name": "Vents",
+                    "normalized_name": "vents",
+                    "levels": [
+                        { "level": 1, "items": [] },
+                        { "level": 2, "items": [] }
+                    ]
+                }
+            }
+        });
+        fs::write(dir.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn hideout_empty_manual_never_invents_levels() {
+        let dir = TestDir::new("hideout-empty");
+        write_frozen_hideout_meta(&dir.0, "pvp-season", false);
+        let meta = Meta::load(&dir.0);
+        let snap = build_snapshot_full(
+            &[],
+            &Manual::default(),
+            &meta,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &[],
+        );
+
+        assert_eq!(snap["hideout"]["has_captured_levels"], false);
+        assert_eq!(snap["hideout"]["stations"].as_array().unwrap().len(), 0);
+        assert!(snap["hideout_captured_utc"].is_null());
+        assert_eq!(snap["hideout_source"], "pvp-season");
+        assert_eq!(snap["hideout_fallback"], false);
+
+        for row in snap["item_index"].as_array().unwrap() {
+            assert!(row.as_array().unwrap().len() < 5);
+        }
+    }
+
+    #[test]
+    fn hideout_next_level_maxed_prereqs_item_index_and_no_radar() {
+        let dir = TestDir::new("hideout-full");
+        write_frozen_hideout_meta(&dir.0, "regular", true);
+        let meta = Meta::load(&dir.0);
+
+        let mut manual = Manual::default();
+        manual.hideout_levels.insert(
+            "heating".into(),
+            HideoutStationState {
+                level: 1,
+                captured_utc: Some("2026-12-29T05:00:00Z".into()),
+                source: Some("capture".into()),
+            },
+        );
+        manual.hideout_levels.insert(
+            "Vents".into(),
+            HideoutStationState {
+                level: 2,
+                captured_utc: Some("2026-12-29T05:05:00Z".into()),
+                source: Some("capture".into()),
+            },
+        );
+
+        // Active quest needing Classic matches (FiR) to verify both quest + hideout needs coexist.
+        let ev = Event {
+            id: "ev-match-quest".into(),
+            v: 1,
+            ts: 1735434000,
+            kind: "quest.started".into(),
+            session: Some("s1".into()),
+            data: json!({ "quest": "111111111111111111111111" }),
+        };
+
+        let snap = build_snapshot_full(
+            &[ev],
+            &manual,
+            &meta,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &[],
+        );
+
+        assert_eq!(snap["hideout_source"], "regular");
+        assert_eq!(snap["hideout_fallback"], true);
+        assert_eq!(snap["hideout_captured_utc"], "2026-12-29T05:05:00Z");
+        assert_eq!(snap["hideout"]["has_captured_levels"], true);
+
+        let stations = snap["hideout"]["stations"].as_array().unwrap();
+        assert_eq!(stations.len(), 2);
+
+        // Heating at L1 -> next_level is L2 (NOT L1, NOT L3)
+        let heating = &stations[0];
+        assert_eq!(heating["name"], "Heating");
+        assert_eq!(heating["level"], 1);
+        assert_eq!(heating["max_level"], 3);
+        assert_eq!(heating["next_level"], 2);
+        assert_eq!(heating["maxed"], false);
+        let h_items = heating["items"].as_array().unwrap();
+        assert_eq!(h_items.len(), 3); // includes Roubles in shopping list
+        let h_item_names: Vec<&str> = h_items.iter().filter_map(|i| i["name"].as_str()).collect();
+        assert!(h_item_names.contains(&"Classic matches"));
+        assert!(h_item_names.contains(&"Crickent lighter"));
+        assert!(h_item_names.contains(&"Roubles"));
+        assert!(!h_item_names.contains(&"Printed circuit board"));
+
+        // Non-item prereqs surfaced; self-referencing Heating Lv. 1 filtered out
+        let prereqs: Vec<&str> = heating["prerequisites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        assert_eq!(prereqs, vec!["Ragman LL2", "Endurance Lv. 1", "Vents Lv. 1"]);
+
+        // Vents at max level 2 -> maxed: true, next_level: null, empty items/prereqs
+        let vents = &stations[1];
+        assert_eq!(vents["name"], "Vents");
+        assert_eq!(vents["maxed"], true);
+        assert!(vents["next_level"].is_null());
+        assert!(vents["items"].as_array().unwrap().is_empty());
+        assert!(vents["prerequisites"].as_array().unwrap().is_empty());
+
+        // Watch For (radar) does NOT include hideout-only item (Crickent lighter)
+        let radar_names: Vec<&str> = snap["radar"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["name"].as_str())
+            .collect();
+        assert!(radar_names.contains(&"Classic matches")); // from quest
+        assert!(!radar_names.contains(&"Crickent lighter")); // hideout-only, NOT on radar
+
+        // Item Check item_index checks
+        let idx = snap["item_index"].as_array().unwrap();
+        let find_row = |id: &str| {
+            idx.iter()
+                .find(|r| r[0].as_str() == Some(id))
+                .and_then(|r| r.as_array())
+        };
+
+        // Classic matches: BOTH quest needs at [3] and hideout needs at [4]
+        let matches_row = find_row("5d1b317c86f7742523398392").unwrap();
+        assert_eq!(matches_row.len(), 5);
+        assert_eq!(matches_row[3].as_array().unwrap().len(), 1);
+        assert_eq!(matches_row[3][0]["quest"], "Match Quest");
+        assert_eq!(matches_row[4].as_array().unwrap().len(), 1);
+        assert_eq!(matches_row[4][0]["station"], "Heating");
+        assert_eq!(matches_row[4][0]["next_level"], 2);
+        assert_eq!(matches_row[4][0]["count"], 2);
+
+        // Crickent lighter: hideout-only -> empty [] at [3], hideout needs at [4]
+        let lighter_row = find_row("5d1b371186f774253763a656").unwrap();
+        assert_eq!(lighter_row.len(), 5);
+        assert!(lighter_row[3].as_array().unwrap().is_empty());
+        assert_eq!(lighter_row[4].as_array().unwrap().len(), 1);
+        assert_eq!(lighter_row[4][0]["station"], "Heating");
+        assert_eq!(lighter_row[4][0]["next_level"], 2);
+        assert_eq!(lighter_row[4][0]["count"], 1);
+
+        // Roubles (currency) excluded from item_index hideout needs
+        let roubles_row = find_row("5449016a4bdc2d6f028b456f").unwrap();
+        assert!(roubles_row.len() < 5);
+
+        // Printed circuit board (L3, NOT next_level) has no hideout needs
+        let pcb_row = find_row("590a3b0486f7743954552bdb").unwrap();
+        assert!(pcb_row.len() < 5);
     }
 }

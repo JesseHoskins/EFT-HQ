@@ -123,6 +123,68 @@ pub struct CraftMeta {
     pub product_name: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HideoutItemReq {
+    pub item: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "one")]
+    pub count: i64,
+    #[serde(default)]
+    pub fir: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HideoutTraderReq {
+    pub trader: String,
+    #[serde(default)]
+    pub level: i64,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HideoutSkillReq {
+    pub skill: String,
+    #[serde(default)]
+    pub level: i64,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HideoutStationReq {
+    pub station: String,
+    #[serde(default)]
+    pub level: i64,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HideoutLevelMeta {
+    pub level: i64,
+    #[serde(default)]
+    pub items: Vec<HideoutItemReq>,
+    #[serde(default)]
+    pub trader_requirements: Vec<HideoutTraderReq>,
+    #[serde(default)]
+    pub skill_requirements: Vec<HideoutSkillReq>,
+    #[serde(default)]
+    pub station_requirements: Vec<HideoutStationReq>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HideoutStationMeta {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub normalized_name: String,
+    #[serde(default)]
+    pub levels: Vec<HideoutLevelMeta>,
+}
+
 #[derive(Deserialize, Default)]
 struct MetaFile {
     #[serde(default)]
@@ -137,6 +199,12 @@ struct MetaFile {
     traders: HashMap<String, String>,
     #[serde(default)]
     trader_levels: HashMap<String, Vec<TraderLevel>>,
+    #[serde(default)]
+    hideout_stations: HashMap<String, HideoutStationMeta>,
+    #[serde(default)]
+    hideout_source: Option<String>,
+    #[serde(default)]
+    hideout_fallback: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -401,6 +469,9 @@ pub struct Meta {
     traders: HashMap<String, String>,
     trader_levels_by_name: HashMap<String, Vec<TraderLevel>>,
     daily_templates: HashSet<String>,
+    hideout_stations: Vec<HideoutStationMeta>,
+    hideout_source: Option<String>,
+    hideout_fallback: bool,
 }
 
 fn merge_meta_and_override(m: &QuestMeta, o: &QuestMeta) -> QuestMeta {
@@ -519,6 +590,18 @@ impl Meta {
                 m.crafts = f.crafts;
                 m.traders = f.traders;
                 raw_trader_levels = f.trader_levels;
+                let mut stations: Vec<HideoutStationMeta> = f
+                    .hideout_stations
+                    .into_values()
+                    .map(|mut s| {
+                        s.levels.sort_by_key(|l| l.level);
+                        s
+                    })
+                    .collect();
+                stations.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()).then_with(|| a.name.cmp(&b.name)));
+                m.hideout_stations = stations;
+                m.hideout_source = f.hideout_source;
+                m.hideout_fallback = f.hideout_fallback;
             }
         }
         if let Ok(b) = std::fs::read(data_dir.join("season_overrides.json")) {
@@ -650,6 +733,29 @@ impl Meta {
 
     pub fn all_trader_levels(&self) -> &HashMap<String, Vec<TraderLevel>> {
         &self.trader_levels_by_name
+    }
+
+    pub fn hideout_stations(&self) -> &[HideoutStationMeta] {
+        &self.hideout_stations
+    }
+
+    pub fn hideout_source(&self) -> Option<&str> {
+        self.hideout_source.as_deref()
+    }
+
+    pub fn hideout_fallback(&self) -> bool {
+        self.hideout_fallback
+    }
+
+    pub fn find_hideout_station(&self, name_or_norm: &str) -> Option<&HideoutStationMeta> {
+        let needle = name_or_norm.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.hideout_stations.iter().find(|s| {
+            s.name.eq_ignore_ascii_case(needle)
+                || (!s.normalized_name.is_empty() && s.normalized_name.eq_ignore_ascii_case(needle))
+        })
     }
 
     pub fn is_daily_template(&self, id: &str) -> bool {
@@ -946,5 +1052,51 @@ mod tests {
         assert_eq!(loaded.candidates[0].raw_ocr, "NEW TASK");
         assert!(!loaded.candidates[0].known);
         assert!(loaded.candidates[1].known);
+    }
+
+    #[test]
+    fn hideout_meta_loads_sorted_and_finds_case_insensitively() {
+        let dir = TestDir::new("hideout-meta");
+        let meta_json = serde_json::json!({
+            "hideout_source": "regular",
+            "hideout_fallback": true,
+            "hideout_stations": {
+                "st-vents": {
+                    "id": "st-vents",
+                    "name": "Vents",
+                    "normalized_name": "vents",
+                    "levels": [
+                        { "level": 2, "items": [] },
+                        { "level": 1, "items": [] }
+                    ]
+                },
+                "st-heating": {
+                    "id": "st-heating",
+                    "name": "Heating",
+                    "normalized_name": "heating",
+                    "levels": [
+                        { "level": 1, "items": [] }
+                    ]
+                }
+            }
+        });
+        std::fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::to_vec(&meta_json).unwrap(),
+        )
+        .unwrap();
+
+        let meta = Meta::load(&dir.0);
+        assert_eq!(meta.hideout_source(), Some("regular"));
+        assert!(meta.hideout_fallback());
+        let stations = meta.hideout_stations();
+        assert_eq!(stations.len(), 2);
+        assert_eq!(stations[0].name, "Heating");
+        assert_eq!(stations[1].name, "Vents");
+        assert_eq!(stations[1].levels[0].level, 1);
+        assert_eq!(stations[1].levels[1].level, 2);
+        assert_eq!(meta.find_hideout_station("heating").unwrap().id, "st-heating");
+        assert_eq!(meta.find_hideout_station("VENTS").unwrap().id, "st-vents");
+        assert!(meta.find_hideout_station("nonexistent").is_none());
     }
 }

@@ -59,6 +59,8 @@ pub enum ScreenKind {
     TasksList,
     #[serde(rename = "TASK_DETAIL")]
     TaskDetail,
+    #[serde(rename = "HIDEOUT")]
+    Hideout,
     #[serde(rename = "STASH")]
     Stash,
 }
@@ -69,6 +71,7 @@ impl ScreenKind {
             ScreenKind::Trading => "TRADING",
             ScreenKind::TasksList => "TASKS_LIST",
             ScreenKind::TaskDetail => "TASK_DETAIL",
+            ScreenKind::Hideout => "HIDEOUT",
             ScreenKind::Stash => "STASH",
         }
     }
@@ -112,6 +115,8 @@ pub struct CaptureStatus {
     pub last_read_utc: Option<String>,
     pub last_screen: Option<String>,
     pub last_standings_utc: Option<String>,
+    #[serde(default)]
+    pub last_hideout_utc: Option<String>,
     pub wallet: Option<Wallet>,
     #[serde(default)]
     pub last_note: Option<String>,
@@ -122,6 +127,7 @@ impl CaptureStatus {
     fn new(enabled: bool, data_dir: &Path) -> Self {
         let manual = state::load_manual(data_dir);
         let last_standings_utc = latest_standings_utc(&manual);
+        let last_hideout_utc = state::latest_hideout_captured_utc(&manual);
         Self {
             enabled,
             running: false,
@@ -132,6 +138,7 @@ impl CaptureStatus {
             last_read_utc: None,
             last_screen: None,
             last_standings_utc,
+            last_hideout_utc,
             wallet: manual.wallet,
             last_note: None,
             last_error: None,
@@ -561,9 +568,63 @@ fn matches_tasks_list_fullframe(t: &Thumbnail) -> bool {
     list_std >= 4.0 || list_bright >= 0.01
 }
 
+/// Conservative full-frame heuristic for the EFT Hideout station info/detail panel.
+///
+/// NOTE: Calibrated on synthetic frames only until real hideout PNG captures are
+/// available. Expects dark top/bottom chrome, a calm dark-slate station detail
+/// panel on the left (`x=0.02..0.38, y=0.10..0.72`) containing bright sparse
+/// station title and level text in its upper band (`x=0.03..0.36, y=0.11..0.32`),
+/// and a non-white scene on the right. Kept distinct from `TRADING`,
+/// `TASK_DETAIL`, `TASKS_LIST`, and `STASH`.
+fn matches_hideout_fullframe(t: &Thumbnail) -> bool {
+    let top_bar = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.00, 0.055);
+    let top_lum = avg_lum(top_bar);
+    let top_sat =
+        top_bar.0.max(top_bar.1).max(top_bar.2) - top_bar.0.min(top_bar.1).min(top_bar.2);
+    if !(6.0..=58.0).contains(&top_lum) || top_sat > 24.0 {
+        return false;
+    }
+
+    let bottom_bar = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.90, 0.99);
+    let bottom_lum = avg_lum(bottom_bar);
+    let bottom_sat = bottom_bar.0.max(bottom_bar.1).max(bottom_bar.2)
+        - bottom_bar.0.min(bottom_bar.1).min(bottom_bar.2);
+    if !(6.0..=62.0).contains(&bottom_lum) || bottom_sat > 26.0 {
+        return false;
+    }
+
+    // Left-side dark-slate hideout station info panel.
+    let left_panel = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.38, 0.10, 0.72);
+    let panel_lum = avg_lum(left_panel);
+    let panel_std = region_lum_stddev(t, 0.0, 1.0, 0.02, 0.38, 0.10, 0.72);
+    if !(12.0..=78.0).contains(&panel_lum)
+        || panel_std < 5.0
+        || panel_std > 52.0
+        || left_panel.2 + 4.0 < left_panel.0
+    {
+        return false;
+    }
+
+    // Upper panel header must contain sparse bright station title + level text.
+    let hdr_std = region_lum_stddev(t, 0.0, 1.0, 0.03, 0.36, 0.11, 0.32);
+    let bright_thresh = (panel_lum + 45.0).max(95.0);
+    let hdr_bright = region_bright_frac(t, 0.0, 1.0, 0.03, 0.36, 0.11, 0.32, bright_thresh);
+    if hdr_std < 14.0 || !(0.015..=0.30).contains(&hdr_bright) {
+        return false;
+    }
+
+    // Reject bright desktop windows or all-black frames on the right viewport.
+    let scene_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.45, 0.95, 0.18, 0.82));
+    if !(8.0..=180.0).contains(&scene_lum) {
+        return false;
+    }
+
+    true
+}
+
 /// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::TaskDetail)`,
-/// `Some(ScreenKind::TasksList)`, `Some(ScreenKind::Stash)`, or `None` using a single
-/// compact thumbnail downscale.
+/// `Some(ScreenKind::TasksList)`, `Some(ScreenKind::Hideout)`, `Some(ScreenKind::Stash)`,
+/// or `None` using a single compact thumbnail downscale.
 ///
 /// Handles both full-frame captures (aspect ratio < 3.5) and cropped trader-strip
 /// banners (aspect ratio >= 3.5, matching the real fixture crops).
@@ -600,6 +661,9 @@ pub fn classify_thumbnail(thumb: &Thumbnail, orig_w: u32, orig_h: u32) -> Option
     }
     if matches_tasks_list_fullframe(thumb) {
         return Some(ScreenKind::TasksList);
+    }
+    if matches_hideout_fullframe(thumb) {
+        return Some(ScreenKind::Hideout);
     }
     if matches_stash_fullframe(thumb) {
         return Some(ScreenKind::Stash);
@@ -735,6 +799,8 @@ fn hash_trader_strip_selection(h: &mut u64, frame: &CapturedFrame) {
 /// row (excluding the selected-trader attitude block below y=0.60).
 /// For `TASK_DETAIL`: hashes the trader strip selection band and the detail title ROI.
 /// For `TASKS_LIST`: hashes the trader strip selection band and the task list ROI.
+/// For `HIDEOUT`: hashes the station title and level display ROIs on the left panel
+/// (ignoring the animated 3D hideout scene).
 /// For `STASH`: hashes the top-right currency row.
 pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -769,6 +835,12 @@ pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
         ScreenKind::TasksList => {
             hash_trader_strip_selection(&mut h, frame);
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.52, 0.20, 0.88, 96, 32);
+        }
+        ScreenKind::Hideout => {
+            // Left-side station title + level display region (kept inside the panel border
+            // to ignore animated background scenes outside the panel).
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.38, 0.11, 0.22, 96, 16);
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.38, 0.21, 0.35, 96, 16);
         }
         ScreenKind::Stash => {
             // Top-right currency totals band on stash screen
@@ -995,12 +1067,15 @@ impl CaptureController {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| CaptureStatus::new(false, &self.cfg.data_dir));
-        // Refresh wallet/standings from manual.json if not yet populated in memory
+        // Refresh wallet/standings/hideout from manual.json if not yet populated in memory
         // (e.g., updated externally or via manual edit).
-        if s.wallet.is_none() || s.last_standings_utc.is_none() {
+        if s.wallet.is_none() || s.last_standings_utc.is_none() || s.last_hideout_utc.is_none() {
             let manual = state::load_manual(&self.cfg.data_dir);
             if s.last_standings_utc.is_none() {
                 s.last_standings_utc = latest_standings_utc(&manual);
+            }
+            if s.last_hideout_utc.is_none() {
+                s.last_hideout_utc = state::latest_hideout_captured_utc(&manual);
             }
             if s.wallet.is_none() {
                 s.wallet = manual.wallet;
@@ -1046,6 +1121,7 @@ impl CaptureController {
         let slot = Arc::new(LatestSlot::new());
         let wallet_unconfirmed = Arc::new(AtomicBool::new(false));
         let quest_unconfirmed = Arc::new(AtomicBool::new(false));
+        let hideout_unconfirmed = Arc::new(AtomicBool::new(false));
 
         if let Ok(mut s) = self.status.lock() {
             s.running = true;
@@ -1061,25 +1137,31 @@ impl CaptureController {
         let ocr_status = Arc::clone(&self.status);
         let ocr_wallet_unconfirmed = Arc::clone(&wallet_unconfirmed);
         let ocr_quest_unconfirmed = Arc::clone(&quest_unconfirmed);
+        let ocr_hideout_unconfirmed = Arc::clone(&hideout_unconfirmed);
         let ocr_thread = std::thread::Builder::new()
             .name("eft-hq-ocr".to_string())
             .spawn(move || {
                 let mut wallet_confirmer = recognition::WalletConfirmer::new();
                 let mut quest_confirmer = recognition::QuestNameConfirmer::new();
+                let mut hideout_confirmer = recognition::HideoutLevelConfirmer::new();
                 while let Some(item) = ocr_slot.take_blocking() {
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let outcome = recognition::process_capture_item_with_confirmers(
+                    let outcome = recognition::process_capture_item_with_all_confirmers(
                         &ocr_cfg.data_dir,
                         &item,
                         &mut wallet_confirmer,
                         &mut quest_confirmer,
+                        &mut hideout_confirmer,
                     );
                     let is_quest_unconfirmed = outcome.reason.as_deref()
                         == Some(recognition::QUEST_NAME_NOT_CONFIRMED_REASON);
+                    let is_hideout_unconfirmed = outcome.reason.as_deref()
+                        == Some(recognition::HIDEOUT_LEVEL_NOT_CONFIRMED_REASON);
                     ocr_wallet_unconfirmed.store(outcome.wallet_unconfirmed, Ordering::Release);
                     ocr_quest_unconfirmed.store(is_quest_unconfirmed, Ordering::Release);
+                    ocr_hideout_unconfirmed.store(is_hideout_unconfirmed, Ordering::Release);
                     if outcome.updated {
                         let _ = crate::server::rebuild_snapshot(&ocr_cfg);
                     }
@@ -1094,6 +1176,9 @@ impl CaptureController {
                             if outcome.standings_captured_utc.is_some() {
                                 s.last_standings_utc = outcome.standings_captured_utc;
                             }
+                            if outcome.hideout_captured_utc.is_some() {
+                                s.last_hideout_utc = outcome.hideout_captured_utc;
+                            }
                             if outcome.wallet.is_some() {
                                 s.wallet = outcome.wallet;
                             }
@@ -1103,7 +1188,10 @@ impl CaptureController {
                             if let Some(reason) = outcome.reason {
                                 s.last_error = Some(reason);
                             }
-                        } else if !outcome.wallet_unconfirmed && !is_quest_unconfirmed {
+                        } else if !outcome.wallet_unconfirmed
+                            && !is_quest_unconfirmed
+                            && !is_hideout_unconfirmed
+                        {
                             if let Some(reason) = outcome.reason {
                                 s.last_note = Some(reason);
                             }
@@ -1120,6 +1208,7 @@ impl CaptureController {
         let cap_status = Arc::clone(&self.status);
         let cap_wallet_unconfirmed = Arc::clone(&wallet_unconfirmed);
         let cap_quest_unconfirmed = Arc::clone(&quest_unconfirmed);
+        let cap_hideout_unconfirmed = Arc::clone(&hideout_unconfirmed);
         let capture_thread = std::thread::Builder::new()
             .name("eft-hq-capture".to_string())
             .spawn(move || {
@@ -1130,6 +1219,7 @@ impl CaptureController {
                     cap_status,
                     cap_wallet_unconfirmed,
                     cap_quest_unconfirmed,
+                    cap_hideout_unconfirmed,
                 );
             })
             .ok();
@@ -1183,6 +1273,7 @@ mod platform {
         status: Arc<Mutex<CaptureStatus>>,
         _wallet_unconfirmed: Arc<AtomicBool>,
         _quest_unconfirmed: Arc<AtomicBool>,
+        _hideout_unconfirmed: Arc<AtomicBool>,
     ) {
         log_lifecycle(&cfg.data_dir, "worker started");
         if let Ok(mut s) = status.lock() {
@@ -1608,6 +1699,7 @@ mod platform {
         status: Arc<Mutex<CaptureStatus>>,
         wallet_unconfirmed: Arc<AtomicBool>,
         quest_unconfirmed: Arc<AtomicBool>,
+        hideout_unconfirmed: Arc<AtomicBool>,
     ) {
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         log_lifecycle(&cfg.data_dir, "worker started");
@@ -1621,6 +1713,7 @@ mod platform {
         let mut last_screen_class: Option<Option<ScreenKind>> = None;
         let mut wallet_retry_hash: Option<u64> = None;
         let mut quest_retry_hash: Option<u64> = None;
+        let mut hideout_retry_hash: Option<u64> = None;
 
         while !stop.load(Ordering::Acquire) {
             if last_raid_poll.elapsed() >= RAID_POLL_INTERVAL {
@@ -1633,8 +1726,10 @@ mod platform {
                         last_screen_class = None;
                         wallet_retry_hash = None;
                         quest_retry_hash = None;
+                        hideout_retry_hash = None;
                         wallet_unconfirmed.store(false, Ordering::Release);
                         quest_unconfirmed.store(false, Ordering::Release);
+                        hideout_unconfirmed.store(false, Ordering::Release);
                         log_lifecycle(&cfg.data_dir, "capture suspended: raid active");
                     }
                     GateTransition::Resumed => {
@@ -1642,8 +1737,10 @@ mod platform {
                         last_screen_class = None;
                         wallet_retry_hash = None;
                         quest_retry_hash = None;
+                        hideout_retry_hash = None;
                         wallet_unconfirmed.store(false, Ordering::Release);
                         quest_unconfirmed.store(false, Ordering::Release);
+                        hideout_unconfirmed.store(false, Ordering::Release);
                         log_lifecycle(&cfg.data_dir, "capture resumed: raid ended");
                     }
                     GateTransition::None => {}
@@ -1758,9 +1855,16 @@ mod platform {
                             && wallet_retry_hash != Some(hash);
                         let retry_quest = quest_unconfirmed.swap(false, Ordering::AcqRel)
                             && quest_retry_hash != Some(hash);
-                        if stability.should_submit(screen, hash) || retry_wallet || retry_quest {
+                        let retry_hideout = hideout_unconfirmed.swap(false, Ordering::AcqRel)
+                            && hideout_retry_hash != Some(hash);
+                        if stability.should_submit(screen, hash)
+                            || retry_wallet
+                            || retry_quest
+                            || retry_hideout
+                        {
                             wallet_retry_hash = if retry_wallet { Some(hash) } else { None };
                             quest_retry_hash = if retry_quest { Some(hash) } else { None };
+                            hideout_retry_hash = if retry_hideout { Some(hash) } else { None };
                             stability.mark_submitted(screen, hash);
                             slot.publish(CaptureWorkItem {
                                 screen,
@@ -2182,5 +2286,81 @@ mod tests {
             st.observe(Some(ScreenKind::TaskDetail)),
             Some(ScreenKind::TaskDetail)
         );
+    }
+
+    fn synthetic_hideout_frame(title_variant: u8, level_variant: u8, bg_shade: u8) -> CapturedFrame {
+        let (w, h) = (1920u32, 1080u32);
+        let mut f = solid_frame(w, h, 36 + bg_shade, 34 + bg_shade, 30 + bg_shade);
+        // Dark top chrome bar and bottom toolbar
+        fill_rect(&mut f, 0, 0, w, 56, 18, 22, 26);
+        fill_rect(&mut f, 0, 972, w, h, 16, 20, 24);
+        // Left-side dark-slate hideout station detail panel
+        fill_rect(&mut f, 38, 108, 768, 820, 24, 32, 42);
+        fill_rect(&mut f, 46, 116, 760, 340, 32, 42, 54);
+        // Bright station title bars (y=0.13..0.18)
+        let title_x1 = if title_variant == 0 { 420 } else { 580 };
+        fill_rect(&mut f, 78, 148, title_x1, 188, 232, 235, 238);
+        // Bright level bars (y=0.22..0.26)
+        let level_x1 = if level_variant == 0 { 290 } else { 370 };
+        fill_rect(&mut f, 78, 244, level_x1, 278, 226, 230, 234);
+        f
+    }
+
+    #[test]
+    fn classify_synthetic_hideout_without_false_positives() {
+        let hideout = synthetic_hideout_frame(0, 0, 0);
+        assert_eq!(classify_frame(&hideout), Some(ScreenKind::Hideout));
+
+        // Solid/dark/empty screens must not classify as Hideout.
+        assert_eq!(classify_frame(&solid_frame(1920, 1080, 18, 22, 26)), None);
+        assert_eq!(classify_frame(&solid_frame(1920, 1080, 240, 240, 240)), None);
+
+        // Chrome without left station panel must not classify as Hideout.
+        let mut bare_chrome = solid_frame(1920, 1080, 40, 38, 34);
+        fill_rect(&mut bare_chrome, 0, 0, 1920, 56, 18, 22, 26);
+        fill_rect(&mut bare_chrome, 0, 972, 1920, 1080, 16, 20, 24);
+        assert_eq!(classify_frame(&bare_chrome), None);
+
+        // Ensure TASK_DETAIL, TASKS_LIST, and STASH remain classified as their own kinds.
+        assert_eq!(
+            classify_frame(&synthetic_tasks_frame(true, 0, 0)),
+            Some(ScreenKind::TaskDetail)
+        );
+        assert_eq!(
+            classify_frame(&synthetic_tasks_frame(false, 0, 0)),
+            Some(ScreenKind::TasksList)
+        );
+        let mut stash = solid_frame(1600, 900, 22, 23, 25);
+        for y in 52..82 {
+            for x in 1240..1500 {
+                if (x / 12) % 3 == 0 && (y / 8) % 2 == 0 {
+                    let idx = ((y * stash.width + x) * 4) as usize;
+                    stash.bgra[idx..idx + 4].copy_from_slice(&[210, 210, 210, 255]);
+                }
+            }
+        }
+        assert_eq!(classify_frame(&stash), Some(ScreenKind::Stash));
+    }
+
+    #[test]
+    fn region_hash_for_hideout_changes_on_station_or_level_and_ignores_scene() {
+        let base = synthetic_hideout_frame(0, 0, 0);
+        let scene_changed = synthetic_hideout_frame(0, 0, 35);
+        let title_changed = synthetic_hideout_frame(1, 0, 0);
+        let level_changed = synthetic_hideout_frame(0, 1, 0);
+
+        let h_base = region_hash(&base, ScreenKind::Hideout);
+        assert_eq!(h_base, region_hash(&scene_changed, ScreenKind::Hideout));
+        assert_ne!(h_base, region_hash(&title_changed, ScreenKind::Hideout));
+        assert_ne!(h_base, region_hash(&level_changed, ScreenKind::Hideout));
+    }
+
+    #[test]
+    fn hideout_screen_kind_serde_and_label() {
+        assert_eq!(ScreenKind::Hideout.as_str(), "HIDEOUT");
+        let s = serde_json::to_string(&ScreenKind::Hideout).unwrap();
+        assert_eq!(s, "\"HIDEOUT\"");
+        let back: ScreenKind = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, ScreenKind::Hideout);
     }
 }

@@ -255,17 +255,35 @@ mod fixture_tests {
             'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
             'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
             'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+            'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
             'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
             'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+            'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
             'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
             'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
             'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+            'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
             'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
             'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
             'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
             'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+            'V' => [0b10001, 0b10001, 0b10001, 0b01010, 0b01010, 0b00100, 0b00100],
             'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+            'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+            'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
             'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+            '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+            '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+            '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+            '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+            '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+            '5' => [0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110],
+            '6' => [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+            '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+            '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+            '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+            '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100],
+            '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
             ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
             _ => [0; 7],
         }
@@ -397,5 +415,124 @@ mod fixture_tests {
             "expected Prapor/DEBUT in synthetic TASKS_LIST, got {:?}",
             list
         );
+    }
+
+    fn build_synthetic_hideout_frame(station: &str, level_text: &str) -> (u32, u32, Vec<u8>) {
+        let (w, h) = (1920u32, 1080u32);
+        let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+        // Dim hideout 3D viewport background
+        fill_rect_bgra(&mut bgra, w, h, 0, 0, w, h, 36, 34, 30);
+        // Dark top chrome and bottom toolbar
+        fill_rect_bgra(&mut bgra, w, h, 0, 0, w, 56, 18, 22, 26);
+        fill_rect_bgra(&mut bgra, w, h, 0, 972, w, h, 16, 20, 24);
+        // Left-side dark-slate station detail panel
+        fill_rect_bgra(&mut bgra, w, h, 38, 108, 768, 820, 24, 32, 42);
+        fill_rect_bgra(&mut bgra, w, h, 46, 116, 760, 340, 32, 42, 54);
+        // Station title inside title_rect (x=0.02..0.42, y=0.10..0.22 => y=108..237)
+        draw_text_5x7(&mut bgra, w, h, 76, 152, 5, station, 235, 238, 242);
+        // Level text inside level_rect (x=0.02..0.42, y=0.20..0.34 => y=216..367)
+        draw_text_5x7(&mut bgra, w, h, 76, 256, 5, level_text, 230, 234, 240);
+        (w, h, bgra)
+    }
+
+    #[test]
+    fn synthetic_hideout_frame_runs_real_winrt_ocr_and_confirms() {
+        use eft_hq::capture::{classify_frame, region_hash, CaptureWorkItem, CapturedFrame, ScreenKind};
+        use eft_hq::recognition::{
+            process_capture_item_with_all_confirmers, recognize_hideout_frame,
+            HideoutLevelConfirmer, QuestNameConfirmer, WalletConfirmer,
+            HIDEOUT_LEVEL_NOT_CONFIRMED_REASON,
+        };
+        use eft_hq::state;
+
+        let (hw, hh, hbgra) = build_synthetic_hideout_frame("HEATING", "LEVEL 2");
+        let hframe = CapturedFrame { width: hw, height: hh, bgra: hbgra.clone() };
+        assert_eq!(classify_frame(&hframe), Some(ScreenKind::Hideout));
+        let h_res = recognize_hideout_frame(hw, hh, &hbgra);
+        println!("SYNTHETIC HIDEOUT (Heating 2) WinRT OCR result: {:?}", h_res);
+        if h_res.is_err() {
+            let dbg_dir = std::env::temp_dir().join(format!("eft-hq-hideout-dbg-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dbg_dir);
+            let item = CaptureWorkItem {
+                screen: ScreenKind::Hideout,
+                frame: hframe.clone(),
+                region_hash: 0,
+                captured_utc: "2026-12-29T06:10:00Z".into(),
+            };
+            let _ = eft_hq::recognition::process_capture_item(&dbg_dir, &item);
+            if let Ok(log) = std::fs::read_to_string(dbg_dir.join("capture.log")) {
+                println!("HIDEOUT DEBUG LOG: {}", log);
+            }
+            let _ = std::fs::remove_dir_all(&dbg_dir);
+        }
+        let readings = h_res.expect("WinRT OCR should parse synthetic HIDEOUT Heating frame");
+        assert_eq!(readings.len(), 1);
+        assert_eq!(readings[0].station, "Heating");
+        assert_eq!(readings[0].level, 2);
+
+        let (mw, mh, mbgra) = build_synthetic_hideout_frame("MEDSTATION", "LEVEL 1");
+        let mframe = CapturedFrame { width: mw, height: mh, bgra: mbgra.clone() };
+        assert_eq!(classify_frame(&mframe), Some(ScreenKind::Hideout));
+        let m_res = recognize_hideout_frame(mw, mh, &mbgra);
+        println!("SYNTHETIC HIDEOUT (Medstation 1) WinRT OCR result: {:?}", m_res);
+        let m_readings = m_res.expect("WinRT OCR should parse synthetic HIDEOUT Medstation frame");
+        assert_eq!(m_readings.len(), 1);
+        assert_eq!(m_readings[0].station, "Medstation");
+        assert_eq!(m_readings[0].level, 1);
+
+        let dir = std::env::temp_dir().join(format!("eft-hq-hideout-fixture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut wc = WalletConfirmer::new();
+        let mut qc = QuestNameConfirmer::new();
+        let mut hc = HideoutLevelConfirmer::new();
+
+        let h_item_1 = CaptureWorkItem {
+            screen: ScreenKind::Hideout,
+            frame: hframe.clone(),
+            region_hash: region_hash(&hframe, ScreenKind::Hideout),
+            captured_utc: "2026-12-29T06:10:00Z".into(),
+        };
+        let h_item_2 = CaptureWorkItem {
+            captured_utc: "2026-12-29T06:10:02Z".into(),
+            ..h_item_1.clone()
+        };
+
+        let out1 = process_capture_item_with_all_confirmers(&dir, &h_item_1, &mut wc, &mut qc, &mut hc);
+        assert!(!out1.accepted && !out1.updated);
+        assert_eq!(out1.reason.as_deref(), Some(HIDEOUT_LEVEL_NOT_CONFIRMED_REASON));
+        assert!(state::load_manual(&dir).hideout_levels.is_empty());
+
+        let out2 = process_capture_item_with_all_confirmers(&dir, &h_item_2, &mut wc, &mut qc, &mut hc);
+        assert!(out2.accepted && out2.updated);
+        let manual_after_h = state::load_manual(&dir);
+        assert_eq!(manual_after_h.hideout_levels.get("Heating").map(|s| s.level), Some(2));
+        assert_eq!(
+            manual_after_h.hideout_levels.get("Heating").and_then(|s| s.source.as_deref()),
+            Some("capture")
+        );
+
+        // Partial read for a different station must leave Heating intact!
+        let m_item_1 = CaptureWorkItem {
+            screen: ScreenKind::Hideout,
+            frame: mframe.clone(),
+            region_hash: region_hash(&mframe, ScreenKind::Hideout),
+            captured_utc: "2026-12-29T06:10:04Z".into(),
+        };
+        let m_item_2 = CaptureWorkItem {
+            captured_utc: "2026-12-29T06:10:06Z".into(),
+            ..m_item_1.clone()
+        };
+        let mout1 = process_capture_item_with_all_confirmers(&dir, &m_item_1, &mut wc, &mut qc, &mut hc);
+        assert!(!mout1.accepted && !mout1.updated);
+        let mout2 = process_capture_item_with_all_confirmers(&dir, &m_item_2, &mut wc, &mut qc, &mut hc);
+        assert!(mout2.accepted && mout2.updated);
+
+        let manual_after_m = state::load_manual(&dir);
+        assert_eq!(manual_after_m.hideout_levels.get("Heating").map(|s| s.level), Some(2));
+        assert_eq!(manual_after_m.hideout_levels.get("Medstation").map(|s| s.level), Some(1));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -39,13 +39,27 @@ def main():
         items = fetch("items")["items"]
         items_en = fetch("items_en", required=False)
         crafts_raw = fetch("crafts")
-        hideout = fetch("hideout")
-        hideout_en = fetch("hideout_en", required=False)
+        hideout = fetch("hideout", required=False)
+        hideout_source = "pvp-season" if hideout else None
+        hideout_fallback = False
+        hideout_en = fetch("hideout_en", required=False) if hideout else {}
+        if not hideout:
+            for mode in FALLBACK_MODES:
+                fb_base = f"https://json.tarkov.dev/{mode}"
+                fb_hideout = fetch("hideout", required=False, base=fb_base)
+                if fb_hideout:
+                    hideout = fb_hideout
+                    hideout_en = fetch("hideout_en", required=False, base=fb_base)
+                    hideout_source = mode
+                    hideout_fallback = True
+                    break
     except Exception as e:
         os.makedirs(os.path.dirname(OUT), exist_ok=True)
         with open(OUT, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "fetched_utc": None, "quests": {}, "items": {},
-                       "traders": {}, "crafts": [], "fetch_error": str(e)}, f)
+                       "traders": {}, "crafts": [],
+                       "hideout_source": None, "hideout_fallback": False,
+                       "hideout_stations": {}, "fetch_error": str(e)}, f)
         print(f"meta fetch FAILED: {e}", file=sys.stderr)
         return 1
 
@@ -220,6 +234,92 @@ def main():
         if lvls:
             trader_levels[tid] = lvls
 
+    hideout_stations = {}
+    for sid, s in (hideout or {}).items():
+        if not isinstance(s, dict):
+            continue
+        s_name = station_name.get(sid) or s.get("normalizedName") or s.get("name") or sid
+        s_norm = s.get("normalizedName") or s_name.lower().replace(" ", "-")
+        levels_out = []
+        for lv in s.get("levels") or []:
+            if not isinstance(lv, dict):
+                continue
+            lv_num = lv.get("level")
+            if not isinstance(lv_num, int):
+                continue
+            items_req = []
+            for ir in lv.get("itemRequirements") or []:
+                if not isinstance(ir, dict):
+                    continue
+                iid = ir.get("item")
+                if not iid:
+                    continue
+                attrs = ir.get("attributes") or {}
+                items_req.append({
+                    "item": iid,
+                    "name": item_name(iid) or iid,
+                    "count": int(ir.get("count") or 1),
+                    "fir": bool(attrs.get("foundInRaid")),
+                })
+            trader_reqs = []
+            for tr in lv.get("traderRequirements") or []:
+                if not isinstance(tr, dict):
+                    continue
+                tid = tr.get("trader")
+                t_disp = trader_name(tid) or tid or "Unknown"
+                val = tr.get("value")
+                if val is None:
+                    val = tr.get("level")
+                t_lvl = int(val) if isinstance(val, (int, float)) else 0
+                rtype = tr.get("requirementType") or "level"
+                note = f"{t_disp} LL{t_lvl}" if rtype == "level" else f"{t_disp} {rtype} {t_lvl}"
+                trader_reqs.append({
+                    "trader": t_disp,
+                    "level": t_lvl,
+                    "note": note,
+                })
+            skill_reqs = []
+            for sk in lv.get("skillRequirements") or []:
+                if not isinstance(sk, dict):
+                    continue
+                sk_name = sk.get("skill") or sk.get("name") or ""
+                if not sk_name:
+                    continue
+                sk_lvl = int(sk.get("level") or 0)
+                skill_reqs.append({
+                    "skill": sk_name,
+                    "level": sk_lvl,
+                    "note": f"{sk_name} Lv. {sk_lvl}",
+                })
+            station_reqs = []
+            for sr in lv.get("stationLevelRequirements") or []:
+                if not isinstance(sr, dict):
+                    continue
+                req_sid = sr.get("station")
+                if not req_sid or req_sid == sid:
+                    continue
+                req_sname = station_name.get(req_sid) or req_sid
+                req_lvl = int(sr.get("level") or 0)
+                station_reqs.append({
+                    "station": req_sname,
+                    "level": req_lvl,
+                    "note": f"{req_sname} Lv. {req_lvl}",
+                })
+            levels_out.append({
+                "level": lv_num,
+                "items": items_req,
+                "trader_requirements": trader_reqs,
+                "skill_requirements": skill_reqs,
+                "station_requirements": station_reqs,
+            })
+        levels_out.sort(key=lambda x: x["level"])
+        hideout_stations[sid] = {
+            "id": sid,
+            "name": s_name,
+            "normalized_name": s_norm,
+            "levels": levels_out,
+        }
+
     meta = {"version": 2,
             "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "quests": quests,
@@ -227,12 +327,18 @@ def main():
             "item_icons": item_icons,
             "traders": {tid: trader_name(tid) for tid in traders},
             "trader_levels": trader_levels,
-            "crafts": crafts}
+            "crafts": crafts,
+            "hideout_source": hideout_source,
+            "hideout_fallback": hideout_fallback,
+            "hideout_stations": hideout_stations}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(meta, f)
     extra_info = f" (merged: {merged_extra})" if merged_extra else ""
-    print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(crafts)} crafts")
+    hs_label = hideout_source or "none"
+    if hideout_fallback:
+        hs_label += " [fallback]"
+    print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(crafts)} crafts, {len(hideout_stations)} hideout stations ({hs_label})")
     return 0
 
 

@@ -127,6 +127,7 @@ let unidHasAutoOpened = false;
 let dailiesOpen = false;
 let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
+let editingHideoutStation = null;
 let searchOpen = false;
 let searchActiveIdx = -1;
 let searchLastMatches = [];
@@ -140,6 +141,7 @@ const packedItems = new Set();
 const pendingKeys = new Set();
 const pendingMappingKeys = new Set();
 const pendingRepTraders = new Set();
+const pendingHideoutStations = new Set();
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -556,18 +558,41 @@ function parseItemIndexEntry(entry) {
       blocked: !!n?.blocked,
     }))
     .filter((n) => n.quest);
+  const hideoutRaw = entry.length >= 5 && Array.isArray(entry[4]) ? entry[4] : [];
+  const hideoutNeeds = hideoutRaw
+    .map((h) => ({
+      station: String(h?.station || ""),
+      next_level: h?.next_level != null && Number.isFinite(Number(h.next_level)) ? Number(h.next_level) : null,
+      count: Number(h?.count) > 0 ? Number(h.count) : 1,
+    }))
+    .filter((h) => h.station);
   return {
     id,
     name,
     icon: resolveItemIndexIcon(id, iconRaw),
     needs,
+    hideoutNeeds,
   };
 }
 
+function formatHideoutNeedLine(h) {
+  const lvl = h.next_level != null ? h.next_level : "";
+  const target = lvl !== "" ? `${h.station} ${lvl}` : h.station;
+  return `Needed for ${target} (×${h.count})`;
+}
+
 function formatItemVerdictText(item) {
-  if (!item.needs.length) return "Safe to sell";
-  const parts = item.needs.map((n) => `${n.count} for ${n.quest}`);
-  return `Keep ${parts.join(", ")}`;
+  const hasQuest = item.needs.length > 0;
+  const hasHideout = item.hideoutNeeds.length > 0;
+  if (!hasQuest && !hasHideout) return "Safe to sell";
+  const parts = [];
+  if (hasQuest) {
+    parts.push(`Keep ${item.needs.map((n) => `${n.count} for ${n.quest}`).join(", ")}`);
+  }
+  if (hasHideout) {
+    parts.push(item.hideoutNeeds.map(formatHideoutNeedLine).join(" · "));
+  }
+  return parts.join(" · ");
 }
 
 function searchItemIndex(query) {
@@ -585,8 +610,8 @@ function searchItemIndex(query) {
   }
   hits.sort((a, b) => {
     if (a.rank !== b.rank) return a.rank - b.rank;
-    const an = a.item.needs.length > 0 ? 0 : 1;
-    const bn = b.item.needs.length > 0 ? 0 : 1;
+    const an = a.item.needs.length > 0 ? 0 : (a.item.hideoutNeeds.length > 0 ? 1 : 2);
+    const bn = b.item.needs.length > 0 ? 0 : (b.item.hideoutNeeds.length > 0 ? 1 : 2);
     if (an !== bn) return an - bn;
     return a.item.name.localeCompare(b.item.name);
   });
@@ -635,8 +660,9 @@ function renderItemVerdict(options = {}) {
   } else {
     const top = matches[0];
     const vText = formatItemVerdictText(top);
+    const vCls = top.needs.length > 0 ? "keep" : (top.hideoutNeeds.length > 0 ? "hideout" : "sell");
     out.textContent = `${top.name} — ${vText}`;
-    out.className = `verdict ${top.needs.length ? "keep" : "sell"}`;
+    out.className = `verdict ${vCls}`;
   }
 
   if (!list) return;
@@ -658,13 +684,26 @@ function renderItemVerdict(options = {}) {
   }
 
   list.innerHTML = matches.map((item, idx) => {
-    const isKeep = item.needs.length > 0;
-    const vText = formatItemVerdictText(item);
+    const hasQuest = item.needs.length > 0;
+    const hasHideout = item.hideoutNeeds.length > 0;
+    const lines = [];
+    if (hasQuest) {
+      const qText = `Keep ${item.needs.map((n) => `${n.count} for ${n.quest}`).join(", ")}`;
+      lines.push(`<span class="item-result-verdict keep">${esc(qText)}</span>`);
+    }
+    if (hasHideout) {
+      for (const h of item.hideoutNeeds) {
+        lines.push(`<span class="item-result-verdict hideout">${esc(formatHideoutNeedLine(h))}</span>`);
+      }
+    }
+    if (!hasQuest && !hasHideout) {
+      lines.push(`<span class="item-result-verdict sell">Safe to sell</span>`);
+    }
     const activeCls = idx === searchActiveIdx ? " active" : "";
     return `<div class="item-result-row${activeCls}" role="option" aria-selected="${idx === searchActiveIdx ? "true" : "false"}" data-item-idx="${idx}">
       ${renderItemResultIcon(item.icon)}
       <span class="item-result-name">${esc(item.name)}</span>
-      <span class="item-result-verdict ${isKeep ? "keep" : "sell"}">${esc(vText)}</span>
+      <span class="item-result-verdicts">${lines.join("")}</span>
     </div>`;
   }).join("");
 
@@ -730,6 +769,7 @@ function currentCapture() {
     last_read_utc: base?.last_read_utc || null,
     last_screen: base?.last_screen || null,
     last_standings_utc: base?.last_standings_utc || S?.standings_captured_utc || null,
+    last_hideout_utc: base?.last_hideout_utc || S?.hideout_captured_utc || null,
     wallet,
     last_note: base?.last_note || null,
     last_error: base?.last_error || null,
@@ -767,6 +807,7 @@ async function fetchCaptureStatus() {
   capturePollInFlight = true;
   try {
     const prevReadUtc = S?.capture?.last_read_utc || captureStatus?.last_read_utc || null;
+    const prevHideoutUtc = S?.capture?.last_hideout_utc || captureStatus?.last_hideout_utc || null;
     const r = await fetch("/api/capture");
     if (!r.ok) return;
     const data = await r.json();
@@ -776,7 +817,9 @@ async function fetchCaptureStatus() {
       S.capture = data;
       if (data.wallet) S.wallet = data.wallet;
     }
-    if (data.last_read_utc && data.last_read_utc !== prevReadUtc) {
+    const readChanged = data.last_read_utc && data.last_read_utc !== prevReadUtc;
+    const hideoutChanged = data.last_hideout_utc && data.last_hideout_utc !== prevHideoutUtc;
+    if (readChanged || hideoutChanged) {
       await load();
     } else if (activeView === "session") {
       renderCaptureSection();
@@ -892,6 +935,30 @@ async function patchNeedRep(trader, nextVal) {
     showError(`Rep toggle failed: ${err.message}`);
   } finally {
     pendingRepTraders.delete(trader);
+    render();
+  }
+}
+
+async function patchHideoutLevel(stationName, level) {
+  if (!stationName || pendingHideoutStations.has(stationName)) return;
+  pendingHideoutStations.add(stationName);
+  editingHideoutStation = null;
+  if (activeView === "session") renderSession();
+  try {
+    const nextSnap = await fetchSnapshot("/api/manual", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hideout_levels: { [stationName]: level } }),
+    });
+    S = nextSnap;
+    if (S?.capture && typeof S.capture === "object") {
+      captureStatus = S.capture;
+    }
+    showError("");
+  } catch (err) {
+    showError(`Hideout save failed: ${err.message}`);
+  } finally {
+    pendingHideoutStations.delete(stationName);
     render();
   }
 }
@@ -2109,6 +2176,135 @@ function renderCaptureSection() {
   wireCaptureEvents();
 }
 
+function renderHideoutSection() {
+  const h = (S && S.hideout && typeof S.hideout === "object") ? S.hideout : null;
+  const stations = Array.isArray(h?.stations) ? h.stations : [];
+  const hasCaptured = !!(h && h.has_captured_levels);
+  const capturedUtc = h?.captured_utc || S?.hideout_captured_utc || null;
+  const isFallback = h?.fallback === true || S?.hideout_fallback === true;
+
+  const metaHtml = hasCaptured && capturedUtc
+    ? `<span class="hideout-meta">levels as of <span class="num">${esc(fmtCaptureTime(capturedUtc))}</span></span>`
+    : "";
+  const fallbackHtml = isFallback
+    ? `<div class="hideout-fallback-note">Using standard dataset — in-season requirements may differ.</div>`
+    : "";
+
+  if (!hasCaptured || !stations.length) {
+    return `<div class="panel session-section hideout-section">
+      <div class="hideout-head">
+        <h2>Hideout</h2>
+        ${metaHtml}
+      </div>
+      ${fallbackHtml}
+      <div class="empty-msg hideout-empty">Open your hideout with capture on to load station levels</div>
+    </div>`;
+  }
+
+  const rowsHtml = stations.map((st) => {
+    const name = String(st?.name || "");
+    const level = Number.isFinite(Number(st?.level)) ? Number(st.level) : 0;
+    const maxLevel = Number.isFinite(Number(st?.max_level)) && Number(st.max_level) > 0
+      ? Math.min(10, Number(st.max_level))
+      : Math.max(level, 3);
+    const nextLevel = st?.next_level != null && Number.isFinite(Number(st.next_level))
+      ? Number(st.next_level)
+      : (level < maxLevel ? level + 1 : null);
+    const maxed = !!st?.maxed || nextLevel === null;
+    const isManual = st?.source === "manual";
+    const isEditing = editingHideoutStation === name;
+    const isPending = pendingHideoutStations.has(name);
+    const disabled = isPending ? "disabled" : "";
+
+    const levelText = maxed
+      ? `Lv. ${level} · Maxed`
+      : `Lv. ${level} → Lv. ${nextLevel}`;
+    const btnTitle = isManual
+      ? "Manual override — click to change level"
+      : "Click to set station level manually";
+
+    let pickerHtml = "";
+    if (isEditing) {
+      const opts = [];
+      for (let l = 0; l <= maxLevel; l++) {
+        const curCls = l === level ? " current" : "";
+        opts.push(`<button type="button" class="hideout-level-opt num${curCls}" data-hideout-set="${esc(name)}" data-hideout-val="${l}" ${disabled}>${l}</button>`);
+      }
+      pickerHtml = `<div class="hideout-level-picker" role="group" aria-label="Set ${esc(name)} level">
+        ${opts.join("")}
+        <button type="button" class="hideout-level-cancel" data-hideout-cancel aria-label="Cancel">×</button>
+      </div>`;
+    }
+
+    const items = Array.isArray(st?.items) ? st.items : [];
+    const itemsHtml = !maxed && items.length
+      ? `<div class="hideout-items">${items.map((it) => {
+          const itName = String(it?.name || it?.item || "");
+          const itCount = Number(it?.count) > 0 ? Number(it.count) : 1;
+          return `<span class="hideout-item-chip">${renderItemIcon(it?.icon)}<span>${esc(itName)}</span><span class="hideout-item-qty num">×${itCount}</span></span>`;
+        }).join("")}</div>`
+      : "";
+
+    const prereqs = Array.isArray(st?.prerequisites) ? st.prerequisites.filter(Boolean) : [];
+    const prereqsHtml = !maxed && prereqs.length
+      ? `<div class="hideout-prereqs">${prereqs.map(esc).join(" · ")}</div>`
+      : "";
+
+    return `<div class="hideout-row${maxed ? " is-maxed" : ""}">
+      <div class="hideout-row-top">
+        <span class="hideout-name-wrap">
+          <span class="hideout-name">${esc(name)}</span>
+          ${isManual ? `<span class="hideout-manual-tag">manual</span>` : ""}
+        </span>
+        <div class="hideout-level-ctrl">
+          <button type="button" class="hideout-level-btn num${maxed ? " maxed" : ""}" data-hideout-toggle="${esc(name)}" aria-expanded="${isEditing ? "true" : "false"}" title="${esc(btnTitle)}" ${disabled}>${esc(levelText)}</button>
+          ${pickerHtml}
+        </div>
+      </div>
+      ${itemsHtml}
+      ${prereqsHtml}
+    </div>`;
+  }).join("");
+
+  return `<div class="panel session-section hideout-section">
+    <div class="hideout-head">
+      <h2>Hideout</h2>
+      ${metaHtml}
+    </div>
+    ${fallbackHtml}
+    <div class="hideout-list">${rowsHtml}</div>
+  </div>`;
+}
+
+function wireHideoutEvents() {
+  const root = $("#session-body");
+  if (!root) return;
+  root.querySelectorAll("[data-hideout-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const name = btn.dataset.hideoutToggle;
+      editingHideoutStation = editingHideoutStation === name ? null : name;
+      renderSession();
+    });
+  });
+  root.querySelectorAll("[data-hideout-set]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const name = btn.dataset.hideoutSet;
+      const val = Number(btn.dataset.hideoutVal);
+      if (!Number.isInteger(val) || val < 0 || val > 10) return;
+      patchHideoutLevel(name, val);
+    });
+  });
+  root.querySelectorAll("[data-hideout-cancel]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      editingHideoutStation = null;
+      renderSession();
+    });
+  });
+}
+
 function renderSession() {
   const h = S.health || {};
   const runnable = (S.quests || []).filter((q) => isRunnableQuest(q) && !isUnidentifiedQuest(q)).length;
@@ -2144,6 +2340,7 @@ function renderSession() {
 
   $("#session-body").innerHTML = `<div class="session-stack">
     <div class="panel session-strip">${stripItems.join("")}</div>
+    ${renderHideoutSection()}
     <div class="panel session-section">
       <h2>Recent raids</h2>
       ${raids ? `<table><thead><tr><th>Map</th><th>Start</th><th>Duration</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
@@ -2158,6 +2355,7 @@ function renderSession() {
       <div id="capture-status-area" class="capture-area">${buildCaptureStatusHtml()}</div>
     </div>
   </div>`;
+  wireHideoutEvents();
   wireCaptureEvents();
 }
 
@@ -2167,6 +2365,10 @@ document.addEventListener("click", (e) => {
     openStateKey = null;
     if (activeView === "dispatch") renderDispatch();
     else if (activeView === "tasks") renderTasks();
+  }
+  if (editingHideoutStation && !e.target.closest(".hideout-level-ctrl")) {
+    editingHideoutStation = null;
+    if (activeView === "session") renderSession();
   }
   if (searchOpen && !e.target.closest(".tb-search-wrap")) {
     closeItemResults();
@@ -2182,6 +2384,10 @@ document.addEventListener("keydown", (e) => {
       openStateKey = null;
       if (activeView === "dispatch") renderDispatch();
       else if (activeView === "tasks") renderTasks();
+    }
+    if (editingHideoutStation) {
+      editingHideoutStation = null;
+      if (activeView === "session") renderSession();
     }
   }
 });
