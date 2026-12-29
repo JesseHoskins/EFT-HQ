@@ -317,6 +317,17 @@ pub struct TraderState {
     pub ll: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rep: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_utc: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct Wallet {
+    pub rub: u64,
+    pub eur: u64,
+    pub usd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_utc: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -329,10 +340,21 @@ pub struct Manual {
     pub need_rep: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trader_state: BTreeMap<String, TraderState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet: Option<Wallet>,
     #[serde(default)]
     pub quests: BTreeMap<String, ManualQuest>,
     #[serde(default)]
     pub notes: Vec<Value>,
+}
+
+pub fn latest_standings_captured_utc(manual: &Manual) -> Option<String> {
+    manual
+        .trader_state
+        .values()
+        .filter_map(|t| t.captured_utc.as_deref())
+        .max()
+        .map(|s| s.to_string())
 }
 
 pub fn load_manual_with_warning(data_dir: &Path) -> (Manual, Option<String>) {
@@ -1905,11 +1927,14 @@ pub fn build_snapshot_with_anchors(
         })
         .collect();
 
+    let standings_captured_utc = latest_standings_captured_utc(manual);
     let mut snap = json!({
         "v": 1,
         "generated_utc": timeutil::iso(timeutil::now()),
         "mode": mode,
         "level": {"value": level.0, "source": level.1},
+        "wallet": manual.wallet,
+        "standings_captured_utc": standings_captured_utc,
         "quests": quest_list,
         "rep_toggles": rep_toggles,
         "dailies": dailies,

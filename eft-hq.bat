@@ -39,7 +39,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $repo = 'JesseHoskins/eft-hq'
 $assetName = 'eft-hq-windows.zip'
-$protected = @('manual.json', 'cursor.json', 'events.ndjson', 'snapshot.json')
+$protected = @('manual.json', 'cursor.json', 'events.ndjson', 'snapshot.json', 'capture.json')
 
 $appDir = $env:EFT_HQ_DIR.TrimEnd('\')
 $versionFile = Join-Path $appDir 'version.txt'

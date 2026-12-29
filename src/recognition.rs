@@ -1,0 +1,1791 @@
+//! Screen recognition for EFT TRADING and STASH frames.
+//!
+//! Pure layout calibration, LL roman-numeral badge matching, rep/wallet parsing,
+//! validation, atomic `manual.json` updates, and `capture.log` recording live
+//! here so CI runs cleanly on Linux and Windows without screens or fixtures.
+//!
+//! On Windows, OCR runs in-memory through `Windows.Media.Ocr` (`winrt-crate`)
+//! on upscaled, contrast-stretched BGRA `SoftwareBitmap` crops with ZERO disk
+//! writes.
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
+
+use crate::capture::{CaptureWorkItem, ScreenKind};
+use crate::state::{self, Manual, TraderState, Wallet};
+
+/// Fixed order of traders in EFT's TRADING strip (left to right).
+pub const TRADERS: [&str; 9] = [
+    "Prapor",
+    "Therapist",
+    "Fence",
+    "Skier",
+    "Peacekeeper",
+    "Mechanic",
+    "Ragman",
+    "Jaeger",
+    "Ref",
+];
+
+/// Minimum number of trader reps required to accept a TRADING strip read.
+pub const MIN_TRADER_REPS: usize = 7;
+
+/// Maximum plausible trader reputation value.
+pub const MAX_REP: f64 = 10.0;
+
+#[derive(Clone, Debug)]
+pub struct RecognitionOutcome {
+    pub accepted: bool,
+    pub updated: bool,
+    pub screen: ScreenKind,
+    pub captured_utc: String,
+    pub standings_captured_utc: Option<String>,
+    pub wallet: Option<Wallet>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraderReading {
+    pub trader: String,
+    pub ll: Option<i64>,
+    pub rep: Option<f64>,
+    pub locked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedTrading {
+    pub traders: Vec<TraderReading>,
+    pub wallet: Option<Wallet>,
+    pub reps_count: usize,
+    pub lls_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripLayout {
+    pub strip_y0: u32,
+    pub scale: f32,
+    pub card_stride: f32,
+    pub card_x0: f32,
+    pub badge_dy: f32,
+    pub badge_size: f32,
+}
+
+/// Active OCR backend identifier reported in `/api/capture`.
+pub fn ocr_backend_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "winrt-crate"
+    }
+    #[cfg(not(windows))]
+    {
+        "none"
+    }
+}
+
+// ---------- Pixel helpers (pure, cross-platform) ----------
+
+#[inline]
+fn px_luma(bgra: &[u8], width: u32, x: u32, y: u32) -> u8 {
+    let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+    let b = bgra[idx] as u32;
+    let g = bgra[idx + 1] as u32;
+    let r = bgra[idx + 2] as u32;
+    // Fast perceptual luma (BT.601 integer approximation).
+    ((r * 77 + g * 150 + b * 29) >> 8) as u8
+}
+
+#[inline]
+fn is_neutral_bright(bgra: &[u8], width: u32, x: u32, y: u32, min_c: u8, max_sat: u8) -> bool {
+    let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+    let b = bgra[idx];
+    let g = bgra[idx + 1];
+    let r = bgra[idx + 2];
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    mn >= min_c && (mx - mn) <= max_sat
+}
+
+/// Extract grayscale luma crop clamped to image bounds.
+fn extract_luma_crop(bgra: &[u8], width: u32, height: u32, rect: Rect) -> (Vec<u8>, usize, usize) {
+    let x0 = rect.x.min(width);
+    let y0 = rect.y.min(height);
+    let x1 = rect.x.saturating_add(rect.w).min(width);
+    let y1 = rect.y.saturating_add(rect.h).min(height);
+    let cw = x1.saturating_sub(x0) as usize;
+    let ch = y1.saturating_sub(y0) as usize;
+    let mut out = Vec::with_capacity(cw * ch);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            out.push(px_luma(bgra, width, x, y));
+        }
+    }
+    (out, cw, ch)
+}
+
+/// Prepare a cropped UI text region for WinRT OCR:
+/// auto-detects polarity (bright-on-dark vs dark-on-light selected card),
+/// contrast-stretches to dark-on-white, upscales with bilinear filtering,
+/// and pads with a white border.
+pub fn preprocess_crop_for_ocr(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    rect: Rect,
+    scale: usize,
+    pad: usize,
+    contrast_low: u8,
+    contrast_high: u8,
+) -> (Vec<u8>, u32, u32) {
+    let (luma, cw, ch) = extract_luma_crop(bgra, width, height, rect);
+    if cw == 0 || ch == 0 {
+        return (Vec::new(), 0, 0);
+    }
+    // Determine background polarity from median pixel luminance.
+    let mut sorted = luma.clone();
+    sorted.sort_unstable();
+    let median = sorted[sorted.len() / 2];
+    let light_bg = median >= 115;
+
+    let (eff_lo, eff_hi) = if light_bg {
+        // Selected card: dark ink (~25) on light-gray bg (~180..200).
+        (25.0, 165.0)
+    } else {
+        // Unselected card / wallet: bright ink on dark slate bg.
+        (contrast_low as f32, contrast_high as f32)
+    };
+    let span = (eff_hi - eff_lo).max(1.0);
+
+    let scale = scale.max(1);
+    let sw = cw * scale;
+    let sh = ch * scale;
+    let ow = sw + pad * 2;
+    let oh = sh + pad * 2;
+    let mut out = vec![255u8; ow * oh * 4];
+
+    let sample = |fx: f32, fy: f32| -> f32 {
+        let x0 = fx.floor().clamp(0.0, (cw - 1) as f32) as usize;
+        let y0 = fy.floor().clamp(0.0, (ch - 1) as f32) as usize;
+        let x1 = (x0 + 1).min(cw - 1);
+        let y1 = (y0 + 1).min(ch - 1);
+        let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+        let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+        let p00 = luma[y0 * cw + x0] as f32;
+        let p10 = luma[y0 * cw + x1] as f32;
+        let p01 = luma[y1 * cw + x0] as f32;
+        let p11 = luma[y1 * cw + x1] as f32;
+        let top = p00 + (p10 - p00) * tx;
+        let bot = p01 + (p11 - p01) * tx;
+        top + (bot - top) * ty
+    };
+
+    for dy in 0..sh {
+        let fy = if sh > 1 {
+            (dy as f32) * ((ch - 1) as f32) / ((sh - 1) as f32)
+        } else {
+            0.0
+        };
+        for dx in 0..sw {
+            let fx = if sw > 1 {
+                (dx as f32) * ((cw - 1) as f32) / ((sw - 1) as f32)
+            } else {
+                0.0
+            };
+            let v = sample(fx, fy);
+            let norm = ((v - eff_lo) / span).clamp(0.0, 1.0);
+            let ink = if light_bg {
+                (norm * 255.0).round() as u8
+            } else {
+                ((1.0 - norm) * 255.0).round() as u8
+            };
+            let oidx = ((dy + pad) * ow + (dx + pad)) * 4;
+            out[oidx] = ink;
+            out[oidx + 1] = ink;
+            out[oidx + 2] = ink;
+            out[oidx + 3] = 255;
+        }
+    }
+    (out, ow as u32, oh as u32)
+}
+
+// ---------- TRADING strip layout calibration ----------
+
+/// Locate the horizontal bright divider separating top tabs (`TRADING/TASKS/SERVICES`)
+/// from the trader portrait strip, and robustly calibrate card stride & UI scale.
+///
+/// Works on both full frames (1080p, 1440p, 4K, ultrawide) and cropped strip PNGs.
+pub fn detect_strip_layout(width: u32, height: u32, bgra: &[u8]) -> Option<StripLayout> {
+    if width < 600 || height < 120 {
+        return None;
+    }
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if bgra.len() < expected {
+        return None;
+    }
+
+    let is_cropped_strip = (width as u64) > (height as u64) * 4;
+    let search_y_max = if is_cropped_strip {
+        (height * 40 / 100).min(height.saturating_sub(100))
+    } else {
+        (height * 18 / 100).min(height.saturating_sub(100))
+    };
+
+    let x_start = width * 3 / 100;
+    let x_end = width * 55 / 100;
+    let step = ((x_end - x_start) / 100).max(1);
+
+    let mut strip_y0 = None;
+    for y in 0..search_y_max {
+        let mut bright = 0u32;
+        let mut total = 0u32;
+        let mut x = x_start;
+        while x < x_end {
+            if px_luma(bgra, width, x, y) >= 135 {
+                bright += 1;
+            }
+            total += 1;
+            x += step;
+        }
+        if total > 0 && bright * 2 >= total {
+            strip_y0 = Some(y);
+            break;
+        }
+    }
+    let strip_y0 = strip_y0?;
+
+    // Rough initial scale estimate:
+    // - On cropped strips (e.g. 2308x289, 2306x286), strip_h ~ 230px (badge ~ 27px, stride ~ 166.67px).
+    // - On full frames, EFT UI scales vertically (1440p -> ~230px strip, 1080p -> ~172px).
+    let rough_scale = if is_cropped_strip {
+        ((height - strip_y0) as f32 / 230.0).clamp(0.4, 3.0)
+    } else {
+        (height as f32 / 1440.0).clamp(0.4, 3.0)
+    };
+
+    // Detect the crisp dark vertical separator gaps between trader cards
+    // (works across portraits, ignores yellow selection highlight, and never
+    // gets confused by bright white portrait backgrounds!).
+    let gap_y0 = (strip_y0 as f32 + 12.0 * rough_scale).round() as u32;
+    let gap_y1 = (strip_y0 as f32 + 145.0 * rough_scale).round().min(height as f32) as u32;
+    let scan_x_max = (width as f32 * 0.72).round().min(width as f32) as u32;
+    let mut col_avg = vec![255.0f32; scan_x_max as usize];
+    if gap_y1 > gap_y0 {
+        let ys_step = ((gap_y1 - gap_y0) / 30).max(1);
+        for x in 0..scan_x_max {
+            let mut sum = 0u32;
+            let mut cnt = 0u32;
+            let mut y = gap_y0;
+            while y < gap_y1 {
+                sum += px_luma(bgra, width, x, y) as u32;
+                cnt += 1;
+                y += ys_step;
+            }
+            col_avg[x as usize] = sum as f32 / cnt.max(1) as f32;
+        }
+    }
+
+    // Refine card_stride and card_x0 via dark-gap periodicity scoring around rough_scale.
+    // On a real EFT strip, column gaps sit every `stride` pixels right before each card left edge:
+    // card_i left edge = x0 + i * stride, gap center = card_i left edge - 3 * scale.
+    // Score against the exact badge_x position by measuring local contrast drop at gap centers.
+    let mut best_score = f32::MIN;
+    let mut best_stride = 166.67 * rough_scale;
+    let mut best_x0 = 15.0 * rough_scale;
+
+    let stride_min = 166.67 * (rough_scale * 0.85);
+    let stride_max = 166.67 * (rough_scale * 1.15);
+    let mut stride_cand = stride_min;
+    while stride_cand <= stride_max {
+        let sc = stride_cand / 166.67;
+        let x0_min = (8.0 * sc).round().max(0.0) as i32;
+        let x0_max = (24.0 * sc).round().min(scan_x_max as f32 * 0.08) as i32;
+        for x0_i in x0_min..=x0_max {
+            let mut score = 0.0f32;
+            for i in 0..9 {
+                let gx = (x0_i as f32 + i as f32 * stride_cand - 3.5 * sc).round() as i32;
+                let lx = (x0_i as f32 + i as f32 * stride_cand + 3.0 * sc).round() as i32;
+                if gx >= 0 && (lx as u32) < scan_x_max {
+                    // Reward dark gap right before a brighter card left edge!
+                    score += col_avg[lx as usize] - col_avg[gx as usize];
+                }
+            }
+            if score > best_score {
+                best_score = score;
+                best_stride = stride_cand;
+                best_x0 = x0_i as f32;
+            }
+        }
+        stride_cand += 0.25;
+    }
+
+    let scale = (best_stride / 166.67).clamp(0.4, 3.0);
+    let badge_dy = 13.0 * scale;
+    let badge_size = 27.0 * scale;
+
+    // Refine card_x0 and badge_dy using the neutral bright square of Card 0 (and others that match tight size).
+    let mut xs_off = Vec::new();
+    let mut dys = Vec::new();
+    let mut szs = Vec::new();
+    for i in 0..9 {
+        let cx = best_x0 + i as f32 * best_stride;
+        let search = Rect {
+            x: (cx - 4.0 * scale).round().max(0.0) as u32,
+            y: (strip_y0 as f32 + 7.0 * scale).round().max(0.0) as u32,
+            w: (36.0 * scale).round().max(12.0) as u32,
+            h: (38.0 * scale).round().max(12.0) as u32,
+        };
+        if let Some(b) = find_badge_square(bgra, width, height, search) {
+            let min_s = (22.0 * scale).round() as u32;
+            let max_s = (31.0 * scale).round() as u32;
+            if b.w >= min_s && b.w <= max_s && b.h >= min_s && b.h <= max_s {
+                xs_off.push((i, b.x as f32));
+                dys.push(b.y.saturating_sub(strip_y0) as f32);
+                szs.push((b.w + b.h) as f32 * 0.5);
+            }
+        }
+    }
+
+    if xs_off.len() >= 3 {
+        let n = xs_off.len() as f32;
+        let mut sx = 0.0f32;
+        let mut sy = 0.0f32;
+        let mut sxx = 0.0f32;
+        let mut sxy = 0.0f32;
+        for &(i, fx) in &xs_off {
+            let fi = i as f32;
+            sx += fi;
+            sy += fx;
+            sxx += fi * fi;
+            sxy += fi * fx;
+        }
+        let denom = n * sxx - sx * sx;
+        if denom.abs() > 1e-3 {
+            let fit_stride = (n * sxy - sx * sy) / denom;
+            let fit_x0 = (sy - fit_stride * sx) / n;
+            // Only adopt fit if consistent with the gap-detected stride.
+            if (fit_stride - best_stride).abs() <= 6.0 * scale {
+                best_stride = fit_stride;
+                best_x0 = fit_x0;
+            }
+        }
+        dys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        szs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let final_scale = (best_stride / 166.67).clamp(0.4, 3.0);
+        return Some(StripLayout {
+            strip_y0,
+            scale: final_scale,
+            card_stride: best_stride,
+            card_x0: best_x0,
+            badge_dy: dys[dys.len() / 2],
+            badge_size: szs[szs.len() / 2],
+        });
+    }
+
+    Some(StripLayout {
+        strip_y0,
+        scale,
+        card_stride: best_stride,
+        card_x0: best_x0,
+        badge_dy,
+        badge_size,
+    })
+}
+
+/// Find the tight bounding box of the neutral bright gray LL square badge inside `search`.
+fn find_badge_square(bgra: &[u8], width: u32, height: u32, search: Rect) -> Option<Rect> {
+    let x0 = search.x.min(width);
+    let y0 = search.y.min(height);
+    let x1 = search.x.saturating_add(search.w).min(width);
+    let y1 = search.y.saturating_add(search.h).min(height);
+    let sw = x1.saturating_sub(x0) as usize;
+    let sh = y1.saturating_sub(y0) as usize;
+    if sw < 12 || sh < 12 {
+        return None;
+    }
+
+    // Build bright badge mask (excludes dark yellow/orange selection border,
+    // allows the cool cyan tint across the right side of EFT's tab bar!).
+    let mut mask = vec![false; sw * sh];
+    for dy in 0..sh {
+        for dx in 0..sw {
+            if is_neutral_bright(bgra, width, x0 + dx as u32, y0 + dy as u32, 165, 36) {
+                mask[dy * sw + dx] = true;
+            }
+        }
+    }
+
+    // Find rows/cols with dense neutral-bright coverage to isolate the badge square
+    // cleanly away from any thin 1-2px border lines.
+    let mut col_cnt = vec![0usize; sw];
+    let mut row_cnt = vec![0usize; sh];
+    for dy in 0..sh {
+        for dx in 0..sw {
+            if mask[dy * sw + dx] {
+                col_cnt[dx] += 1;
+                row_cnt[dy] += 1;
+            }
+        }
+    }
+
+    let min_col = (sh / 3).max(8);
+    let min_row = (sw / 4).max(8);
+    let c_first = col_cnt.iter().position(|&c| c >= min_col)?;
+    let c_last = col_cnt.iter().rposition(|&c| c >= min_col)?;
+    let r_first = row_cnt.iter().position(|&c| c >= min_row)?;
+    let r_last = row_cnt.iter().rposition(|&c| c >= min_row)?;
+
+    let bw = (c_last + 1).saturating_sub(c_first) as u32;
+    let bh = (r_last + 1).saturating_sub(r_first) as u32;
+    if bw < 10 || bh < 10 {
+        return None;
+    }
+    Some(Rect {
+        x: x0 + c_first as u32,
+        y: y0 + r_first as u32,
+        w: bw,
+        h: bh,
+    })
+}
+
+/// Detect whether the trader rep row contains the centered padlock icon (locked trader, e.g. Ref).
+pub fn is_rep_row_padlock(bgra: &[u8], width: u32, height: u32, card_x: f32, layout: &StripLayout) -> bool {
+    let s = layout.scale;
+    // Card width is ~156*s; padlock is horizontally centered inside the card.
+    let rx = (card_x + 42.0 * s).round().max(0.0) as u32;
+    let ry = (layout.strip_y0 as f32 + 166.0 * s).round().max(0.0) as u32;
+    let rw = (72.0 * s).round().max(1.0) as u32;
+    let rh = (44.0 * s).round().max(1.0) as u32;
+    let rect = Rect { x: rx, y: ry, w: rw, h: rh };
+    let (luma, cw, ch) = extract_luma_crop(bgra, width, height, rect);
+    if cw < 12 || ch < 12 {
+        return false;
+    }
+    // Selected trader card has a bright light-gray footer (median > 110); never a padlock!
+    let mut sorted = luma.clone();
+    sorted.sort_unstable();
+    if sorted[sorted.len() / 2] >= 100 {
+        return false;
+    }
+    // Padlock sits centered horizontally and spans > 18px vertically as a dense bright block.
+    let mut row_bright = 0usize;
+    let mut bright_total = 0usize;
+    let mut min_x = cw;
+    let mut max_x = 0usize;
+    let mut min_y = ch;
+    let mut max_y = 0usize;
+    for y in 0..ch {
+        let mut r = 0usize;
+        for x in 0..cw {
+            if luma[y * cw + x] >= 135 {
+                r += 1;
+                bright_total += 1;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        if r >= (cw / 6).max(3) {
+            row_bright += 1;
+        }
+    }
+    if bright_total == 0 || max_y <= min_y || max_x <= min_x {
+        return false;
+    }
+    let bh = max_y - min_y + 1;
+    let bw = max_x - min_x + 1;
+    let area = bw * bh;
+    let fill = bright_total as f32 / area as f32;
+    let center_x = (min_x + max_x) as f32 * 0.5;
+    let expected_center = cw as f32 * 0.5;
+    let centered = (center_x - expected_center).abs() <= cw as f32 * 0.30;
+    // On an unlocked card, rep digits sit on one ~12px-tall line (bh <= 16*s).
+    // The padlock is tall (bh >= 19*s) and dense (fill >= 0.34).
+    centered && bh as f32 >= 19.0 * s && row_bright as f32 >= 12.0 * s && fill >= 0.34
+}
+
+// ---------- LL badge Roman numeral classifier (pure) ----------
+
+/// Classify a trader Loyalty Level badge (I, II, III, IV) from its grayscale interior.
+///
+/// Uses dark-ink vertical stroke segmentation combined with V-shape/template scoring.
+/// Returns `None` whenever the badge is noisy or ambiguous — never guesses an LL!
+pub fn classify_ll_badge_luma(luma: &[u8], w: usize, h: usize) -> Option<i64> {
+    if w < 12 || h < 12 || luma.len() < w * h {
+        return None;
+    }
+
+    // Estimate background luminance from the upper half (avoiding bottom-right corner shadow).
+    let mut bg_samples: Vec<u8> = Vec::with_capacity(w * h);
+    for y in 1..(h.saturating_sub(2)) {
+        for x in 1..(w.saturating_sub(2)) {
+            if x + y < (w + h) * 70 / 100 {
+                bg_samples.push(luma[y * w + x]);
+            }
+        }
+    }
+    if bg_samples.len() < 16 {
+        return None;
+    }
+    bg_samples.sort_unstable();
+    let bg = bg_samples[bg_samples.len() * 3 / 4] as f32;
+    if bg < 140.0 {
+        return None; // Not a valid light-gray LL badge.
+    }
+
+    // Threshold dark serif ink strictly inside the badge (ignoring 2px border & bottom-right corner triangle).
+    let thresh = (bg * 0.62).min(135.0) as u8;
+    let mut ink = vec![false; w * h];
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    let mut min_y = h;
+    let mut max_y = 0usize;
+    let mut count = 0usize;
+    let diag_cut = (w + h) * 76 / 100;
+    for y in 2..(h.saturating_sub(2)) {
+        for x in 2..(w.saturating_sub(2)) {
+            if x + y >= diag_cut {
+                continue;
+            }
+            if luma[y * w + x] <= thresh {
+                ink[y * w + x] = true;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                count += 1;
+            }
+        }
+    }
+
+    if count < 6 || max_y <= min_y || max_x < min_x {
+        return None;
+    }
+    let gh = max_y - min_y + 1;
+    let gw = max_x - min_x + 1;
+    if gh < (h / 3).max(6) {
+        return None;
+    }
+
+    // Vertical-stroke projection across the middle rows (ignoring top/bottom serifs!).
+    let mid_y0 = min_y + (gh as f32 * 0.22).round() as usize;
+    let mid_y1 = (min_y + (gh as f32 * 0.78).round() as usize).max(mid_y0 + 1).min(max_y + 1);
+    let mid_h = mid_y1 - mid_y0;
+    let mut col_mid = vec![0usize; gw];
+    for x in 0..gw {
+        for y in mid_y0..mid_y1 {
+            if ink[y * w + (min_x + x)] {
+                col_mid[x] += 1;
+            }
+        }
+    }
+
+    // Segment contiguous horizontal ink runs in the stem band.
+    let stem_thresh = (mid_h as f32 * 0.35).ceil() as usize;
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut x = 0;
+    while x < gw {
+        if col_mid[x] >= stem_thresh {
+            let s = x;
+            while x < gw && col_mid[x] >= stem_thresh {
+                x += 1;
+            }
+            runs.push((s, x));
+        } else {
+            x += 1;
+        }
+    }
+
+    // Also measure upper-vs-lower ink width ratio on the rightmost region to detect 'V' in "IV".
+    let top_y0 = min_y + (gh as f32 * 0.20).round() as usize;
+    let top_y1 = (min_y + (gh as f32 * 0.45).round() as usize).max(top_y0 + 1).min(max_y + 1);
+    let bot_y0 = min_y + (gh as f32 * 0.65).round() as usize;
+    let bot_y1 = (min_y + (gh as f32 * 0.88).round() as usize).max(bot_y0 + 1).min(max_y + 1);
+
+    let span_in_band = |x_start: usize, y0: usize, y1: usize| -> Option<(usize, usize)> {
+        let mut lo = None;
+        let mut hi = 0usize;
+        for xx in x_start..gw {
+            let hit = (y0..y1).any(|yy| ink[yy * w + (min_x + xx)]);
+            if hit {
+                if lo.is_none() {
+                    lo = Some(xx);
+                }
+                hi = xx;
+            }
+        }
+        lo.map(|l| (l, hi))
+    };
+
+    // Match against normalized 16x16 serif templates as secondary confirmation.
+    let mut norm = [false; 16 * 16];
+    for ny in 0..16 {
+        let sy = min_y + (ny * gh) / 16;
+        for nx in 0..16 {
+            let sx = min_x + (nx * gw) / 16;
+            norm[ny * 16 + nx] = ink[sy * w + sx];
+        }
+    }
+    let iou_i = template_iou(&norm, &TEMPLATE_I);
+    let iou_ii = template_iou(&norm, &TEMPLATE_II);
+    let iou_iii = template_iou(&norm, &TEMPLATE_III);
+    let iou_iv = template_iou(&norm, &TEMPLATE_IV);
+
+    let aspect = gw as f32 / gh as f32;
+
+    match runs.len() {
+        1 => {
+            // Single vertical stem -> 'I' (allow square serif glyph, strong match to I).
+            if aspect <= 1.05 && iou_i >= 0.30 {
+                Some(1)
+            } else {
+                None
+            }
+        }
+        2 => {
+            // Either 'II' (two parallel stems) or 'IV' (narrow stem + slanted V).
+            let right_start = runs[1].0;
+            let top_span = span_in_band(right_start, top_y0, top_y1);
+            let bot_span = span_in_band(right_start, bot_y0, bot_y1);
+            let is_v_shape = match (top_span, bot_span) {
+                (Some((tl, tr)), Some((bl, br))) => {
+                    let tw = (tr + 1).saturating_sub(tl);
+                    let bw = (br + 1).saturating_sub(bl);
+                    // A serif 'V' is clearly wider at the top than at the vertex.
+                    tw >= bw + (gw as f32 * 0.14).ceil() as usize && tw >= (gw as f32 * 0.35).ceil() as usize
+                }
+                _ => false,
+            };
+            if is_v_shape && iou_iv >= iou_ii {
+                Some(4)
+            } else if !is_v_shape && iou_ii >= 0.25 && aspect <= 1.25 {
+                Some(2)
+            } else if iou_iv > iou_ii + 0.12 {
+                Some(4)
+            } else if iou_ii > iou_iv + 0.12 {
+                Some(2)
+            } else {
+                None
+            }
+        }
+        3 => {
+            // Either 'III' (three parallel stems) or 'IV' (stem + two arms of V separated in mid band).
+            let right_start = runs[1].0;
+            let top_span = span_in_band(right_start, top_y0, top_y1);
+            let bot_span = span_in_band(right_start, bot_y0, bot_y1);
+            let is_v_shape = match (top_span, bot_span) {
+                (Some((tl, tr)), Some((bl, br))) => {
+                    let tw = (tr + 1).saturating_sub(tl);
+                    let bw = (br + 1).saturating_sub(bl);
+                    tw >= bw + (gw as f32 * 0.16).ceil() as usize
+                }
+                _ => false,
+            };
+            if is_v_shape && iou_iv >= iou_iii + 0.04 {
+                Some(4)
+            } else if !is_v_shape && iou_iii >= 0.24 {
+                Some(3)
+            } else if iou_iv > iou_iii + 0.10 {
+                Some(4)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn template_iou(a: &[bool; 256], b: &[u8; 256]) -> f32 {
+    let mut inter = 0u32;
+    let mut union = 0u32;
+    for i in 0..256 {
+        let av = a[i];
+        let bv = b[i] != 0;
+        if av && bv {
+            inter += 1;
+        }
+        if av || bv {
+            union += 1;
+        }
+    }
+    if union == 0 {
+        0.0
+    } else {
+        inter as f32 / union as f32
+    }
+}
+
+// Compact 16x16 serif Roman-numeral templates (normalized to glyph bbox).
+#[rustfmt::skip]
+const TEMPLATE_I: [u8; 256] = [
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+];
+
+#[rustfmt::skip]
+const TEMPLATE_II: [u8; 256] = [
+    1,1,1,1,1,1,1,0,0,1,1,1,1,1,1,1,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    0,0,1,1,1,0,0,0,0,0,0,1,1,1,0,0,
+    1,1,1,1,1,1,1,0,0,1,1,1,1,1,1,1,
+];
+
+#[rustfmt::skip]
+const TEMPLATE_III: [u8; 256] = [
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+];
+
+#[rustfmt::skip]
+const TEMPLATE_IV: [u8; 256] = [
+    1,1,1,1,1,0,1,1,1,0,0,0,0,1,1,1,
+    0,1,1,0,0,0,1,1,0,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,1,1,0,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,1,1,0,0,0,0,0,1,1,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,1,1,0,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,1,1,0,0,
+    0,1,1,0,0,0,0,1,1,0,0,0,1,1,0,0,
+    0,1,1,0,0,0,0,0,1,1,0,1,1,0,0,0,
+    0,1,1,0,0,0,0,0,1,1,0,1,1,0,0,0,
+    0,1,1,0,0,0,0,0,1,1,0,1,1,0,0,0,
+    0,1,1,0,0,0,0,0,1,1,1,1,0,0,0,0,
+    0,1,1,0,0,0,0,0,0,1,1,1,0,0,0,0,
+    0,1,1,0,0,0,0,0,0,1,1,1,0,0,0,0,
+    0,1,1,0,0,0,0,0,0,1,1,0,0,0,0,0,
+    0,1,1,0,0,0,0,0,0,1,1,0,0,0,0,0,
+    1,1,1,1,1,0,0,0,0,1,1,0,0,0,0,0,
+];
+
+// ---------- Pure OCR text parsing & validation ----------
+
+/// Normalize EFT's slashed-zero font OCR quirks inside numeric tokens.
+fn normalize_numeric_char(c: char) -> char {
+    match c {
+        'Ø' | 'ø' | 'O' | 'o' | 'Q' | 'D' | 'Θ' | 'θ' => '0',
+        'l' | 'I' | '|' => '1',
+        ',' => '.',
+        _ => c,
+    }
+}
+
+/// Parse a single trader `rep` reading from OCR text.
+/// Accepts values in `[0.0, 10.0]`, handles Tarkov's slashed zeros (`ø.7ø` -> `0.70`),
+/// comma decimal separators, and missing dot (`027` -> `0.27` when 3 digits starting with 0).
+pub fn parse_rep_token(raw: &str) -> Option<f64> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(normalize_numeric_char)
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    // First look for explicit decimal patterns like "0.70", "1.25", "10.00".
+    // Never slice a suffix out of a larger invalid number like "10.01".
+    let bytes = cleaned.as_bytes();
+    let mut start = 0usize;
+    while start < bytes.len() {
+        if !bytes[start].is_ascii_digit() {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        let mut seen_dot = false;
+        let mut digits_after_dot = 0usize;
+        while end < bytes.len() {
+            let b = bytes[end];
+            if b.is_ascii_digit() {
+                if seen_dot {
+                    digits_after_dot += 1;
+                }
+                end += 1;
+            } else if b == b'.' && !seen_dot {
+                seen_dot = true;
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if seen_dot && digits_after_dot > 0 {
+            let tok = &cleaned[start..end];
+            // Reject tokens immediately adjacent to letters (e.g. "0.S0").
+            let next_is_alpha = end < bytes.len() && bytes[end].is_ascii_alphabetic();
+            let prev_is_dot_or_digit = start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.');
+            if !next_is_alpha && !prev_is_dot_or_digit {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v.is_finite() && (0.0..=MAX_REP).contains(&v) {
+                        return Some((v * 100.0).round() / 100.0);
+                    }
+                }
+            }
+        }
+        start = end;
+    }
+
+    // Also reject if any alpha junk remains after normalization (e.g. "Ø.SØ" -> "0.S0").
+    if cleaned.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+
+    // Secondary: EFT occasionally drops the tiny dot in WinRT OCR at small scale (e.g. "027" -> 0.27).
+    let digits_only: String = cleaned.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits_only.len() == 3 && digits_only.starts_with('0') {
+        if let Ok(n) = digits_only.parse::<u32>() {
+            let v = (n as f64) / 100.0;
+            if (0.0..=MAX_REP).contains(&v) {
+                return Some((v * 100.0).round() / 100.0);
+            }
+        }
+    }
+    None
+}
+
+/// Parse wallet totals (`RUB`, `EUR`, `USD`) from OCR text containing lines like:
+/// `"P 3 884 øø8 e 6256 S 1197"` or `"₽ 3 884 008 € 6 256 $ 1 197"`.
+pub fn parse_wallet_text(raw: &str) -> Option<Wallet> {
+    // Evaluate line by line first (best match), then whole text concatenated.
+    let mut candidates: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
+    let joined = raw.lines().collect::<Vec<_>>().join(" ");
+    if !joined.is_empty() {
+        candidates.push(joined);
+    }
+    for line in candidates {
+        if let Some(w) = parse_wallet_line(&line) {
+            return Some(w);
+        }
+    }
+    None
+}
+
+fn parse_wallet_line(line: &str) -> Option<Wallet> {
+    let mut rub: Option<u64> = None;
+    let mut eur: Option<u64> = None;
+    let mut usd: Option<u64> = None;
+
+    // Split into whitespace tokens, classify currency markers vs numeric chunks.
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let t = tokens[i];
+        let (kind, rest) = classify_currency_token(t);
+        if let Some(k) = kind {
+            let mut num_parts = String::new();
+            if !rest.is_empty() {
+                if let Some(d) = clean_digits(rest) {
+                    num_parts.push_str(&d);
+                }
+            }
+            let mut j = i + 1;
+            while j < tokens.len() {
+                if classify_currency_token(tokens[j]).0.is_some() {
+                    break;
+                }
+                if let Some(d) = clean_digits(tokens[j]) {
+                    num_parts.push_str(&d);
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if !num_parts.is_empty() {
+                if let Ok(val) = num_parts.parse::<u64>() {
+                    match k {
+                        CurrencyKind::Rub => rub = Some(val),
+                        CurrencyKind::Eur => eur = Some(val),
+                        CurrencyKind::Usd => usd = Some(val),
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    match (rub, eur, usd) {
+        (Some(r), Some(e), Some(u)) => Some(Wallet {
+            rub: r,
+            eur: e,
+            usd: u,
+            captured_utc: None,
+        }),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CurrencyKind {
+    Rub,
+    Eur,
+    Usd,
+}
+
+fn classify_currency_token(tok: &str) -> (Option<CurrencyKind>, &str) {
+    // Reject obvious non-wallet words like "spent", "Current", "LVL", etc.
+    if tok.len() >= 4 {
+        let low = tok.to_ascii_lowercase();
+        if !low.starts_with("rub") && !low.starts_with("eur") && !low.starts_with("usd") {
+            let first = tok.chars().next().unwrap_or('\0');
+            if !matches!(first, '₽' | '€' | '$') {
+                return (None, "");
+            }
+        }
+    }
+    let mut chars = tok.chars();
+    let first = match chars.next() {
+        Some(c) => c,
+        None => return (None, ""),
+    };
+    let rest = chars.as_str();
+    match first {
+        '₽' | 'Р' | 'р' | 'P' | 'R' | 'p' => {
+            if rest.is_empty() || is_digits_like(rest) || rest.eq_ignore_ascii_case("ub") {
+                let tail = if rest.eq_ignore_ascii_case("ub") { "" } else { rest };
+                (Some(CurrencyKind::Rub), tail)
+            } else {
+                (None, "")
+            }
+        }
+        '€' | 'e' | 'E' | 'c' | 'C' => {
+            // Note: 'e'/'E' alone or followed by digits; avoid matching words.
+            if rest.is_empty() || is_digits_like(rest) || rest.eq_ignore_ascii_case("ur") {
+                let tail = if rest.eq_ignore_ascii_case("ur") { "" } else { rest };
+                (Some(CurrencyKind::Eur), tail)
+            } else {
+                (None, "")
+            }
+        }
+        '$' | 'S' | 's' => {
+            if rest.is_empty() || is_digits_like(rest) || rest.eq_ignore_ascii_case("d") {
+                (Some(CurrencyKind::Usd), rest)
+            } else if tok.eq_ignore_ascii_case("usd") {
+                (Some(CurrencyKind::Usd), "")
+            } else {
+                (None, "")
+            }
+        }
+        'U' | 'u' if tok.eq_ignore_ascii_case("usd") => (Some(CurrencyKind::Usd), ""),
+        _ => (None, ""),
+    }
+}
+
+fn is_digits_like(s: &str) -> bool {
+    let mut has_digit = false;
+    for c in s.chars() {
+        match c {
+            '0'..='9' | 'Ø' | 'ø' | 'O' | 'o' | 'Q' | 'D' | 'Θ' | 'θ' | 'l' | 'I' | '|' => {
+                has_digit = true;
+            }
+            ',' | '.' => {}
+            _ => return false,
+        }
+    }
+    has_digit
+}
+
+fn clean_digits(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            ',' | '.' | ' ' => {}
+            '0'..='9' => out.push(c),
+            'Ø' | 'ø' | 'O' | 'o' | 'Q' | 'D' | 'Θ' | 'θ' => out.push('0'),
+            'l' | 'I' | '|' => out.push('1'),
+            _ => return None,
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Validate that a TRADING strip read yielded at least `MIN_TRADER_REPS` finite reps in `[0, 10]`.
+pub fn validate_trading_reps(readings: &[TraderReading]) -> Result<usize, String> {
+    let mut count = 0usize;
+    for r in readings {
+        if let Some(rep) = r.rep {
+            if !rep.is_finite() || !(0.0..=MAX_REP).contains(&rep) {
+                return Err(format!("invalid rep for {}: {}", r.trader, rep));
+            }
+            count += 1;
+        }
+    }
+    if count < MIN_TRADER_REPS {
+        return Err(format!(
+            "only {}/{} trader reps parsed (minimum {} required)",
+            count,
+            TRADERS.len(),
+            MIN_TRADER_REPS
+        ));
+    }
+    Ok(count)
+}
+
+// ---------- Windows in-memory WinRT OCR ----------
+
+#[cfg(windows)]
+mod winrt_ocr {
+    use windows::core::HSTRING;
+    use windows::Globalization::Language;
+    use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+
+    #[derive(Clone, Debug)]
+    pub struct OcrLinePos {
+        pub text: String,
+        pub y_center: f32,
+    }
+
+    pub struct Engine {
+        inner: OcrEngine,
+    }
+
+    impl Engine {
+        pub fn new() -> Result<Self, String> {
+            let lang = Language::CreateLanguage(&HSTRING::from("en-US"))
+                .map_err(|e| format!("Language(en-US): {}", e))?;
+            if !OcrEngine::IsLanguageSupported(&lang)
+                .map_err(|e| format!("IsLanguageSupported: {}", e))?
+            {
+                return Err("WinRT OCR en-US language pack unavailable".to_string());
+            }
+            let inner = OcrEngine::TryCreateFromLanguage(&lang)
+                .map_err(|e| format!("TryCreateFromLanguage: {}", e))?;
+            Ok(Self { inner })
+        }
+
+        pub fn recognize_bgra_lines(&self, bgra: &[u8], width: u32, height: u32) -> Result<Vec<OcrLinePos>, String> {
+            if width == 0 || height == 0 {
+                return Ok(Vec::new());
+            }
+            let expected = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| "image dimensions overflow".to_string())?;
+            if bgra.len() < expected {
+                return Err(format!("bgra buffer too short: {} < {}", bgra.len(), expected));
+            }
+
+            let writer = DataWriter::new().map_err(|e| format!("DataWriter::new: {}", e))?;
+            writer
+                .WriteBytes(&bgra[..expected])
+                .map_err(|e| format!("WriteBytes: {}", e))?;
+            let buffer = writer
+                .DetachBuffer()
+                .map_err(|e| format!("DetachBuffer: {}", e))?;
+            let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+                &buffer,
+                BitmapPixelFormat::Bgra8,
+                width as i32,
+                height as i32,
+                BitmapAlphaMode::Ignore,
+            )
+            .map_err(|e| format!("CreateCopyWithAlphaFromBuffer: {}", e))?;
+            let result = self
+                .inner
+                .RecognizeAsync(&bitmap)
+                .map_err(|e| format!("RecognizeAsync: {}", e))?
+                .get()
+                .map_err(|e| format!("RecognizeAsync.get: {}", e))?;
+
+            let lines = result.Lines().map_err(|e| format!("Lines: {}", e))?;
+            let count = lines.Size().map_err(|e| format!("Lines.Size: {}", e))?;
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let line = lines.GetAt(i).map_err(|e| format!("Lines.GetAt: {}", e))?;
+                let text = line.Text().map_err(|e| format!("Line.Text: {}", e))?;
+                let words = line.Words().map_err(|e| format!("Line.Words: {}", e))?;
+                let wc = words.Size().map_err(|e| format!("Words.Size: {}", e))?;
+                let mut y_min = f32::MAX;
+                let mut y_max = f32::MIN;
+                for j in 0..wc {
+                    let w = words.GetAt(j).map_err(|e| format!("Words.GetAt: {}", e))?;
+                    let br = w.BoundingRect().map_err(|e| format!("Word.BoundingRect: {}", e))?;
+                    y_min = y_min.min(br.Y);
+                    y_max = y_max.max(br.Y + br.Height);
+                }
+                let y_center = if wc > 0 { (y_min + y_max) * 0.5 } else { 0.0 };
+                out.push(OcrLinePos {
+                    text: text.to_string_lossy(),
+                    y_center,
+                });
+            }
+            Ok(out)
+        }
+
+        pub fn recognize_bgra(&self, bgra: &[u8], width: u32, height: u32) -> Result<String, String> {
+            Ok(self
+                .recognize_bgra_lines(bgra, width, height)?
+                .into_iter()
+                .map(|l| l.text)
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+    }
+}
+
+/// Stitch multiple preprocessed equal-sized BGRA row images vertically onto a single
+/// white canvas with vertical spacing `gap`, returning `(canvas_bgra, width, height, row_stride)`.
+#[cfg(windows)]
+fn stack_crops_vertically(rows: &[(Vec<u8>, u32, u32)], gap: u32) -> (Vec<u8>, u32, u32, u32) {
+    let max_w = rows.iter().map(|r| r.1).max().unwrap_or(0);
+    let max_h = rows.iter().map(|r| r.2).max().unwrap_or(0);
+    if rows.is_empty() || max_w == 0 || max_h == 0 {
+        return (Vec::new(), 0, 0, 0);
+    }
+    let row_stride = max_h + gap;
+    let cw = max_w + gap * 2;
+    let ch = gap + row_stride * (rows.len() as u32);
+    let mut canvas = vec![255u8; (cw as usize) * (ch as usize) * 4];
+    for (idx, (buf, w, h)) in rows.iter().enumerate() {
+        let oy = gap + (idx as u32) * row_stride;
+        let ox = gap;
+        for y in 0..*h {
+            let src_start = (y * *w * 4) as usize;
+            let src_end = src_start + (*w * 4) as usize;
+            let dst_start = (((oy + y) * cw + ox) * 4) as usize;
+            let dst_end = dst_start + (*w * 4) as usize;
+            canvas[dst_start..dst_end].copy_from_slice(&buf[src_start..src_end]);
+        }
+    }
+    (canvas, cw, ch, row_stride)
+}
+
+#[cfg(windows)]
+fn recognize_bgra_with_engine(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    screen: ScreenKind,
+    engine: &winrt_ocr::Engine,
+) -> Result<FrameRead, String> {
+    match screen {
+        ScreenKind::Trading => {
+            let layout = detect_strip_layout(width, height, bgra)
+                .ok_or_else(|| "could not detect TRADING strip layout".to_string())?;
+            let s = layout.scale;
+            let mut traders = Vec::with_capacity(TRADERS.len());
+            let mut lls_count = 0usize;
+
+            // 1. LL badge classification + padlock check + collect rep crops for single-pass OCR.
+            let mut rep_crops: Vec<(Vec<u8>, u32, u32)> = Vec::with_capacity(TRADERS.len());
+            let mut rep_row_trader_idx: Vec<usize> = Vec::with_capacity(TRADERS.len());
+
+            for (i, &name) in TRADERS.iter().enumerate() {
+                let card_x = layout.card_x0 + i as f32 * layout.card_stride;
+
+                // Crop exact badge square directly from calibrated strip grid (immune to sky wash!).
+                let badge_rect = Rect {
+                    x: card_x.round().max(0.0) as u32,
+                    y: (layout.strip_y0 as f32 + layout.badge_dy).round().max(0.0) as u32,
+                    w: layout.badge_size.round().max(12.0) as u32,
+                    h: layout.badge_size.round().max(12.0) as u32,
+                };
+                let (bluma, bw, bh) = extract_luma_crop(bgra, width, height, badge_rect);
+                let ll = classify_ll_badge_luma(&bluma, bw, bh);
+                if ll.is_some() {
+                    lls_count += 1;
+                }
+
+                let locked = is_rep_row_padlock(bgra, width, height, card_x, &layout);
+                if !locked {
+                    let rep_rect = Rect {
+                        x: (card_x + 48.0 * s).round().max(0.0) as u32,
+                        y: (layout.strip_y0 as f32 + 169.0 * s).round().max(0.0) as u32,
+                        w: (68.0 * s).round().max(16.0) as u32,
+                        h: (24.0 * s).round().max(10.0) as u32,
+                    };
+                    let crop = preprocess_crop_for_ocr(bgra, width, height, rep_rect, 2, 4, 55, 185);
+                    if crop.1 > 0 && crop.2 > 0 {
+                        rep_crops.push(crop);
+                        rep_row_trader_idx.push(i);
+                    }
+                }
+
+                traders.push(TraderReading {
+                    trader: name.to_string(),
+                    ll,
+                    rep: None,
+                    locked,
+                });
+            }
+
+            // 2. Single-pass WinRT OCR on stacked rep crops, mapped back to traders by Y coordinate.
+            let mut reps_count = 0usize;
+            if !rep_crops.is_empty() {
+                let gap = 16u32;
+                let (canvas, cw, ch, row_stride) = stack_crops_vertically(&rep_crops, gap);
+                if cw > 0 && ch > 0 {
+                    let lines = engine.recognize_bgra_lines(&canvas, cw, ch)?;
+                    for line in lines {
+                        let rel_y = line.y_center - gap as f32;
+                        if rel_y < 0.0 || row_stride == 0 {
+                            continue;
+                        }
+                        let slot = (rel_y / row_stride as f32).floor() as usize;
+                        if slot < rep_row_trader_idx.len() {
+                            let ti = rep_row_trader_idx[slot];
+                            let parsed_rep = parse_rep_token(&line.text);
+                            if let Some(v) = parsed_rep {
+                                if traders[ti].rep.is_none() {
+                                    traders[ti].rep = Some(v);
+                                    reps_count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Wallet totals in the right-hand panel of the TRADING strip.
+            let wallet_x0 = (layout.card_x0 + 9.0 * layout.card_stride + 120.0 * s)
+                .round()
+                .max(width as f32 * 0.65)
+                .min((width.saturating_sub(10)) as f32) as u32;
+            let wallet_x1 = (width as f32 * 0.945).round().max((wallet_x0 + 1) as f32) as u32;
+            let wallet_y0 = (layout.strip_y0 as f32 + 52.0 * s).round().max(0.0) as u32;
+            let wallet_h = (60.0 * s).round().max(24.0) as u32;
+            let wallet_rect = Rect {
+                x: wallet_x0,
+                y: wallet_y0,
+                w: wallet_x1.saturating_sub(wallet_x0),
+                h: wallet_h,
+            };
+            let (wcrop, wcw, wch) =
+                preprocess_crop_for_ocr(bgra, width, height, wallet_rect, 3, 18, 70, 210);
+            let wallet = if wcw > 0 && wch > 0 {
+                let text = engine.recognize_bgra(&wcrop, wcw, wch)?;
+                parse_wallet_text(&text)
+            } else {
+                None
+            };
+
+            Ok(FrameRead::Trading(ParsedTrading {
+                traders,
+                wallet,
+                reps_count,
+                lls_count,
+            }))
+        }
+        ScreenKind::Stash => {
+            // STASH screen currency totals live in the top-right band (position varies
+            // slightly by resolution/aspect ratio, so scan a generous proportional ROI).
+            let rx = width * 62 / 100;
+            let ry = height * 2 / 100;
+            let rw = width * 36 / 100;
+            let rh = (height * 14 / 100).max(60).min(height.saturating_sub(ry));
+            let rect = Rect { x: rx, y: ry, w: rw, h: rh };
+            let (crop, cw, ch) = preprocess_crop_for_ocr(bgra, width, height, rect, 2, 16, 70, 210);
+            if cw == 0 || ch == 0 {
+                return Err("empty STASH wallet ROI".to_string());
+            }
+            let text = engine.recognize_bgra(&crop, cw, ch)?;
+            let wallet = parse_wallet_text(&text)
+                .ok_or_else(|| "could not parse RUB/EUR/USD wallet totals from STASH region".to_string())?;
+            Ok(FrameRead::Stash(wallet))
+        }
+    }
+}
+
+#[derive(Debug)]
+enum FrameRead {
+    Trading(ParsedTrading),
+    Stash(Wallet),
+}
+
+/// Run real OCR recognition on an in-memory TRADING frame (PNG fixtures or live WGC frame).
+#[cfg(windows)]
+pub fn recognize_trading_frame(width: u32, height: u32, bgra: &[u8]) -> Result<ParsedTrading, String> {
+    let engine = winrt_ocr::Engine::new()?;
+    match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Trading, &engine)? {
+        FrameRead::Trading(t) => Ok(t),
+        FrameRead::Stash(_) => unreachable!(),
+    }
+}
+
+/// Run real OCR recognition on an in-memory STASH frame.
+#[cfg(windows)]
+pub fn recognize_stash_frame(width: u32, height: u32, bgra: &[u8]) -> Result<Wallet, String> {
+    let engine = winrt_ocr::Engine::new()?;
+    match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Stash, &engine)? {
+        FrameRead::Stash(w) => Ok(w),
+        FrameRead::Trading(_) => unreachable!(),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn recognize_trading_frame(_width: u32, _height: u32, _bgra: &[u8]) -> Result<ParsedTrading, String> {
+    Err("OCR backend unavailable on non-Windows platform".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn recognize_stash_frame(_width: u32, _height: u32, _bgra: &[u8]) -> Result<Wallet, String> {
+    Err("OCR backend unavailable on non-Windows platform".to_string())
+}
+
+// ---------- State updates & capture.log ----------
+
+fn append_capture_log(data_dir: &Path, line: &str) {
+    let _ = std::fs::create_dir_all(data_dir);
+    let path = data_dir.join("capture.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{}", line);
+    }
+}
+
+fn rep_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-4,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn format_ll(ll: Option<i64>) -> &'static str {
+    match ll {
+        Some(1) => "I",
+        Some(2) => "II",
+        Some(3) => "III",
+        Some(4) => "IV",
+        _ => "?",
+    }
+}
+
+/// Apply a validated TRADING read to `manual`.
+/// Returns `(standings_changed, wallet_changed)`.
+/// Preserves existing `ll` when `reading.ll` is `None`.
+pub fn apply_trading_to_manual(
+    manual: &mut Manual,
+    parsed: &ParsedTrading,
+    captured_utc: &str,
+) -> (bool, bool) {
+    let mut standings_changed = false;
+    for r in &parsed.traders {
+        // Never touch a trader if neither rep nor ll was read (e.g. locked Ref with None/None).
+        if r.rep.is_none() && r.ll.is_none() {
+            continue;
+        }
+        let existing_key = manual
+            .trader_state
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&r.trader))
+            .cloned();
+        let cur = existing_key
+            .as_deref()
+            .and_then(|k| manual.trader_state.get(k))
+            .cloned()
+            .unwrap_or_default();
+
+        let new_rep = if r.rep.is_some() { r.rep } else { cur.rep };
+        // Preserve existing LL if badge could not be read confidently!
+        let new_ll = if r.ll.is_some() { r.ll } else { cur.ll };
+
+        if new_ll != cur.ll || !rep_eq(new_rep, cur.rep) {
+            if let Some(old_k) = existing_key {
+                if old_k != r.trader {
+                    manual.trader_state.remove(&old_k);
+                }
+            }
+            manual.trader_state.insert(
+                r.trader.clone(),
+                TraderState {
+                    ll: new_ll,
+                    rep: new_rep,
+                    captured_utc: Some(captured_utc.to_string()),
+                },
+            );
+            standings_changed = true;
+        }
+    }
+
+    let wallet_changed = if let Some(w) = &parsed.wallet {
+        apply_wallet_to_manual(manual, w, captured_utc)
+    } else {
+        false
+    };
+
+    (standings_changed, wallet_changed)
+}
+
+/// Apply a validated wallet read to `manual`.
+/// Returns `true` iff any currency amount changed.
+pub fn apply_wallet_to_manual(manual: &mut Manual, w: &Wallet, captured_utc: &str) -> bool {
+    let changed = match &manual.wallet {
+        Some(cur) => cur.rub != w.rub || cur.eur != w.eur || cur.usd != w.usd,
+        None => true,
+    };
+    if changed {
+        manual.wallet = Some(Wallet {
+            rub: w.rub,
+            eur: w.eur,
+            usd: w.usd,
+            captured_utc: Some(captured_utc.to_string()),
+        });
+    }
+    changed
+}
+
+fn summarize_traders(traders: &[TraderReading]) -> String {
+    traders
+        .iter()
+        .map(|r| {
+            let rep_s = match r.rep {
+                Some(v) => format!("{:.2}", v),
+                None if r.locked => "LOCKED".to_string(),
+                None => "-".to_string(),
+            };
+            format!("{}={}/{}", r.trader, format_ll(r.ll), rep_s)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Entry point called by the capture OCR worker thread.
+///
+/// Validates reads, atomically persists `manual.json` ONLY when values actually
+/// change, and appends one summary line to `<data_dir>/capture.log` for every
+/// accepted or discarded read.
+pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> RecognitionOutcome {
+    let captured_utc = item.captured_utc.clone();
+    match item.screen {
+        ScreenKind::Trading => {
+            let parsed = match recognize_trading_frame(
+                item.frame.width,
+                item.frame.height,
+                &item.frame.bgra,
+            ) {
+                Ok(p) => p,
+                Err(reason) => {
+                    append_capture_log(
+                        data_dir,
+                        &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::Trading,
+                        captured_utc,
+                        standings_captured_utc: None,
+                        wallet: None,
+                        reason: Some(reason),
+                    };
+                }
+            };
+
+            if let Err(reason) = validate_trading_reps(&parsed.traders) {
+                append_capture_log(
+                    data_dir,
+                    &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+                );
+                return RecognitionOutcome {
+                    accepted: false,
+                    updated: false,
+                    screen: ScreenKind::Trading,
+                    captured_utc,
+                    standings_captured_utc: None,
+                    wallet: None,
+                    reason: Some(reason),
+                };
+            }
+
+            let mut manual = state::load_manual(data_dir);
+            let (standings_changed, wallet_changed) =
+                apply_trading_to_manual(&mut manual, &parsed, &captured_utc);
+            let updated = standings_changed || wallet_changed;
+            if updated {
+                if let Err(e) = state::save_manual(data_dir, &manual) {
+                    let reason = format!("save manual.json failed: {}", e);
+                    append_capture_log(
+                        data_dir,
+                        &format!("{} TRADING DISCARDED reason=\"{}\"", captured_utc, reason),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::Trading,
+                        captured_utc,
+                        standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                        wallet: manual.wallet.clone(),
+                        reason: Some(reason),
+                    };
+                }
+            }
+
+            let wallet_summary = match &parsed.wallet {
+                Some(w) => format!("wallet=RUB:{},EUR:{},USD:{}", w.rub, w.eur, w.usd),
+                None => "wallet=UNREAD".to_string(),
+            };
+            append_capture_log(
+                data_dir,
+                &format!(
+                    "{} TRADING ACCEPTED reps={}/{} lls={}/{} changed={} {} {}",
+                    captured_utc,
+                    parsed.reps_count,
+                    TRADERS.len(),
+                    parsed.lls_count,
+                    TRADERS.len(),
+                    updated,
+                    summarize_traders(&parsed.traders),
+                    wallet_summary
+                ),
+            );
+
+            RecognitionOutcome {
+                accepted: true,
+                updated,
+                screen: ScreenKind::Trading,
+                captured_utc,
+                standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                wallet: manual.wallet.clone(),
+                reason: None,
+            }
+        }
+        ScreenKind::Stash => {
+            let wallet = match recognize_stash_frame(
+                item.frame.width,
+                item.frame.height,
+                &item.frame.bgra,
+            ) {
+                Ok(w) => w,
+                Err(reason) => {
+                    append_capture_log(
+                        data_dir,
+                        &format!("{} STASH DISCARDED reason=\"{}\"", captured_utc, reason),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::Stash,
+                        captured_utc,
+                        standings_captured_utc: None,
+                        wallet: None,
+                        reason: Some(reason),
+                    };
+                }
+            };
+
+            let mut manual = state::load_manual(data_dir);
+            let updated = apply_wallet_to_manual(&mut manual, &wallet, &captured_utc);
+            if updated {
+                if let Err(e) = state::save_manual(data_dir, &manual) {
+                    let reason = format!("save manual.json failed: {}", e);
+                    append_capture_log(
+                        data_dir,
+                        &format!("{} STASH DISCARDED reason=\"{}\"", captured_utc, reason),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::Stash,
+                        captured_utc,
+                        standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                        wallet: manual.wallet.clone(),
+                        reason: Some(reason),
+                    };
+                }
+            }
+
+            append_capture_log(
+                data_dir,
+                &format!(
+                    "{} STASH ACCEPTED changed={} wallet=RUB:{},EUR:{},USD:{}",
+                    captured_utc, updated, wallet.rub, wallet.eur, wallet.usd
+                ),
+            );
+
+            RecognitionOutcome {
+                accepted: true,
+                updated,
+                screen: ScreenKind::Stash,
+                captured_utc,
+                standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                wallet: manual.wallet.clone(),
+                reason: None,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rep_handles_slashed_zeros_and_bounds() {
+        assert_eq!(parse_rep_token("0.70"), Some(0.70));
+        assert_eq!(parse_rep_token("ø.7ø"), Some(0.70));
+        assert_eq!(parse_rep_token("Ø.SØ"), None); // ambiguous S should not be guessed as 6/5
+        assert_eq!(parse_rep_token("0,60"), Some(0.60));
+        assert_eq!(parse_rep_token("O.40"), Some(0.40));
+        assert_eq!(parse_rep_token("027"), Some(0.27));
+        assert_eq!(parse_rep_token("1.25"), Some(1.25));
+        assert_eq!(parse_rep_token("10.00"), Some(10.0));
+        assert_eq!(parse_rep_token("10.01"), None);
+        assert_eq!(parse_rep_token("99.0"), None);
+        assert_eq!(parse_rep_token("—"), None);
+        assert_eq!(parse_rep_token(""), None);
+    }
+
+    #[test]
+    fn parse_wallet_handles_symbols_and_ocr_variants() {
+        let w = parse_wallet_text("P 3 884 øø8 e 6256 S 1197").unwrap();
+        assert_eq!((w.rub, w.eur, w.usd), (3_884_008, 6_256, 1_197));
+
+        let w2 = parse_wallet_text("₽ 3,884,008   € 6,256   $ 1,197").unwrap();
+        assert_eq!((w2.rub, w2.eur, w2.usd), (3_884_008, 6_256, 1_197));
+
+        let w3 = parse_wallet_text("1-800-CASH-NOW (you)\n₽ 3 884 008 € 6 256 $ 1 197\nCurrent attitude: LVL 17").unwrap();
+        assert_eq!((w3.rub, w3.eur, w3.usd), (3_884_008, 6_256, 1_197));
+
+        assert!(parse_wallet_text("only ₽ 500 € 10").is_none());
+        assert!(parse_wallet_text("no numbers here").is_none());
+    }
+
+    #[test]
+    fn validate_trading_requires_at_least_seven_reps() {
+        let mk = |reps: &[Option<f64>]| -> Vec<TraderReading> {
+            TRADERS
+                .iter()
+                .zip(reps.iter())
+                .map(|(&name, &rep)| TraderReading {
+                    trader: name.to_string(),
+                    ll: Some(1),
+                    rep,
+                    locked: rep.is_none(),
+                })
+                .collect()
+        };
+
+        let six = mk(&[Some(0.7), Some(0.6), Some(0.27), Some(0.2), Some(0.4), Some(0.6), None, None, None]);
+        assert!(validate_trading_reps(&six).is_err());
+
+        let seven = mk(&[Some(0.7), Some(0.6), Some(0.27), Some(0.2), Some(0.4), Some(0.6), Some(0.95), None, None]);
+        assert_eq!(validate_trading_reps(&seven).unwrap(), 7);
+
+        let bad_val = mk(&[Some(12.5), Some(0.6), Some(0.27), Some(0.2), Some(0.4), Some(0.6), Some(0.95), Some(0.7), None]);
+        assert!(validate_trading_reps(&bad_val).is_err());
+    }
+
+    #[test]
+    fn apply_trading_preserves_ll_when_unread_and_skips_unchanged() {
+        let mut manual = Manual::default();
+        manual.trader_state.insert(
+            "Prapor".into(),
+            TraderState {
+                ll: Some(2),
+                rep: Some(0.65),
+                captured_utc: Some("2026-12-28T00:00:00Z".into()),
+            },
+        );
+        let parsed = ParsedTrading {
+            traders: vec![
+                TraderReading { trader: "Prapor".into(), ll: None, rep: Some(0.70), locked: false },
+                TraderReading { trader: "Ref".into(), ll: Some(1), rep: None, locked: true },
+            ],
+            wallet: Some(Wallet { rub: 100, eur: 20, usd: 5, captured_utc: None }),
+            reps_count: 1,
+            lls_count: 1,
+        };
+        let (sc, wc) = apply_trading_to_manual(&mut manual, &parsed, "2026-12-28T01:00:00Z");
+        assert!(sc && wc);
+        let pr = manual.trader_state.get("Prapor").unwrap();
+        assert_eq!(pr.ll, Some(2)); // preserved!
+        assert_eq!(pr.rep, Some(0.70));
+        assert_eq!(pr.captured_utc.as_deref(), Some("2026-12-28T01:00:00Z"));
+        let rf = manual.trader_state.get("Ref").unwrap();
+        assert_eq!(rf.ll, Some(1));
+        assert_eq!(rf.rep, None);
+
+        // Re-applying identical values reports NO change.
+        let (sc2, wc2) = apply_trading_to_manual(&mut manual, &parsed, "2026-12-28T02:00:00Z");
+        assert!(!sc2 && !wc2);
+        assert_eq!(
+            manual.trader_state.get("Prapor").unwrap().captured_utc.as_deref(),
+            Some("2026-12-28T01:00:00Z")
+        );
+    }
+
+    #[test]
+    fn ll_badge_classifier_reads_synthetic_roman_numerals() {
+        let render = |tmpl: &[u8; 256]| -> (Vec<u8>, usize, usize) {
+            let (w, h) = (27usize, 27usize);
+            let mut luma = vec![205u8; w * h];
+            for ny in 0..16 {
+                for nx in 0..16 {
+                    if tmpl[ny * 16 + nx] != 0 {
+                        let px = 4 + nx;
+                        let py = 4 + ny;
+                        if px < w && py < h {
+                            luma[py * w + px] = 45;
+                        }
+                    }
+                }
+            }
+            (luma, w, h)
+        };
+        let (b1, w, h) = render(&TEMPLATE_I);
+        assert_eq!(classify_ll_badge_luma(&b1, w, h), Some(1));
+        let (b2, w, h) = render(&TEMPLATE_II);
+        assert_eq!(classify_ll_badge_luma(&b2, w, h), Some(2));
+        let (b3, w, h) = render(&TEMPLATE_III);
+        assert_eq!(classify_ll_badge_luma(&b3, w, h), Some(3));
+        let (b4, w, h) = render(&TEMPLATE_IV);
+        assert_eq!(classify_ll_badge_luma(&b4, w, h), Some(4));
+
+        // Blank badge -> None (never guess!).
+        let blank = vec![205u8; 27 * 27];
+        assert_eq!(classify_ll_badge_luma(&blank, 27, 27), None);
+    }
+}

@@ -10,6 +10,7 @@ const MAX_MANUAL_BODY_BYTES: usize = 16 * 1024;
 const MAX_MANUAL_KEY_LEN: usize = 128;
 const MAX_MANUAL_NOTE_LEN: usize = 1000;
 
+use crate::capture::CaptureController;
 use crate::meta::Meta;
 use crate::scoring::Anchors;
 use crate::state::{self, Config};
@@ -73,7 +74,7 @@ fn text_response(status: u16, ct: &str, body: &str) -> Response<std::io::Cursor<
         .with_status_code(status)
 }
 
-fn rebuild_snapshot(cfg: &Config) -> Value {
+pub fn rebuild_snapshot(cfg: &Config) -> Value {
     let events = state::load_events(&cfg.data_dir);
     let manual = state::load_manual(&cfg.data_dir);
     let meta = Meta::load(&cfg.data_dir);
@@ -81,6 +82,15 @@ fn rebuild_snapshot(cfg: &Config) -> Value {
     let cursor = state::load_cursor(&cfg.data_dir);
     let snap = state::build_snapshot_with_anchors(&events, &manual, &meta, &cursor, &anchors);
     let _ = state::write_snapshot(&cfg.data_dir, &snap);
+    snap
+}
+
+fn enrich_snapshot(mut snap: Value, capture: &CaptureController) -> Value {
+    if let Value::Object(ref mut map) = snap {
+        if let Ok(cap_val) = serde_json::to_value(capture.status()) {
+            map.insert("capture".to_string(), cap_val);
+        }
+    }
     snap
 }
 
@@ -271,6 +281,7 @@ pub fn serve(cfg: Config) -> Result<(), String> {
     let addr = format!("127.0.0.1:{}", cfg.port);
     let server = Server::http(&addr).map_err(|e| format!("bind {} failed: {}", addr, e))?;
     let server = Arc::new(server);
+    let capture = Arc::new(CaptureController::new(cfg.clone()));
     println!("eft-hq serving on http://{} (data: {})", addr, cfg.data_dir.display());
     for mut req in server.incoming_requests() {
         let method = req.method().clone();
@@ -281,9 +292,42 @@ pub fn serve(cfg: Config) -> Result<(), String> {
             }
             (Method::Get, "/style.css") => text_response(200, "text/css; charset=utf-8", CSS),
             (Method::Get, "/app.js") => text_response(200, "text/javascript; charset=utf-8", JS),
-            (Method::Get, "/api/snapshot") => json_response(200, &current_snapshot(&cfg)),
+            (Method::Get, "/api/snapshot") => {
+                json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture))
+            }
+            (Method::Get, "/api/capture") => match serde_json::to_value(capture.status()) {
+                Ok(v) => json_response(200, &v),
+                Err(e) => json_response(500, &json!({ "error": e.to_string() })),
+            },
+            (Method::Patch, "/api/capture") => {
+                let mut body = Vec::new();
+                let read_res = req
+                    .as_reader()
+                    .take((MAX_MANUAL_BODY_BYTES + 1) as u64)
+                    .read_to_end(&mut body)
+                    .map_err(|e| e.to_string());
+                match read_res {
+                    Err(e) => json_response(400, &json!({ "error": e })),
+                    Ok(_) if body.len() > MAX_MANUAL_BODY_BYTES => {
+                        json_response(413, &json!({ "error": "body too large" }))
+                    }
+                    Ok(_) => match serde_json::from_slice::<Value>(&body)
+                        .map_err(|e| e.to_string())
+                        .and_then(|v| {
+                            v.get("enabled")
+                                .and_then(|x| x.as_bool())
+                                .ok_or_else(|| "missing boolean 'enabled'".to_string())
+                        })
+                        .and_then(|enabled| capture.set_enabled(enabled))
+                        .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string()))
+                    {
+                        Ok(v) => json_response(200, &v),
+                        Err(e) => json_response(400, &json!({ "error": e })),
+                    },
+                }
+            }
             (Method::Post, "/api/refresh") => match state::run_digest(&cfg) {
-                Ok(_) => json_response(200, &current_snapshot(&cfg)),
+                Ok(_) => json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture)),
                 Err(e) => json_response(500, &json!({ "error": e })),
             },
             (Method::Patch, "/api/manual") => {
@@ -302,7 +346,7 @@ pub fn serve(cfg: Config) -> Result<(), String> {
                         .map_err(|e| e.to_string())
                         .and_then(|b| patch_manual(&cfg, &b))
                     {
-                        Ok(snap) => json_response(200, &snap),
+                        Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
                         Err(e) => json_response(400, &json!({ "error": e })),
                     },
                 }

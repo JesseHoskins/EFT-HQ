@@ -130,6 +130,10 @@ let searchOpen = false;
 let searchActiveIdx = -1;
 let searchLastMatches = [];
 let errorTimer = null;
+let captureStatus = null;
+let capturePending = false;
+let capturePollTimer = null;
+let capturePollInFlight = false;
 const expandedOppKeys = new Set();
 const packedItems = new Set();
 const pendingKeys = new Set();
@@ -696,10 +700,117 @@ async function fetchSnapshot(url, opts) {
 async function load(url = "/api/snapshot", opts) {
   try {
     S = await fetchSnapshot(url, opts);
+    if (S?.capture && typeof S.capture === "object") {
+      captureStatus = S.capture;
+    }
     showError("");
     render();
+    syncCapturePolling();
   } catch (err) {
     showError(`Failed to load snapshot: ${err.message}`);
+  }
+}
+
+function currentCapture() {
+  const base = captureStatus && typeof captureStatus === "object"
+    ? captureStatus
+    : (S?.capture && typeof S.capture === "object" ? S.capture : null);
+  const wallet = (base && base.wallet && typeof base.wallet === "object")
+    ? base.wallet
+    : (S?.wallet && typeof S.wallet === "object" ? S.wallet : null);
+  return {
+    enabled: !!(base && base.enabled),
+    running: !!(base && base.running),
+    eft_window_found: !!(base && base.eft_window_found),
+    eft_foreground: !!(base && base.eft_foreground),
+    ocr_backend: base?.ocr_backend || "",
+    last_read_utc: base?.last_read_utc || null,
+    last_screen: base?.last_screen || null,
+    last_standings_utc: base?.last_standings_utc || S?.standings_captured_utc || null,
+    wallet,
+    last_error: base?.last_error || null,
+  };
+}
+
+function fmtCurrencyInt(n) {
+  const v = Number(n);
+  return Number.isFinite(v) && v >= 0 ? Math.round(v).toLocaleString("en-US") : "—";
+}
+
+function fmtCaptureTime(iso) {
+  if (!iso) return "never";
+  return fmtLocalDateTime(iso) || "never";
+}
+
+function syncCapturePolling() {
+  const shouldPoll = activeView === "session" || currentCapture().enabled;
+  if (shouldPoll && !capturePollTimer) {
+    capturePollTimer = setInterval(() => {
+      if (activeView === "session" || currentCapture().enabled) {
+        fetchCaptureStatus();
+      } else {
+        syncCapturePolling();
+      }
+    }, 5000);
+  } else if (!shouldPoll && capturePollTimer) {
+    clearInterval(capturePollTimer);
+    capturePollTimer = null;
+  }
+}
+
+async function fetchCaptureStatus() {
+  if (capturePollInFlight || capturePending) return;
+  capturePollInFlight = true;
+  try {
+    const r = await fetch("/api/capture");
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!data || typeof data !== "object" || data.error) return;
+    captureStatus = data;
+    if (S) {
+      S.capture = data;
+      if (data.wallet) S.wallet = data.wallet;
+    }
+    if (activeView === "session") {
+      renderCaptureSection();
+    }
+    syncCapturePolling();
+  } catch {
+    // Silent during background status poll.
+  } finally {
+    capturePollInFlight = false;
+  }
+}
+
+async function toggleCapture() {
+  if (capturePending) return;
+  const prev = captureStatus ? { ...captureStatus } : (S?.capture ? { ...S.capture } : null);
+  const prevEnabled = currentCapture().enabled;
+  const nextEnabled = !prevEnabled;
+  capturePending = true;
+  captureStatus = { ...currentCapture(), enabled: nextEnabled };
+  if (S) S.capture = captureStatus;
+  renderCaptureSection();
+  try {
+    const data = await fetchSnapshot("/api/capture", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: nextEnabled }),
+    });
+    captureStatus = data;
+    if (S) {
+      S.capture = data;
+      if (data.wallet) S.wallet = data.wallet;
+    }
+    showError("");
+  } catch (err) {
+    captureStatus = prev ? prev : { ...currentCapture(), enabled: prevEnabled };
+    if (S) S.capture = captureStatus;
+    showError(`Capture toggle failed: ${err.message}`);
+  } finally {
+    capturePending = false;
+    renderCaptureSection();
+    syncCapturePolling();
   }
 }
 
@@ -1751,6 +1862,67 @@ function renderTasks() {
 }
 
 // ---------- Session view ----------
+function buildCaptureStatusHtml() {
+  const cap = currentCapture();
+  const stateLabel = cap.enabled ? "on" : "off";
+  const lastReadText = fmtCaptureTime(cap.last_read_utc);
+  const standingsText = fmtCaptureTime(cap.last_standings_utc);
+  const wallet = cap.wallet;
+  const rubText = wallet && wallet.rub != null ? `₽${fmtCurrencyInt(wallet.rub)}` : "—";
+
+  const walletTipParts = [];
+  if (wallet) {
+    if (wallet.rub != null) walletTipParts.push(`₽${fmtCurrencyInt(wallet.rub)}`);
+    if (wallet.eur != null) walletTipParts.push(`€${fmtCurrencyInt(wallet.eur)}`);
+    if (wallet.usd != null) walletTipParts.push(`$${fmtCurrencyInt(wallet.usd)}`);
+    if (wallet.captured_utc) walletTipParts.push(`(${fmtTs(wallet.captured_utc)})`);
+  }
+  const walletTip = walletTipParts.length ? walletTipParts.join(" · ") : "No wallet capture yet";
+
+  const metaTipParts = [];
+  if (cap.last_screen) metaTipParts.push(`Last screen: ${cap.last_screen}`);
+  if (cap.last_read_utc) metaTipParts.push(`Read: ${fmtTs(cap.last_read_utc)}`);
+  if (cap.last_standings_utc) metaTipParts.push(`Standings: ${fmtTs(cap.last_standings_utc)}`);
+  if (cap.ocr_backend) metaTipParts.push(`OCR: ${cap.ocr_backend}`);
+  if (cap.enabled) {
+    metaTipParts.push(cap.eft_foreground ? "EFT foreground" : (cap.eft_window_found ? "EFT in background" : "EFT window not found"));
+  }
+  const readoutTip = metaTipParts.join(" · ");
+
+  const toggleLabel = capturePending ? "Saving…" : (cap.enabled ? "Capture on" : "Capture off");
+  const toggleTitle = cap.enabled
+    ? "Disable automatic foreground screen capture"
+    : "Enable automatic foreground screen capture (OFF by default)";
+
+  const errHtml = cap.last_error
+    ? `<div class="health-line health-bad">Capture error: ${esc(cap.last_error)}</div>`
+    : "";
+
+  return `<div class="capture-row">
+    <button type="button" id="capture-toggle" class="capture-toggle${cap.enabled ? " on" : ""}" aria-pressed="${cap.enabled ? "true" : "false"}" title="${esc(toggleTitle)}" ${capturePending ? "disabled" : ""}>
+      <span class="capture-toggle-dot" aria-hidden="true"></span>
+      <span>${esc(toggleLabel)}</span>
+    </button>
+    <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)} · last read <span class="num">${esc(lastReadText)}</span> · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span></span> · standings <span class="num">${esc(standingsText)}</span></span>
+  </div>${errHtml}`;
+}
+
+function wireCaptureEvents() {
+  const btn = $("#capture-toggle");
+  if (btn) {
+    btn.addEventListener("click", () => {
+      toggleCapture();
+    });
+  }
+}
+
+function renderCaptureSection() {
+  const el = $("#capture-status-area");
+  if (!el) return;
+  el.innerHTML = buildCaptureStatusHtml();
+  wireCaptureEvents();
+}
+
 function renderSession() {
   const h = S.health || {};
   const runnable = (S.quests || []).filter((q) => isRunnableQuest(q) && !isUnidentifiedQuest(q)).length;
@@ -1797,8 +1969,10 @@ function renderSession() {
       <div class="health-line">Raids parsed: <b class="num">${esc(raidsParsed)}</b></div>
       <div class="health-line ${unidCount > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unidCount}</b></div>
       <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b></div>
+      <div id="capture-status-area" class="capture-area">${buildCaptureStatusHtml()}</div>
     </div>
   </div>`;
+  wireCaptureEvents();
 }
 
 // ---------- Global wiring ----------
@@ -1831,6 +2005,10 @@ document.querySelectorAll(".tb-nav button").forEach((b) => {
     activeView = b.dataset.view;
     openStateKey = null;
     renderTopBar();
+    if (activeView === "session") {
+      fetchCaptureStatus();
+    }
+    syncCapturePolling();
   });
 });
 
@@ -1885,8 +2063,12 @@ $("#refresh").addEventListener("click", async () => {
   btn.textContent = "Refreshing…";
   try {
     S = await fetchSnapshot("/api/refresh", { method: "POST" });
+    if (S?.capture && typeof S.capture === "object") {
+      captureStatus = S.capture;
+    }
     showError("");
     render();
+    syncCapturePolling();
   } catch (err) {
     showError(`Refresh failed: ${err.message}`);
   } finally {

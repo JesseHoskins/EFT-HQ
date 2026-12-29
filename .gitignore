@@ -3,4 +3,7 @@ data/events.ndjson
 data/snapshot.json
 data/cursor.json
 data/tarkov-meta.json
+data/capture.log
+data/capture.json
+tests/capture-fixtures/
 *.tmp

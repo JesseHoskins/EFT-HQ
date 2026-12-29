@@ -1476,6 +1476,67 @@ th {
   color: var(--text);
   font-weight: 600;
 }
+.capture-area {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.capture-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.capture-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.capture-toggle:hover:not(:disabled) {
+  background: var(--surf-2);
+  border-color: var(--faint);
+  color: var(--text);
+}
+.capture-toggle.on {
+  background: var(--surf-2);
+  border-color: var(--muted);
+  color: var(--text);
+  font-weight: 600;
+}
+.capture-toggle:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.capture-toggle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--faint);
+  flex-shrink: 0;
+}
+.capture-toggle.on .capture-toggle-dot {
+  background: var(--text);
+}
+.capture-status {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.capture-wallet {
+  color: var(--text);
+}
 
 /* ---------- Footer ---------- */
 .foot {

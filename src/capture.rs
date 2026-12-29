@@ -1,0 +1,1410 @@
+//! Automatic screen capture POC (v1.7).
+//!
+//! Hard constraints:
+//! - OFF by default (`<data_dir>/capture.json` defaults to `{ "enabled": false }`).
+//! - Screen pixels ONLY via Windows Graphics Capture (WGC). Never opens, reads,
+//!   or injects into the game process; no input simulation, hotkeys, or macros.
+//! - Foreground gated: only captures while the window titled "Escape from Tarkov"
+//!   is the foreground window (`GetForegroundWindow`).
+//! - Rate limited to at most 1 frame every 2 seconds.
+//! - Every frame is immediately downscaled to a compact 160x90 thumbnail and
+//!   classified cheaply as `TRADING`, `STASH`, or `None`. Non-target frames are
+//!   discarded immediately.
+//! - Requires 2 consecutive frames classified as the same target screen before
+//!   submitting to the OCR worker.
+//! - Skips OCR when the target OCR region's high-contrast text-mask hash is
+//!   unchanged since the last submitted read for that screen.
+//! - OCR runs asynchronously on a dedicated worker thread fed by a single
+//!   latest-slot mailbox (stale frames are dropped when OCR is busy).
+//! - Frames stay in memory only; no screenshots are ever written to disk.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::recognition;
+use crate::state::{self, Config, Wallet};
+use crate::timeutil;
+
+/// Exact window title used for foreground-gated capture.
+pub const EFT_WINDOW_TITLE: &str = "Escape from Tarkov";
+/// Minimum interval between captured frames.
+pub const CAPTURE_INTERVAL: Duration = Duration::from_secs(2);
+/// Compact thumbnail width used for cheap classification.
+pub const THUMB_W: usize = 160;
+/// Compact thumbnail height used for cheap classification.
+pub const THUMB_H: usize = 90;
+/// Consecutive frames required before a classified screen is submitted to OCR.
+pub const CONSECUTIVE_FRAMES_REQUIRED: u32 = 2;
+
+/// Target screens recognized by the capture classifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScreenKind {
+    #[serde(rename = "TRADING")]
+    Trading,
+    #[serde(rename = "STASH")]
+    Stash,
+}
+
+impl ScreenKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScreenKind::Trading => "TRADING",
+            ScreenKind::Stash => "STASH",
+        }
+    }
+}
+
+/// Raw in-memory BGRA8 frame (row-major, `width * height * 4` bytes).
+#[derive(Clone, Debug)]
+pub struct CapturedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// Work item handed from the capture thread to the async OCR worker.
+#[derive(Clone, Debug)]
+pub struct CaptureWorkItem {
+    pub screen: ScreenKind,
+    pub frame: CapturedFrame,
+    pub region_hash: u64,
+    pub captured_utc: String,
+}
+
+/// Persisted capture configuration stored at `<data_dir>/capture.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CaptureConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// Live capture status returned by `GET /api/capture`, `PATCH /api/capture`,
+/// and embedded under `snapshot.capture`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CaptureStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub eft_window_found: bool,
+    pub eft_foreground: bool,
+    pub ocr_backend: String,
+    pub last_read_utc: Option<String>,
+    pub last_screen: Option<String>,
+    pub last_standings_utc: Option<String>,
+    pub wallet: Option<Wallet>,
+    pub last_error: Option<String>,
+}
+
+impl CaptureStatus {
+    fn new(enabled: bool, data_dir: &Path) -> Self {
+        let manual = state::load_manual(data_dir);
+        let last_standings_utc = latest_standings_utc(&manual);
+        Self {
+            enabled,
+            running: false,
+            eft_window_found: false,
+            eft_foreground: false,
+            ocr_backend: recognition::ocr_backend_name().to_string(),
+            last_read_utc: None,
+            last_screen: None,
+            last_standings_utc,
+            wallet: manual.wallet,
+            last_error: None,
+        }
+    }
+}
+
+fn latest_standings_utc(manual: &state::Manual) -> Option<String> {
+    manual
+        .trader_state
+        .values()
+        .filter_map(|ts| ts.captured_utc.as_deref())
+        .max()
+        .map(str::to_string)
+}
+
+pub fn capture_config_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("capture.json")
+}
+
+/// Load `<data_dir>/capture.json`. Missing or invalid JSON safely defaults to
+/// `{ enabled: false }`.
+pub fn load_capture_config(data_dir: &Path) -> CaptureConfig {
+    let path = capture_config_path(data_dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => return CaptureConfig::default(),
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// Atomically persist `<data_dir>/capture.json`.
+pub fn save_capture_config(data_dir: &Path, cfg: &CaptureConfig) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    state::atomic_write(&capture_config_path(data_dir), &bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Pure image downscale, screen classification, region hash, stability tracker
+// ---------------------------------------------------------------------------
+
+/// Compact RGB thumbnail used for cheap per-frame classification.
+#[derive(Clone, Debug)]
+pub struct Thumbnail {
+    pub w: usize,
+    pub h: usize,
+    pub rgb: Vec<[u8; 3]>,
+}
+
+impl Thumbnail {
+    #[inline]
+    fn get(&self, x: usize, y: usize) -> [u8; 3] {
+        self.rgb[y * self.w + x]
+    }
+
+    #[inline]
+    fn lum(&self, x: usize, y: usize) -> f32 {
+        let [r, g, b] = self.get(x, y);
+        (r as f32 + g as f32 + b as f32) / 3.0
+    }
+}
+
+/// Fast downscale of a BGRA8 frame to `tw x th` RGB using 2x2 sub-cell sampling.
+pub fn downscale_bgra(frame: &CapturedFrame, tw: usize, th: usize) -> Thumbnail {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let mut rgb = vec![[0u8; 3]; tw * th];
+    if w == 0 || h == 0 || tw == 0 || th == 0 || frame.bgra.len() < w * h * 4 {
+        return Thumbnail { w: tw, h: th, rgb };
+    }
+    let px = &frame.bgra;
+    for ty in 0..th {
+        let y0 = (ty * h) / th;
+        let y1 = (((ty + 1) * h) / th).max(y0 + 1).min(h);
+        let sy_a = y0 + (y1 - y0) / 4;
+        let sy_b = y0 + (3 * (y1 - y0)) / 4;
+        for tx in 0..tw {
+            let x0 = (tx * w) / tw;
+            let x1 = (((tx + 1) * w) / tw).max(x0 + 1).min(w);
+            let sx_a = x0 + (x1 - x0) / 4;
+            let sx_b = x0 + (3 * (x1 - x0)) / 4;
+
+            let mut rs = 0u32;
+            let mut gs = 0u32;
+            let mut bs = 0u32;
+            for &(sx, sy) in &[(sx_a, sy_a), (sx_b, sy_a), (sx_a, sy_b), (sx_b, sy_b)] {
+                let idx = (sy * w + sx) * 4;
+                bs += px[idx] as u32;
+                gs += px[idx + 1] as u32;
+                rs += px[idx + 2] as u32;
+            }
+            rgb[ty * tw + tx] = [(rs / 4) as u8, (gs / 4) as u8, (bs / 4) as u8];
+        }
+    }
+    Thumbnail { w: tw, h: th, rgb }
+}
+
+/// Average RGB over normalized box `[x0, x1) x [y0, y1)` within thumbnail rows
+/// `[band_y0, band_y1)`.
+fn region_avg_rgb(
+    t: &Thumbnail,
+    band_y0: f32,
+    band_y1: f32,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+) -> (f32, f32, f32) {
+    let band_h = (band_y1 - band_y0).max(0.01);
+    let fy0 = band_y0 + y0 * band_h;
+    let fy1 = band_y0 + y1 * band_h;
+    let ix0 = ((x0 * t.w as f32) as usize).min(t.w.saturating_sub(1));
+    let ix1 = ((x1 * t.w as f32) as usize).max(ix0 + 1).min(t.w);
+    let iy0 = ((fy0 * t.h as f32) as usize).min(t.h.saturating_sub(1));
+    let iy1 = ((fy1 * t.h as f32) as usize).max(iy0 + 1).min(t.h);
+    let mut rs = 0.0f32;
+    let mut gs = 0.0f32;
+    let mut bs = 0.0f32;
+    let mut n = 0.0f32;
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            let [r, g, b] = t.get(x, y);
+            rs += r as f32;
+            gs += g as f32;
+            bs += b as f32;
+            n += 1.0;
+        }
+    }
+    if n == 0.0 {
+        (0.0, 0.0, 0.0)
+    } else {
+        (rs / n, gs / n, bs / n)
+    }
+}
+
+fn avg_lum(rgb: (f32, f32, f32)) -> f32 {
+    (rgb.0 + rgb.1 + rgb.2) / 3.0
+}
+
+fn region_lum_stddev(
+    t: &Thumbnail,
+    band_y0: f32,
+    band_y1: f32,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+) -> f32 {
+    let band_h = (band_y1 - band_y0).max(0.01);
+    let iy0 = (((band_y0 + y0 * band_h) * t.h as f32) as usize).min(t.h.saturating_sub(1));
+    let iy1 = (((band_y0 + y1 * band_h) * t.h as f32) as usize).max(iy0 + 1).min(t.h);
+    let ix0 = ((x0 * t.w as f32) as usize).min(t.w.saturating_sub(1));
+    let ix1 = ((x1 * t.w as f32) as usize).max(ix0 + 1).min(t.w);
+    let mut sum = 0.0f32;
+    let mut sq = 0.0f32;
+    let mut n = 0.0f32;
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            let l = t.lum(x, y);
+            sum += l;
+            sq += l * l;
+            n += 1.0;
+        }
+    }
+    if n <= 1.0 {
+        return 0.0;
+    }
+    let mean = sum / n;
+    (sq / n - mean * mean).max(0.0).sqrt()
+}
+
+/// Evaluate whether a normalized vertical band `[band_y0, band_y1)` of a thumbnail
+/// matches the EFT TRADING top strip signature.
+///
+/// Calibrated directly from `tests/capture-fixtures/trader-strip-skier-selected.png`
+/// (2308x289) and `trader-strip-peacekeeper-selected.png` (2306x286):
+/// 1. Active `TRADING` tab (`x=0.00..0.09, y=0.04..0.19`) is markedly brighter
+///    than the adjacent inactive `TASKS`/`SERVICES` tabs (`x=0.10..0.24`).
+/// 2. Top header middle (`x=0.25..0.68, y=0.00..0.18`) is a cool slate-blue bar
+///    (`B > G > R`, moderate-dark luminance).
+/// 3. Exactly 9 trader columns sit across `x=0.00..0.65`, with a dark neutral
+///    footer strip (`y=0.72..0.95`) where one selected trader column stands out
+///    significantly brighter (cream/yellow highlight) than the dark unselected ones.
+/// 4. Right-hand wallet/standing panel (`x=0.74..0.98, y=0.24..0.94`) is a calm,
+///    uniform slate-blue card (`B >= R`, lum ~55-120).
+fn matches_trading_band(t: &Thumbnail, band_y0: f32, band_y1: f32) -> bool {
+    // 1. Active TRADING tab vs inactive TASKS/SERVICES tabs
+    let tab_active = region_avg_rgb(t, band_y0, band_y1, 0.005, 0.085, 0.05, 0.19);
+    let tab_inactive = region_avg_rgb(t, band_y0, band_y1, 0.10, 0.24, 0.02, 0.18);
+    let active_lum = avg_lum(tab_active);
+    let inactive_lum = avg_lum(tab_inactive);
+    if active_lum < 55.0 || active_lum - inactive_lum < 32.0 {
+        return false;
+    }
+
+    // 2. Cool slate header bar across center of top row
+    let header_mid = region_avg_rgb(t, band_y0, band_y1, 0.25, 0.68, 0.01, 0.18);
+    let header_lum = avg_lum(header_mid);
+    if !(15.0..=145.0).contains(&header_lum) || header_mid.2 <= header_mid.0 + 12.0 {
+        return false;
+    }
+
+    // 3. Trader footer row (y=0.72..0.92 across 9 columns in x=0.00..0.644):
+    //    Expect mostly dark columns plus at least one bright selected column.
+    let col_w = 0.644 / 9.0;
+    let mut dark_cols = 0usize;
+    let mut bright_cols = 0usize;
+    let mut col_lums = [0.0f32; 9];
+    for i in 0..9 {
+        let cx0 = i as f32 * col_w + 0.008;
+        let cx1 = (i as f32 + 1.0) * col_w - 0.008;
+        let c = avg_lum(region_avg_rgb(t, band_y0, band_y1, cx0, cx1, 0.72, 0.92));
+        col_lums[i] = c;
+        if c < 65.0 {
+            dark_cols += 1;
+        } else if c > 95.0 {
+            bright_cols += 1;
+        }
+    }
+    let min_col = col_lums.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_col = col_lums.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if dark_cols < 5 || bright_cols == 0 || bright_cols > 2 || (max_col - min_col) < 55.0 {
+        return false;
+    }
+
+    // 4. Right-hand wallet/standing panel: calm slate-blue background
+    let wallet_panel = region_avg_rgb(t, band_y0, band_y1, 0.74, 0.98, 0.24, 0.94);
+    let panel_lum = avg_lum(wallet_panel);
+    let panel_std = region_lum_stddev(t, band_y0, band_y1, 0.74, 0.98, 0.24, 0.94);
+    if !(45.0..=140.0).contains(&panel_lum)
+        || wallet_panel.2 + 4.0 < wallet_panel.0
+        || panel_std > 48.0
+    {
+        return false;
+    }
+
+    // 5. Contrast check: portrait row mid-band should be brighter than dark footer median
+    let portrait_row = avg_lum(region_avg_rgb(t, band_y0, band_y1, 0.02, 0.62, 0.28, 0.62));
+    if portrait_row < 50.0 || portrait_row <= min_col + 20.0 {
+        return false;
+    }
+
+    true
+}
+
+/// Conservative STASH screen heuristic for full-frame images.
+///
+/// NOTE: Initial uncalibrated heuristic (no STASH PNG fixture has been captured yet).
+/// Designed to avoid false positives on in-raid scenes, loading screens, and desktop
+/// windows: requires a dark neutral header bar, dark neutral low-variance stash grid
+/// on the right, dark neutral center-left gear panel, and bright sparse currency text
+/// in the top-right currency band (without matching TRADING).
+fn matches_stash_fullframe(t: &Thumbnail) -> bool {
+    let top_bar = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.00, 0.05);
+    let top_lum = avg_lum(top_bar);
+    if !(8.0..=60.0).contains(&top_lum) {
+        return false;
+    }
+    let top_sat = (top_bar.0.max(top_bar.1).max(top_bar.2)) - (top_bar.0.min(top_bar.1).min(top_bar.2));
+    if top_sat > 18.0 {
+        return false;
+    }
+
+    // Right-hand stash grid area: dark, uniform neutral charcoal
+    let stash_grid = region_avg_rgb(t, 0.0, 1.0, 0.65, 0.97, 0.14, 0.88);
+    let grid_lum = avg_lum(stash_grid);
+    let grid_std = region_lum_stddev(t, 0.0, 1.0, 0.65, 0.97, 0.14, 0.88);
+    let grid_sat = (stash_grid.0.max(stash_grid.1).max(stash_grid.2))
+        - (stash_grid.0.min(stash_grid.1).min(stash_grid.2));
+    if !(10.0..=55.0).contains(&grid_lum) || grid_std > 28.0 || grid_sat > 18.0 {
+        return false;
+    }
+
+    // Center-left equipment/health panel: dark neutral background
+    let left_panel = region_avg_rgb(t, 0.0, 1.0, 0.05, 0.55, 0.14, 0.88);
+    let left_lum = avg_lum(left_panel);
+    let left_sat = (left_panel.0.max(left_panel.1).max(left_panel.2))
+        - (left_panel.0.min(left_panel.1).min(left_panel.2));
+    if !(8.0..=65.0).contains(&left_lum) || left_sat > 22.0 {
+        return false;
+    }
+
+    // Top-right currency band (x=0.72..0.99, y=0.04..0.13): should contain sparse bright glyphs
+    let x0 = (0.72 * t.w as f32) as usize;
+    let x1 = ((0.99 * t.w as f32) as usize).min(t.w);
+    let y0 = (0.04 * t.h as f32) as usize;
+    let y1 = ((0.13 * t.h as f32) as usize).min(t.h);
+    let mut bright = 0usize;
+    let mut total = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            total += 1;
+            if t.lum(x, y) > 85.0 {
+                bright += 1;
+            }
+        }
+    }
+    if total == 0 {
+        return false;
+    }
+    let frac = bright as f32 / total as f32;
+    (0.01..=0.22).contains(&frac)
+}
+
+/// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::Stash)`,
+/// or `None` using a single compact thumbnail downscale.
+///
+/// Handles both full-frame captures (aspect ratio < 3.5) and cropped trader-strip
+/// banners (aspect ratio >= 3.5, matching the real fixture crops).
+pub fn classify_frame(frame: &CapturedFrame) -> Option<ScreenKind> {
+    if frame.width < 64 || frame.height < 32 {
+        return None;
+    }
+    let thumb = downscale_bgra(frame, THUMB_W, THUMB_H);
+    classify_thumbnail(&thumb, frame.width, frame.height)
+}
+
+/// Classify a precomputed thumbnail with the original frame dimensions.
+pub fn classify_thumbnail(thumb: &Thumbnail, orig_w: u32, orig_h: u32) -> Option<ScreenKind> {
+    if orig_h == 0 || orig_w == 0 {
+        return None;
+    }
+    let aspect = orig_w as f32 / orig_h as f32;
+    if aspect >= 3.5 {
+        // Cropped horizontal banner strip (e.g., trader-strip fixtures)
+        if matches_trading_band(thumb, 0.0, 1.0) {
+            return Some(ScreenKind::Trading);
+        }
+        return None;
+    }
+
+    // Full-frame capture: EFT trading strip occupies the top ~20-23% of the window.
+    for &(y0, y1) in &[(0.0, 0.20), (0.0, 0.23), (0.02, 0.23)] {
+        if matches_trading_band(thumb, y0, y1) {
+            return Some(ScreenKind::Trading);
+        }
+    }
+    if matches_stash_fullframe(thumb) {
+        return Some(ScreenKind::Stash);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Static OCR-region perceptual hash (ignores ticking reset timers & bg blur)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn fnv1a_update(h: &mut u64, byte: u8) {
+    *h ^= byte as u64;
+    *h = h.wrapping_mul(0x100000001b3);
+}
+
+#[inline]
+fn pixel_lum(bgra: &[u8], w: usize, x: usize, y: usize) -> u8 {
+    let idx = (y * w + x) * 4;
+    let b = bgra[idx] as u16;
+    let g = bgra[idx + 1] as u16;
+    let r = bgra[idx + 2] as u16;
+    ((r + g + b) / 3) as u8
+}
+
+/// Hash a high-contrast text mask inside normalized box `[x0, x1) x [y0, y1)`
+/// of a region band `[0, band_h)`. Thresholds each pixel relative to the local
+/// row mean so changing the selected trader column background or faint animated
+/// background blur does not trigger spurious re-OCR.
+fn hash_text_mask(
+    h: &mut u64,
+    frame: &CapturedFrame,
+    y_offset: f32,
+    band_h: f32,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    cols: usize,
+    rows: usize,
+) {
+    let w = frame.width as usize;
+    let fh = frame.height as usize;
+    if w == 0 || fh == 0 || frame.bgra.len() < w * fh * 4 {
+        return;
+    }
+    let px0 = (x0 * w as f32) as usize;
+    let px1 = ((x1 * w as f32) as usize).max(px0 + 1).min(w);
+    let py0 = ((y_offset + y0 * band_h) * fh as f32) as usize;
+    let py1 = (((y_offset + y1 * band_h) * fh as f32) as usize).max(py0 + 1).min(fh);
+    let rw = (px1 - px0).max(1);
+    let rh = (py1 - py0).max(1);
+
+    let mut row_lums = vec![0u8; cols];
+    for r in 0..rows {
+        let y = py0 + (r * rh) / rows;
+        let mut sum = 0u32;
+        for c in 0..cols {
+            let x = px0 + (c * rw) / cols;
+            let l = pixel_lum(&frame.bgra, w, x, y);
+            row_lums[c] = l;
+            sum += l as u32;
+        }
+        let mean = (sum / cols.max(1) as u32) as i32;
+        // Pack 8 thresholded bits per byte using signed contrast relative to the
+        // local row mean: handles both light text on dark bg (unselected column /
+        // wallet) and dark text on light bg (selected trader column) without
+        // turning both foreground and background on when coverage approaches 50%.
+        let mut acc = 0u8;
+        let mut bit = 0u8;
+        for &l in &row_lums {
+            let li = l as i32;
+            let fg = if mean < 128 {
+                (li - mean) > 28
+            } else {
+                (mean - li) > 28
+            };
+            acc = (acc << 1) | u8::from(fg);
+            bit += 1;
+            if bit == 8 {
+                fnv1a_update(h, acc);
+                acc = 0;
+                bit = 0;
+            }
+        }
+        if bit > 0 {
+            fnv1a_update(h, acc << (8 - bit));
+        }
+    }
+}
+
+/// Compute a 64-bit hash covering ONLY the OCR target regions for `screen`.
+///
+/// For `TRADING`: hashes the LL badge band, the rep value row (explicitly
+/// excluding the ticking reset timer row below y=0.86), and the wallet digits
+/// row (excluding the selected-trader attitude block below y=0.60).
+/// For `STASH`: hashes the top-right currency row.
+pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    fnv1a_update(&mut h, screen as u8);
+    let aspect = if frame.height > 0 {
+        frame.width as f32 / frame.height as f32
+    } else {
+        1.0
+    };
+    match screen {
+        ScreenKind::Trading => {
+            let band_h = if aspect >= 3.5 { 1.0 } else { 0.21 };
+            // 9 trader LL badges and per-column rep rows (excluding timer row below y=0.86).
+            // Hashing per column ensures each column uses its own local background mean
+            // (selected trader column has a bright cream footer vs dark unselected columns).
+            let col_w = 0.644 / 9.0;
+            for i in 0..9 {
+                let cx0 = i as f32 * col_w;
+                let ll_x1 = cx0 + col_w * 0.34;
+                hash_text_mask(&mut h, frame, 0.0, band_h, cx0, ll_x1, 0.22, 0.36, 16, 10);
+                let rep_x0 = cx0 + col_w * 0.10;
+                let rep_x1 = cx0 + col_w * 0.90;
+                hash_text_mask(&mut h, frame, 0.0, band_h, rep_x0, rep_x1, 0.77, 0.86, 20, 12);
+            }
+            // Wallet currency totals (0.42..0.56 on right panel)
+            hash_text_mask(&mut h, frame, 0.0, band_h, 0.73, 0.96, 0.42, 0.56, 96, 14);
+        }
+        ScreenKind::Stash => {
+            // Top-right currency totals band on stash screen
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.70, 0.99, 0.03, 0.14, 96, 16);
+        }
+    }
+    h
+}
+
+/// Enforces 2 consecutive matching frames before submitting a target screen,
+/// and skips OCR when the screen's region hash is unchanged since the last
+/// submitted read of that screen.
+#[derive(Clone, Debug, Default)]
+pub struct ScreenStability {
+    candidate: Option<ScreenKind>,
+    streak: u32,
+    last_submitted_hash: Option<(ScreenKind, u64)>,
+}
+
+impl ScreenStability {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Observe a classified frame result. Returns `Some(screen)` only once
+    /// `CONSECUTIVE_FRAMES_REQUIRED` consecutive frames agree on the same screen.
+    pub fn observe(&mut self, screen: Option<ScreenKind>) -> Option<ScreenKind> {
+        match screen {
+            None => {
+                self.candidate = None;
+                self.streak = 0;
+                None
+            }
+            Some(s) => {
+                if self.candidate == Some(s) {
+                    self.streak = self.streak.saturating_add(1);
+                } else {
+                    self.candidate = Some(s);
+                    self.streak = 1;
+                }
+                if self.streak >= CONSECUTIVE_FRAMES_REQUIRED {
+                    Some(s)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Returns `true` if `(screen, hash)` differs from the last submitted read.
+    pub fn should_submit(&self, screen: ScreenKind, hash: u64) -> bool {
+        self.last_submitted_hash != Some((screen, hash))
+    }
+
+    /// Record `(screen, hash)` as submitted to the OCR worker.
+    pub fn mark_submitted(&mut self, screen: ScreenKind, hash: u64) {
+        self.last_submitted_hash = Some((screen, hash));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Async latest-slot mailbox & controller
+// ---------------------------------------------------------------------------
+
+struct LatestSlot {
+    item: Mutex<Option<CaptureWorkItem>>,
+    cv: Condvar,
+    stop: AtomicBool,
+}
+
+impl LatestSlot {
+    fn new() -> Self {
+        Self {
+            item: Mutex::new(None),
+            cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+        }
+    }
+
+    /// Non-blocking publish: replaces any unconsumed stale frame so the OCR
+    /// worker always processes the newest frame without unbounded queueing.
+    fn publish(&self, item: CaptureWorkItem) {
+        if let Ok(mut guard) = self.item.lock() {
+            *guard = Some(item);
+            self.cv.notify_one();
+        }
+    }
+
+    fn take_blocking(&self) -> Option<CaptureWorkItem> {
+        let mut guard = self.item.lock().ok()?;
+        loop {
+            if let Some(item) = guard.take() {
+                return Some(item);
+            }
+            if self.stop.load(Ordering::Acquire) {
+                return None;
+            }
+            guard = self.cv.wait(guard).ok()?;
+        }
+    }
+
+    fn signal_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.cv.notify_all();
+    }
+}
+
+struct RunningWorkers {
+    stop: Arc<AtomicBool>,
+    slot: Arc<LatestSlot>,
+    capture_thread: Option<JoinHandle<()>>,
+    ocr_thread: Option<JoinHandle<()>>,
+}
+
+impl RunningWorkers {
+    fn stop_and_join(mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.slot.signal_stop();
+        if let Some(h) = self.capture_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.ocr_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Manages the optional WGC capture thread and async OCR worker thread.
+pub struct CaptureController {
+    cfg: Config,
+    status: Arc<Mutex<CaptureStatus>>,
+    workers: Mutex<Option<RunningWorkers>>,
+}
+
+impl CaptureController {
+    /// Initialize controller using persisted `<data_dir>/capture.json`.
+    /// Does NOT start capture unless `capture.json` has `"enabled": true`.
+    pub fn new(cfg: Config) -> Self {
+        let persisted = load_capture_config(&cfg.data_dir);
+        let status = CaptureStatus::new(persisted.enabled, &cfg.data_dir);
+        let controller = Self {
+            cfg,
+            status: Arc::new(Mutex::new(status)),
+            workers: Mutex::new(None),
+        };
+        if persisted.enabled {
+            controller.start_workers();
+        }
+        controller
+    }
+
+    /// Return a snapshot of the live capture status.
+    pub fn status(&self) -> CaptureStatus {
+        let mut s = self
+            .status
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| CaptureStatus::new(false, &self.cfg.data_dir));
+        // Refresh wallet/standings from manual.json if not yet populated in memory
+        // (e.g., updated externally or via manual edit).
+        if s.wallet.is_none() || s.last_standings_utc.is_none() {
+            let manual = state::load_manual(&self.cfg.data_dir);
+            if s.last_standings_utc.is_none() {
+                s.last_standings_utc = latest_standings_utc(&manual);
+            }
+            if s.wallet.is_none() {
+                s.wallet = manual.wallet;
+            }
+        }
+        s
+    }
+
+    /// Persist `enabled` to `<data_dir>/capture.json` and cleanly start or stop
+    /// the capture and OCR threads without blocking the HTTP server.
+    pub fn set_enabled(&self, enabled: bool) -> Result<CaptureStatus, String> {
+        save_capture_config(&self.cfg.data_dir, &CaptureConfig { enabled })
+            .map_err(|e| format!("failed to save capture.json: {}", e))?;
+        if let Ok(mut s) = self.status.lock() {
+            s.enabled = enabled;
+            if !enabled {
+                s.running = false;
+                s.eft_window_found = false;
+                s.eft_foreground = false;
+            } else {
+                s.last_error = None;
+            }
+        }
+        if enabled {
+            self.start_workers();
+        } else {
+            self.stop_workers_async();
+        }
+        Ok(self.status())
+    }
+
+    fn start_workers(&self) {
+        let mut wguard = match self.workers.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if wguard.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let slot = Arc::new(LatestSlot::new());
+
+        if let Ok(mut s) = self.status.lock() {
+            s.running = true;
+            s.last_error = None;
+        }
+
+        // Dedicated async OCR worker thread
+        let ocr_cfg = self.cfg.clone();
+        let ocr_slot = Arc::clone(&slot);
+        let ocr_stop = Arc::clone(&stop);
+        let ocr_status = Arc::clone(&self.status);
+        let ocr_thread = std::thread::Builder::new()
+            .name("eft-hq-ocr".to_string())
+            .spawn(move || {
+                while let Some(item) = ocr_slot.take_blocking() {
+                    if ocr_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let outcome = recognition::process_capture_item(&ocr_cfg.data_dir, &item);
+                    if outcome.updated {
+                        let _ = crate::server::rebuild_snapshot(&ocr_cfg);
+                    }
+                    if ocr_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Ok(mut s) = ocr_status.lock() {
+                        s.ocr_backend = recognition::ocr_backend_name().to_string();
+                        if outcome.accepted {
+                            s.last_read_utc = Some(outcome.captured_utc);
+                            s.last_screen = Some(outcome.screen.as_str().to_string());
+                            if outcome.standings_captured_utc.is_some() {
+                                s.last_standings_utc = outcome.standings_captured_utc;
+                            }
+                            if outcome.wallet.is_some() {
+                                s.wallet = outcome.wallet;
+                            }
+                            s.last_error = None;
+                        } else if let Some(reason) = outcome.reason {
+                            s.last_error = Some(reason);
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        // Capture thread (WGC on Windows, clean no-op notice on non-Windows)
+        let cap_stop = Arc::clone(&stop);
+        let cap_slot = Arc::clone(&slot);
+        let cap_status = Arc::clone(&self.status);
+        let capture_thread = std::thread::Builder::new()
+            .name("eft-hq-capture".to_string())
+            .spawn(move || {
+                platform::run_capture_loop(cap_stop, cap_slot, cap_status);
+            })
+            .ok();
+
+        *wguard = Some(RunningWorkers {
+            stop,
+            slot,
+            capture_thread,
+            ocr_thread,
+        });
+    }
+
+    fn stop_workers_async(&self) {
+        let taken = match self.workers.lock() {
+            Ok(mut g) => g.take(),
+            Err(_) => None,
+        };
+        if let Some(workers) = taken {
+            workers.stop.store(true, Ordering::Release);
+            workers.slot.signal_stop();
+            // Join in a detached helper thread so PATCH /api/capture returns immediately.
+            let _ = std::thread::Builder::new()
+                .name("eft-hq-capture-stop".to_string())
+                .spawn(move || workers.stop_and_join());
+        }
+    }
+}
+
+impl Drop for CaptureController {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.workers.lock() {
+            if let Some(workers) = g.take() {
+                workers.stop_and_join();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Platform capture loop
+// ---------------------------------------------------------------------------
+
+#[cfg(not(windows))]
+mod platform {
+    use super::*;
+
+    pub fn run_capture_loop(
+        stop: Arc<AtomicBool>,
+        slot: Arc<LatestSlot>,
+        status: Arc<Mutex<CaptureStatus>>,
+    ) {
+        if let Ok(mut s) = status.lock() {
+            s.running = false;
+            s.eft_window_found = false;
+            s.eft_foreground = false;
+            s.last_error = Some("screen capture is only supported on Windows".to_string());
+        }
+        // Keep waiting until stopped so restart logic stays clean.
+        while !stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        slot.signal_stop();
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use windows::core::{Interface, PCWSTR};
+    use windows::Graphics::Capture::{
+        Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    };
+    use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+    use windows::Graphics::DirectX::DirectXPixelFormat;
+    use windows::Graphics::SizeInt32;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+        D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    };
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+    use windows::Win32::System::WinRT::Direct3D11::{
+        CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+    };
+    use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow};
+
+    fn wide_null(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn find_eft_window() -> Option<HWND> {
+        let title = wide_null(EFT_WINDOW_TITLE);
+        let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR::from_raw(title.as_ptr())) };
+        match hwnd {
+            Ok(h) if !h.0.is_null() => Some(h),
+            _ => None,
+        }
+    }
+
+    fn is_foreground(hwnd: HWND) -> bool {
+        let fg = unsafe { GetForegroundWindow() };
+        fg == hwnd
+    }
+
+    struct WgcSession {
+        hwnd: HWND,
+        d3d_device: ID3D11Device,
+        d3d_context: ID3D11DeviceContext,
+        winrt_device: IDirect3DDevice,
+        _item: GraphicsCaptureItem,
+        pool: Direct3D11CaptureFramePool,
+        session: GraphicsCaptureSession,
+        size: SizeInt32,
+        staging: Option<(ID3D11Texture2D, u32, u32)>,
+    }
+
+    impl WgcSession {
+        fn create(hwnd: HWND) -> Result<Self, String> {
+            let mut d3d_device: Option<ID3D11Device> = None;
+            let mut d3d_context: Option<ID3D11DeviceContext> = None;
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    None,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_device),
+                    None,
+                    Some(&mut d3d_context),
+                )
+            }
+            .map_err(|e| format!("D3D11CreateDevice failed: {}", e))?;
+
+            let d3d_device = d3d_device.ok_or("D3D11CreateDevice returned null device")?;
+            let d3d_context = d3d_context.ok_or("D3D11CreateDevice returned null context")?;
+            let dxgi_device: IDXGIDevice = d3d_device
+                .cast()
+                .map_err(|e| format!("cast IDXGIDevice failed: {}", e))?;
+            let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }
+                .map_err(|e| format!("CreateDirect3D11DeviceFromDXGIDevice failed: {}", e))?;
+            let winrt_device: IDirect3DDevice = inspectable
+                .cast()
+                .map_err(|e| format!("cast IDirect3DDevice failed: {}", e))?;
+
+            let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                .map_err(|e| format!("IGraphicsCaptureItemInterop factory failed: {}", e))?;
+            let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }
+                .map_err(|e| format!("CreateForWindow failed: {}", e))?;
+            let size = item
+                .Size()
+                .map_err(|e| format!("GraphicsCaptureItem.Size failed: {}", e))?;
+            if size.Width <= 0 || size.Height <= 0 {
+                return Err("window has zero capture size".to_string());
+            }
+
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &winrt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                size,
+            )
+            .map_err(|e| format!("CreateFreeThreaded failed: {}", e))?;
+            let session = pool
+                .CreateCaptureSession(&item)
+                .map_err(|e| format!("CreateCaptureSession failed: {}", e))?;
+            let _ = session.SetIsCursorCaptureEnabled(false);
+            let _ = session.SetIsBorderRequired(false);
+            session
+                .StartCapture()
+                .map_err(|e| format!("StartCapture failed: {}", e))?;
+
+            Ok(Self {
+                hwnd,
+                d3d_device,
+                d3d_context,
+                winrt_device,
+                _item: item,
+                pool,
+                session,
+                size,
+                staging: None,
+            })
+        }
+
+        fn ensure_staging(&mut self, src: &ID3D11Texture2D) -> Result<ID3D11Texture2D, String> {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { src.GetDesc(&mut desc) };
+            if let Some((ref tex, sw, sh)) = self.staging {
+                if sw == desc.Width && sh == desc.Height {
+                    return Ok(tex.clone());
+                }
+            }
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            let mut tex: Option<ID3D11Texture2D> = None;
+            unsafe { self.d3d_device.CreateTexture2D(&desc, None, Some(&mut tex)) }
+                .map_err(|e| format!("CreateTexture2D(staging) failed: {}", e))?;
+            let tex = tex.ok_or("CreateTexture2D(staging) returned null")?;
+            self.staging = Some((tex.clone(), desc.Width, desc.Height));
+            Ok(tex)
+        }
+
+        fn grab_latest_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+            // Drain to the most recent available frame in the pool.
+            let mut latest = None;
+            while let Ok(frame) = self.pool.TryGetNextFrame() {
+                latest = Some(frame);
+            }
+            let frame = match latest {
+                Some(f) => f,
+                None => return Ok(None),
+            };
+            let content_size = frame
+                .ContentSize()
+                .map_err(|e| format!("ContentSize failed: {}", e))?;
+            if content_size.Width <= 0 || content_size.Height <= 0 {
+                let _ = frame.Close();
+                return Ok(None);
+            }
+            if content_size.Width != self.size.Width || content_size.Height != self.size.Height {
+                self.size = content_size;
+                let _ = self.pool.Recreate(
+                    &self.winrt_device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    self.size,
+                );
+                let _ = frame.Close();
+                return Ok(None);
+            }
+
+            let surface = frame
+                .Surface()
+                .map_err(|e| format!("frame.Surface failed: {}", e))?;
+            let access: IDirect3DDxgiInterfaceAccess = surface
+                .cast()
+                .map_err(|e| format!("cast IDirect3DDxgiInterfaceAccess failed: {}", e))?;
+            let src_tex: ID3D11Texture2D = unsafe { access.GetInterface() }
+                .map_err(|e| format!("GetInterface(ID3D11Texture2D) failed: {}", e))?;
+
+            let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { src_tex.GetDesc(&mut src_desc) };
+            let w = src_desc.Width;
+            let h = src_desc.Height;
+            let staging = self.ensure_staging(&src_tex)?;
+
+            unsafe {
+                self.d3d_context.CopyResource(&staging, &src_tex);
+            }
+
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            unsafe {
+                self.d3d_context
+                    .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            }
+            .map_err(|e| format!("Map staging texture failed: {}", e))?;
+
+            let row_bytes = (w as usize) * 4;
+            let mut bgra = vec![0u8; row_bytes * (h as usize)];
+            let pitch = mapped.RowPitch as usize;
+            let src_ptr = mapped.pData as *const u8;
+            unsafe {
+                for y in 0..(h as usize) {
+                    let s = src_ptr.add(y * pitch);
+                    let d = bgra.as_mut_ptr().add(y * row_bytes);
+                    std::ptr::copy_nonoverlapping(s, d, row_bytes);
+                }
+                self.d3d_context.Unmap(&staging, 0);
+            }
+            let _ = frame.Close();
+            Ok(Some(CapturedFrame { width: w, height: h, bgra }))
+        }
+    }
+
+    impl Drop for WgcSession {
+        fn drop(&mut self) {
+            let _ = self.session.Close();
+            let _ = self.pool.Close();
+        }
+    }
+
+    pub fn run_capture_loop(
+        stop: Arc<AtomicBool>,
+        slot: Arc<LatestSlot>,
+        status: Arc<Mutex<CaptureStatus>>,
+    ) {
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let mut session: Option<WgcSession> = None;
+        let mut stability = ScreenStability::new();
+        let mut last_tick = Instant::now() - CAPTURE_INTERVAL;
+
+        while !stop.load(Ordering::Acquire) {
+            let hwnd_opt = find_eft_window();
+            let fg = hwnd_opt.map(is_foreground).unwrap_or(false);
+
+            if let Ok(mut s) = status.lock() {
+                s.eft_window_found = hwnd_opt.is_some();
+                s.eft_foreground = fg;
+            }
+
+            let Some(hwnd) = hwnd_opt else {
+                session = None;
+                stability = ScreenStability::new();
+                sleep_interruptible(&stop, Duration::from_millis(500));
+                continue;
+            };
+
+            if !fg {
+                // Foreground gating: do not read frames while EFT is unfocused.
+                stability.observe(None);
+                sleep_interruptible(&stop, Duration::from_millis(300));
+                continue;
+            }
+
+            let need_new = session
+                .as_ref()
+                .map(|s| s.hwnd != hwnd)
+                .unwrap_or(true);
+            if need_new {
+                session = None;
+                match WgcSession::create(hwnd) {
+                    Ok(s) => {
+                        session = Some(s);
+                        if let Ok(mut st) = status.lock() {
+                            st.last_error = None;
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(mut st) = status.lock() {
+                            st.last_error = Some(e);
+                        }
+                        sleep_interruptible(&stop, CAPTURE_INTERVAL);
+                        continue;
+                    }
+                }
+            }
+
+            let elapsed = last_tick.elapsed();
+            if elapsed < CAPTURE_INTERVAL {
+                sleep_interruptible(&stop, (CAPTURE_INTERVAL - elapsed).min(Duration::from_millis(250)));
+                continue;
+            }
+            last_tick = Instant::now();
+
+            let grabbed = match session.as_mut() {
+                Some(s) => s.grab_latest_frame(),
+                None => continue,
+            };
+            match grabbed {
+                Ok(Some(frame)) => {
+                    let screen_opt = classify_frame(&frame);
+                    if let Some(screen) = stability.observe(screen_opt) {
+                        let hash = region_hash(&frame, screen);
+                        if stability.should_submit(screen, hash) {
+                            stability.mark_submitted(screen, hash);
+                            slot.publish(CaptureWorkItem {
+                                screen,
+                                frame,
+                                region_hash: hash,
+                                captured_utc: timeutil::iso(timeutil::now()),
+                            });
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    session = None;
+                    if let Ok(mut st) = status.lock() {
+                        st.last_error = Some(e);
+                    }
+                }
+            }
+        }
+
+        drop(session);
+        if !stop.load(Ordering::Acquire) {
+            if let Ok(mut s) = status.lock() {
+                s.running = false;
+                s.eft_window_found = false;
+                s.eft_foreground = false;
+            }
+        }
+        slot.signal_stop();
+    }
+
+    fn sleep_interruptible(stop: &AtomicBool, dur: Duration) {
+        let end = Instant::now() + dur;
+        while Instant::now() < end && !stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(50).min(end.saturating_duration_since(Instant::now())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_frame(w: u32, h: u32, r: u8, g: u8, b: u8) -> CapturedFrame {
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            bgra.extend_from_slice(&[b, g, r, 255]);
+        }
+        CapturedFrame { width: w, height: h, bgra }
+    }
+
+    fn load_png_as_bgra(path: &Path) -> Option<CapturedFrame> {
+        let file = std::fs::File::open(path).ok()?;
+        let decoder = png::Decoder::new(file);
+        let mut reader = decoder.read_info().ok()?;
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let bytes = &buf[..info.buffer_size()];
+        let bpp = match info.color_type {
+            png::ColorType::Rgba => 4,
+            png::ColorType::Rgb => 3,
+            other => panic!("unexpected color type in fixture: {:?}", other),
+        };
+        let mut bgra = Vec::with_capacity((info.width * info.height * 4) as usize);
+        for chunk in bytes.chunks_exact(bpp) {
+            let (r, g, b) = (chunk[0], chunk[1], chunk[2]);
+            let a = if bpp == 4 { chunk[3] } else { 255 };
+            bgra.extend_from_slice(&[b, g, r, a]);
+        }
+        Some(CapturedFrame {
+            width: info.width,
+            height: info.height,
+            bgra,
+        })
+    }
+
+    /// Embed a horizontal strip frame into the top 20% of a synthetic 16:9 frame
+    /// so we test the full-frame path as well as the cropped-strip path.
+    fn embed_strip_in_fullframe(strip: &CapturedFrame, fw: u32, fh: u32) -> CapturedFrame {
+        let mut out = solid_frame(fw, fh, 18, 22, 26);
+        let copy_h = strip.height.min(fh / 4);
+        let copy_w = strip.width.min(fw);
+        for y in 0..copy_h {
+            let src_row = (y * strip.width * 4) as usize;
+            let dst_row = (y * fw * 4) as usize;
+            let n = (copy_w * 4) as usize;
+            out.bgra[dst_row..dst_row + n].copy_from_slice(&strip.bgra[src_row..src_row + n]);
+        }
+        out
+    }
+
+    #[test]
+    fn non_target_frames_classified_none() {
+        assert_eq!(classify_frame(&solid_frame(1280, 720, 0, 0, 0)), None);
+        assert_eq!(classify_frame(&solid_frame(1280, 720, 220, 220, 220)), None);
+        assert_eq!(classify_frame(&solid_frame(1280, 720, 72, 95, 52)), None); // outdoor raid green
+        assert_eq!(classify_frame(&solid_frame(1280, 720, 30, 50, 90)), None); // flat blue menu
+        assert_eq!(classify_frame(&solid_frame(2308, 289, 25, 30, 36)), None); // dark banner
+    }
+
+    #[test]
+    fn synthetic_stash_fullframe_classified() {
+        let mut f = solid_frame(1600, 900, 22, 23, 25);
+        // Paint sparse bright currency text blocks in top-right (x=0.75..0.95, y=0.05..0.11)
+        for y in 52..82 {
+            for x in 1240..1500 {
+                if (x / 12) % 3 == 0 && (y / 8) % 2 == 0 {
+                    let idx = ((y * f.width + x) * 4) as usize;
+                    f.bgra[idx..idx + 4].copy_from_slice(&[210, 210, 210, 255]);
+                }
+            }
+        }
+        assert_eq!(classify_frame(&f), Some(ScreenKind::Stash));
+    }
+
+    #[test]
+    fn stability_requires_two_consecutive_frames_and_skips_unchanged_hash() {
+        let mut st = ScreenStability::new();
+        assert_eq!(st.observe(Some(ScreenKind::Trading)), None);
+        assert_eq!(st.observe(Some(ScreenKind::Trading)), Some(ScreenKind::Trading));
+        assert!(st.should_submit(ScreenKind::Trading, 111));
+        st.mark_submitted(ScreenKind::Trading, 111);
+        assert!(!st.should_submit(ScreenKind::Trading, 111));
+        assert!(st.should_submit(ScreenKind::Trading, 222));
+
+        // Interruption resets streak
+        assert_eq!(st.observe(None), None);
+        assert_eq!(st.observe(Some(ScreenKind::Trading)), None);
+        assert_eq!(st.observe(Some(ScreenKind::Trading)), Some(ScreenKind::Trading));
+
+        // Switching screens resets streak
+        assert_eq!(st.observe(Some(ScreenKind::Stash)), None);
+        assert_eq!(st.observe(Some(ScreenKind::Stash)), Some(ScreenKind::Stash));
+        assert!(st.should_submit(ScreenKind::Stash, 111));
+    }
+
+    #[test]
+    fn capture_config_defaults_off_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("eft-hq-cap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Missing file -> disabled
+        assert!(!load_capture_config(&dir).enabled);
+
+        // Corrupt file -> disabled
+        std::fs::write(capture_config_path(&dir), b"{not json").unwrap();
+        assert!(!load_capture_config(&dir).enabled);
+
+        // Save enabled -> persists
+        save_capture_config(&dir, &CaptureConfig { enabled: true }).unwrap();
+        assert!(load_capture_config(&dir).enabled);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trading_classifier_matches_real_fixtures_when_present() {
+        let fixtures = [
+            "tests/capture-fixtures/trader-strip-skier-selected.png",
+            "tests/capture-fixtures/trader-strip-peacekeeper-selected.png",
+        ];
+        for path in fixtures {
+            let p = Path::new(path);
+            if !p.exists() {
+                eprintln!("skipping missing fixture: {}", path);
+                continue;
+            }
+            let frame = load_png_as_bgra(p).expect("decode fixture png");
+            assert_eq!(
+                classify_frame(&frame),
+                Some(ScreenKind::Trading),
+                "cropped strip should classify as TRADING: {}",
+                path
+            );
+            let full = embed_strip_in_fullframe(&frame, frame.width, 1440);
+            assert_eq!(
+                classify_frame(&full),
+                Some(ScreenKind::Trading),
+                "embedded 1440p fullframe should classify as TRADING: {}",
+                path
+            );
+        }
+    }
+
+    #[test]
+    fn region_hash_changes_on_rep_digit_change_and_ignores_timer_row() {
+        let mut a = solid_frame(2308, 289, 24, 32, 40);
+        let mut b = a.clone();
+        // Paint identical rep text mark in y=0.80..0.84
+        for y in 232..242 {
+            for x in 60..90 {
+                let idx = ((y * a.width + x) * 4) as usize;
+                a.bgra[idx..idx + 4].copy_from_slice(&[220, 220, 220, 255]);
+                b.bgra[idx..idx + 4].copy_from_slice(&[220, 220, 220, 255]);
+            }
+        }
+        let ha = region_hash(&a, ScreenKind::Trading);
+        assert_eq!(ha, region_hash(&b, ScreenKind::Trading));
+
+        // Modify timer row (y=0.90..0.94) -> hash must stay identical
+        for y in 260..272 {
+            for x in 50..120 {
+                let idx = ((y * b.width + x) * 4) as usize;
+                b.bgra[idx..idx + 4].copy_from_slice(&[230, 230, 230, 255]);
+            }
+        }
+        assert_eq!(ha, region_hash(&b, ScreenKind::Trading));
+
+        // Modify rep row digit -> hash must change
+        for y in 232..242 {
+            for x in 100..130 {
+                let idx = ((y * b.width + x) * 4) as usize;
+                b.bgra[idx..idx + 4].copy_from_slice(&[220, 220, 220, 255]);
+            }
+        }
+        assert_ne!(ha, region_hash(&b, ScreenKind::Trading));
+    }
+}

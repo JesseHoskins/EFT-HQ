@@ -2352,6 +2352,7 @@ fn v16_need_rep_auto_rule_v2_fixture_and_edge_cases() {
             TraderState {
                 ll: Some(ll),
                 rep: Some(rep),
+                captured_utc: None,
             },
         );
     };
@@ -2425,8 +2426,8 @@ fn v16_need_rep_auto_rule_v2_fixture_and_edge_cases() {
 
     // Edge cases: rep=None (level gate only) and ll=4 (no LL5 -> fallback)
     let mut ts_edge = BTreeMap::new();
-    ts_edge.insert("Prapor".into(), TraderState { ll: Some(2), rep: None });
-    ts_edge.insert("Mechanic".into(), TraderState { ll: Some(4), rep: Some(7.6) });
+    ts_edge.insert("Prapor".into(), TraderState { ll: Some(2), rep: None, captured_utc: None });
+    ts_edge.insert("Mechanic".into(), TraderState { ll: Some(4), rep: Some(7.6), captured_utc: None });
     let edge = compute_rep_toggles_with_state(17, &BTreeMap::new(), &ts_edge, &meta, &anchors);
     let pr = edge.iter().find(|t| t.trader == "Prapor").unwrap();
     assert!(pr.has_trader_state);
@@ -2438,7 +2439,7 @@ fn v16_need_rep_auto_rule_v2_fixture_and_edge_cases() {
 
     // Exact 0.50 rep boundary (floating-point safe) turns ON
     let mut ts_bnd = BTreeMap::new();
-    ts_bnd.insert("Ragman".into(), TraderState { ll: Some(2), rep: Some(1.50) });
+    ts_bnd.insert("Ragman".into(), TraderState { ll: Some(2), rep: Some(1.50), captured_utc: None });
     let bnd = compute_rep_toggles_with_state(17, &BTreeMap::new(), &ts_bnd, &meta, &anchors);
     let rg = bnd.iter().find(|t| t.trader == "Ragman").unwrap();
     assert_eq!(rg.rep_gap, Some(0.5));
