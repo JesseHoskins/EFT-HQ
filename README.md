@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.png" width="120" alt="EFT HQ"></p>
+
 # EFT HQ
 
 A local progress hub for **Escape from Tarkov — Season 2 (PvP Season)**.
