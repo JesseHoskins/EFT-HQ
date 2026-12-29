@@ -2977,7 +2977,7 @@ fn v20_capture_assisted_quest_identification_e2e() {
     }
 
     // Smoke 3 & 5 via live HTTP server endpoints: Reject & Confirm.
-    let port = 47995u16;
+    let port = 47997u16;
     let mut child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
         .args([
             "serve",
