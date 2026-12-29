@@ -52,6 +52,28 @@
       ],
       "trader": "Peacekeeper"
     },
+    "6b13f16371f5d06a080fb627": {
+      "map": null,
+      "name": "Decapitate the Hydra",
+      "next": "full-disclosure",
+      "note": "Rewards (video-verified): +35,000 EXP, Euros (1,263), AFAK, Surv12, Interceptor OTV UCP (2). Seasonal case gate (Lv15): UNTAR Ammo Case.",
+      "objectives": [
+        "Locate and neutralize any Boss (0/3)"
+      ],
+      "trader": "Peacekeeper"
+    },
+    "6b153bb222aeb3a13ef81306": {
+      "map": "Reserve",
+      "name": "In and Out",
+      "next": "full-disclosure",
+      "note": "Rewards (video-verified): +35,000 EXP, Roubles (294,700), HighCom Trooper TFO body armor (MultiCam) (2).",
+      "objectives": [
+        "Stash an RB-PSP1 or RB-PSV2 key in the lockers between the PSP warehouses on Reserve",
+        "Stash an RB-PSV1 or RB-PSV2 key in the yellow forklift near the PS2 warehouse on Reserve",
+        "Survive and extract from Reserve through the Exit to Woods"
+      ],
+      "trader": "Skier"
+    },
     "6b25cc79c2a8fe1c4a0c3054": {
       "map": null,
       "name": "Christmas Dinner",
@@ -86,6 +108,26 @@
       ],
       "trader": "Peacekeeper"
     },
+    "6b2a19f833ebb1d9dee77c1b": {
+      "map": null,
+      "name": "Supply Disruptions [WINTER DROPS 2027]",
+      "next": null,
+      "note": "Rewards: +3,000 EXP, 2x Common crate. WINTER DROPS 2027 chain (with Undesirable Elements, A Package for Good People, Shortage). Mapped 2026-12-28: trader certain from Jesse's logs; name/objectives from two independent community sources (tarkovmappro Winter Drops table, tarkov.help).",
+      "objectives": [
+        "Hand over 5 found-in-raid ammo packs (5.45x39, 7.62x39, or 7.62x54R)"
+      ],
+      "trader": "Prapor"
+    },
+    "6b2a19f833ebb1d9dee77c22": {
+      "map": null,
+      "name": "Empty Shelves [WINTER DROPS 2027]",
+      "next": null,
+      "note": "Rewards: +3,000 EXP, 2x Common crate. WINTER DROPS 2027 chain (with Undesirable Elements, A Package for Good People, Shortage). Mapped 2026-12-28: trader certain from Jesse's logs; name/objectives from two independent community sources (tarkovmappro Winter Drops table, tarkov.help).",
+      "objectives": [
+        "Find 10 medical items in raid"
+      ],
+      "trader": "Therapist"
+    },
     "6b2a19f833ebb1d9dee77c29": {
       "map": null,
       "name": "Shortage [WINTER DROPS 2027]",
@@ -94,6 +136,34 @@
         "Hand over 7 found-in-raid backpacks (any, in one piece)"
       ],
       "trader": "Ragman"
+    },
+    "6b2a19f833ebb1d9dee77c30": {
+      "map": null,
+      "name": "Winter Stockpile [WINTER DROPS 2027]",
+      "next": null,
+      "note": "Rewards: +3,000 EXP, 2x Common crate. WINTER DROPS 2027 chain (with Undesirable Elements, A Package for Good People, Shortage). Mapped 2026-12-28: trader certain from Jesse's logs; name/objectives from two independent community sources (tarkovmappro Winter Drops table, tarkov.help).",
+      "objectives": [
+        "Hand over 5 found-in-raid cans of food"
+      ],
+      "trader": "Jaeger"
+    },
+    "crisis-of-confidence": {
+      "map": null,
+      "min_level": 25,
+      "name": "Crisis of Confidence",
+      "next": null,
+      "note": "Seasonal case gate (Lv25): UNTAR Ballistic Plate Case.",
+      "objectives": [],
+      "trader": "Peacekeeper"
+    },
+    "damage-control": {
+      "map": null,
+      "min_level": 30,
+      "name": "Damage Control",
+      "next": null,
+      "note": "Seasonal case gate (Lv30): UNTAR Magazine Case.",
+      "objectives": [],
+      "trader": "Peacekeeper"
     },
     "decapitate-the-hydra": {
       "map": null,
@@ -106,24 +176,6 @@
       ],
       "trader": "Peacekeeper"
     },
-    "radio-silence": {
-      "map": null,
-      "min_level": 20,
-      "name": "Radio Silence",
-      "next": null,
-      "note": "Seasonal case gate (Lv20): UNTAR Medicine Case.",
-      "objectives": [],
-      "trader": "Peacekeeper"
-    },
-    "crisis-of-confidence": {
-      "map": null,
-      "min_level": 25,
-      "name": "Crisis of Confidence",
-      "next": null,
-      "note": "Seasonal case gate (Lv25): UNTAR Ballistic Plate Case.",
-      "objectives": [],
-      "trader": "Peacekeeper"
-    },
     "field-tribunal": {
       "map": null,
       "min_level": 30,
@@ -133,14 +185,13 @@
       "objectives": [],
       "trader": "Peacekeeper"
     },
-    "damage-control": {
+    "full-disclosure": {
       "map": null,
-      "min_level": 30,
-      "name": "Damage Control",
+      "name": "Full Disclosure",
       "next": null,
-      "note": "Seasonal case gate (Lv30): UNTAR Magazine Case.",
+      "note": "UNTAR line, after the Hydra / In and Out branch. Objectives unconfirmed.",
       "objectives": [],
-      "trader": "Peacekeeper"
+      "trader": null
     },
     "lay-the-cable": {
       "map": "Interchange",
@@ -161,6 +212,15 @@
         "Eliminate 5 Scavs across 7 maps (bosses do not count)",
         "Unlocks the UNTAR radio at Peacekeeper LL1 (€91) on accept"
       ],
+      "trader": "Peacekeeper"
+    },
+    "radio-silence": {
+      "map": null,
+      "min_level": 20,
+      "name": "Radio Silence",
+      "next": null,
+      "note": "Seasonal case gate (Lv20): UNTAR Medicine Case.",
+      "objectives": [],
       "trader": "Peacekeeper"
     },
     "rerouting": {
@@ -184,36 +244,6 @@
         "Flea Market unlocks at 8,000,000 liters community-wide"
       ],
       "trader": "Peacekeeper"
-    },
-    "6b13f16371f5d06a080fb627": {
-      "name": "Decapitate the Hydra",
-      "trader": "Peacekeeper",
-      "map": null,
-      "objectives": [
-        "Locate and neutralize any Boss (0/3)"
-      ],
-      "next": "full-disclosure",
-      "note": "Rewards (video-verified): +35,000 EXP, Euros (1,263), AFAK, Surv12, Interceptor OTV UCP (2). Seasonal case gate (Lv15): UNTAR Ammo Case."
-    },
-    "6b153bb222aeb3a13ef81306": {
-      "name": "In and Out",
-      "trader": "Skier",
-      "map": "Reserve",
-      "objectives": [
-        "Stash an RB-PSP1 or RB-PSV2 key in the lockers between the PSP warehouses on Reserve",
-        "Stash an RB-PSV1 or RB-PSV2 key in the yellow forklift near the PS2 warehouse on Reserve",
-        "Survive and extract from Reserve through the Exit to Woods"
-      ],
-      "next": "full-disclosure",
-      "note": "Rewards (video-verified): +35,000 EXP, Roubles (294,700), HighCom Trooper TFO body armor (MultiCam) (2)."
-    },
-    "full-disclosure": {
-      "name": "Full Disclosure",
-      "trader": null,
-      "map": null,
-      "objectives": [],
-      "next": null,
-      "note": "UNTAR line, after the Hydra / In and Out branch. Objectives unconfirmed."
     }
   },
   "traders": {}
