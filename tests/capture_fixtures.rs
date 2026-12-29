@@ -565,4 +565,88 @@ mod fixture_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn hideout_overview_real_fixture_classifies_and_parses_statuses_without_levels() {
+        use eft_hq::capture::{
+            classify_frame, is_hideout_detail_frame, CaptureWorkItem, CapturedFrame, ScreenKind,
+        };
+        use eft_hq::recognition::{
+            process_capture_item_with_all_confirmers, recognize_hideout_frame_full,
+            HideoutLevelConfirmer, QuestNameConfirmer, WalletConfirmer,
+            HIDEOUT_STATUS_LOCKED, HIDEOUT_STATUS_READY_TO_UPGRADE,
+        };
+        use eft_hq::state;
+
+        let fpath = "tests/capture-fixtures/hideout-overview-2000x1125.png";
+        let p = Path::new(fpath);
+        if !p.exists() {
+            println!("SKIP (fixture absent): {}", fpath);
+            return;
+        }
+        let (w, h, bgra) = load_png_bgra(p);
+        let frame = CapturedFrame {
+            width: w,
+            height: h,
+            bgra: bgra.clone(),
+        };
+        assert_eq!(classify_frame(&frame), Some(ScreenKind::Hideout));
+        assert!(!is_hideout_detail_frame(&frame));
+
+        let read = recognize_hideout_frame_full(w, h, &bgra)
+            .expect("WinRT OCR should parse real hideout overview fixture");
+        println!("REAL HIDEOUT OVERVIEW READ: {:?}", read);
+        assert!(read.levels.is_empty(), "overview must never emit levels: {:?}", read.levels);
+
+        let pairs: Vec<(&str, &str)> = read
+            .statuses
+            .iter()
+            .map(|r| (r.station.as_str(), r.status.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Rest Space", HIDEOUT_STATUS_READY_TO_UPGRADE),
+                ("Air Filtering Unit", HIDEOUT_STATUS_LOCKED),
+                ("Booze Generator", HIDEOUT_STATUS_LOCKED),
+                ("Cultist Circle", HIDEOUT_STATUS_LOCKED),
+                ("Gear Rack", HIDEOUT_STATUS_LOCKED),
+                ("Library", HIDEOUT_STATUS_LOCKED),
+                ("Solar Power", HIDEOUT_STATUS_LOCKED),
+            ]
+        );
+
+        let dir = std::env::temp_dir().join(format!("eft-hq-hideout-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut wc = WalletConfirmer::new();
+        let mut qc = QuestNameConfirmer::new();
+        let mut hc = HideoutLevelConfirmer::new();
+        let item1 = CaptureWorkItem {
+            screen: ScreenKind::Hideout,
+            frame: frame.clone(),
+            region_hash: 1,
+            captured_utc: "2026-12-29T20:16:00Z".into(),
+        };
+        let item2 = CaptureWorkItem {
+            captured_utc: "2026-12-29T20:16:02Z".into(),
+            ..item1.clone()
+        };
+        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc);
+        assert!(!o1.accepted && !o1.updated);
+        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc);
+        assert!(o2.accepted && o2.updated);
+        let manual = state::load_manual(&dir);
+        assert!(manual.hideout_levels.is_empty());
+        assert_eq!(manual.hideout_statuses.len(), 7);
+        assert_eq!(
+            manual.hideout_statuses.get("Rest Space").map(|s| s.status.as_str()),
+            Some(HIDEOUT_STATUS_READY_TO_UPGRADE)
+        );
+        assert_eq!(
+            manual.hideout_statuses.get("Cultist Circle").map(|s| s.status.as_str()),
+            Some(HIDEOUT_STATUS_LOCKED)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

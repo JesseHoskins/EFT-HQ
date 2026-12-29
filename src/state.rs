@@ -352,6 +352,15 @@ pub struct HideoutStationState {
     pub source: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+pub struct HideoutStationStatus {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Manual {
     #[serde(default)]
@@ -368,6 +377,8 @@ pub struct Manual {
     pub wallet: Option<Wallet>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hideout_levels: BTreeMap<String, HideoutStationState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hideout_statuses: BTreeMap<String, HideoutStationStatus>,
     #[serde(default)]
     pub quests: BTreeMap<String, ManualQuest>,
     #[serde(default)]
@@ -388,6 +399,12 @@ pub fn latest_hideout_captured_utc(manual: &Manual) -> Option<String> {
         .hideout_levels
         .values()
         .filter_map(|s| s.captured_utc.as_deref())
+        .chain(
+            manual
+                .hideout_statuses
+                .values()
+                .filter_map(|s| s.captured_utc.as_deref()),
+        )
         .max()
         .map(|s| s.to_string())
 }
@@ -401,9 +418,12 @@ const CURRENCY_IDS: &[&str] = &[
 pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
     let source = meta.hideout_source();
     let fallback = meta.hideout_fallback();
-    if manual.hideout_levels.is_empty() {
+    let has_levels = !manual.hideout_levels.is_empty();
+    let has_statuses = !manual.hideout_statuses.is_empty();
+    if !has_levels && !has_statuses {
         return json!({
             "has_captured_levels": false,
+            "has_captured_statuses": false,
             "source": source,
             "fallback": fallback,
             "captured_utc": Value::Null,
@@ -411,11 +431,26 @@ pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
         });
     }
 
+    let mut status_by_lower: HashMap<String, &HideoutStationStatus> = HashMap::new();
+    for (k, st) in &manual.hideout_statuses {
+        let canon = meta
+            .find_hideout_station(k)
+            .map(|m| m.name.to_ascii_lowercase())
+            .unwrap_or_else(|| k.to_ascii_lowercase());
+        status_by_lower.insert(canon, st);
+    }
+
     let mut stations: Vec<Value> = Vec::new();
+    let mut seen_lower: HashSet<String> = HashSet::new();
+
     for (key, st) in &manual.hideout_levels {
         let Some(smeta) = meta.find_hideout_station(key) else {
             continue;
         };
+        let lower = smeta.name.to_ascii_lowercase();
+        seen_lower.insert(lower.clone());
+        let status_opt = status_by_lower.get(&lower).copied();
+
         let max_level = smeta.levels.iter().map(|l| l.level).max().unwrap_or(0);
         let next_level = if st.level >= max_level {
             None
@@ -481,10 +516,43 @@ pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
             "max_level": max_level,
             "next_level": next_level,
             "maxed": maxed,
+            "status": status_opt.map(|s| s.status.as_str()),
+            "status_captured_utc": status_opt.and_then(|s| s.captured_utc.as_deref()),
             "captured_utc": st.captured_utc,
             "source": st.source,
             "items": items,
             "prerequisites": prerequisites,
+        }));
+    }
+
+    // Status-only stations (seen on the overview bottom bar; never invent a level).
+    for (key, st) in &manual.hideout_statuses {
+        let smeta_opt = meta.find_hideout_station(key);
+        let (id, name, max_level) = match smeta_opt {
+            Some(smeta) => (
+                smeta.id.clone(),
+                smeta.name.clone(),
+                smeta.levels.iter().map(|l| l.level).max().unwrap_or(0),
+            ),
+            None => (key.to_ascii_lowercase(), key.clone(), 0),
+        };
+        let lower = name.to_ascii_lowercase();
+        if !seen_lower.insert(lower) {
+            continue;
+        }
+        stations.push(json!({
+            "id": id,
+            "name": name,
+            "level": Value::Null,
+            "max_level": max_level,
+            "next_level": Value::Null,
+            "maxed": false,
+            "status": st.status,
+            "status_captured_utc": st.captured_utc,
+            "captured_utc": st.captured_utc,
+            "source": st.source,
+            "items": [],
+            "prerequisites": [],
         }));
     }
 
@@ -497,7 +565,8 @@ pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
     });
 
     json!({
-        "has_captured_levels": true,
+        "has_captured_levels": has_levels,
+        "has_captured_statuses": has_statuses,
         "source": source,
         "fallback": fallback,
         "captured_utc": latest_hideout_captured_utc(manual),
@@ -3145,5 +3214,47 @@ mod tests {
         // Printed circuit board (L3, NOT next_level) has no hideout needs
         let pcb_row = find_row("590a3b0486f7743954552bdb").unwrap();
         assert!(pcb_row.len() < 5);
+    }
+
+    #[test]
+    fn hideout_statuses_appear_without_fabricating_levels_or_item_needs() {
+        let dir = TestDir::new("hideout-statuses");
+        write_frozen_hideout_meta(&dir.0, "pvp-season", false);
+        let mut manual = Manual::default();
+        manual.hideout_statuses.insert(
+            "Heating".into(),
+            HideoutStationStatus {
+                status: "Locked".into(),
+                captured_utc: Some("2026-12-29T20:15:02Z".into()),
+                source: Some("overview".into()),
+            },
+        );
+        manual.hideout_statuses.insert(
+            "Cultist Circle".into(),
+            HideoutStationStatus {
+                status: "Locked".into(),
+                captured_utc: Some("2026-12-29T20:15:02Z".into()),
+                source: Some("overview".into()),
+            },
+        );
+        save_manual(&dir.0, &manual).unwrap();
+        let loaded = load_manual(&dir.0);
+        let meta = Meta::load(&dir.0);
+        let cursor = Cursor::default();
+        let snap = build_snapshot(&[], &loaded, &meta, &cursor);
+
+        assert_eq!(snap["hideout"]["has_captured_levels"], false);
+        assert_eq!(snap["hideout"]["has_captured_statuses"], true);
+        assert_eq!(snap["hideout_captured_utc"], "2026-12-29T20:15:02Z");
+        let stations = snap["hideout"]["stations"].as_array().unwrap();
+        assert_eq!(stations.len(), 2);
+        let cultist = stations.iter().find(|s| s["name"] == "Cultist Circle").unwrap();
+        assert!(cultist["level"].is_null());
+        assert_eq!(cultist["status"], "Locked");
+        assert!(cultist["items"].as_array().unwrap().is_empty());
+
+        // No hideout needs fabricated in item_index when level is unknown.
+        let idx = snap["item_index"].as_array().unwrap();
+        assert!(idx.iter().all(|r| r.as_array().map(|a| a.len() < 5).unwrap_or(true)));
     }
 }

@@ -570,15 +570,80 @@ fn matches_tasks_list_fullframe(t: &Thumbnail) -> bool {
     list_std >= 4.0 || list_bright >= 0.01
 }
 
+/// Full-frame heuristic for the EFT Hideout overview screen.
+///
+/// Calibrated directly from a real 16:9 hideout overview capture (2000x1125):
+/// 1. Bright top-left `HIDEOUT` title + hexagon icon (`x=0.005..0.12, y=0.01..0.095`).
+/// 2. Dark neutral top chrome across the middle (`x=0.15..0.85, y=0.00..0.055`).
+/// 3. Bottom navigation bar with `HIDEOUT` tab (`x=0.08..0.14, y=0.968..1.00`)
+///    markedly brighter than adjacent `MAIN MENU` (`x=0.005..0.075`) and
+///    `CHARACTER` (`x=0.41..0.49`) tabs.
+/// 4. Dark neutral bottom station-cards strip (`x=0.02..0.98, y=0.89..0.965`)
+///    with sparse bright station names/icons.
+fn matches_hideout_overview_fullframe(t: &Thumbnail) -> bool {
+    // 1. Dark neutral top chrome across middle (avoids bright desktop windows).
+    let top_mid = region_avg_rgb(t, 0.0, 1.0, 0.15, 0.85, 0.00, 0.055);
+    let top_lum = avg_lum(top_mid);
+    let top_sat =
+        top_mid.0.max(top_mid.1).max(top_mid.2) - top_mid.0.min(top_mid.1).min(top_mid.2);
+    if !(4.0..=62.0).contains(&top_lum) || top_sat > 26.0 {
+        return false;
+    }
+
+    // 2. Top-left HIDEOUT hexagon emblem + title anchor.
+    let title_rgb = region_avg_rgb(t, 0.0, 1.0, 0.005, 0.12, 0.01, 0.095);
+    let title_lum = avg_lum(title_rgb);
+    let title_std = region_lum_stddev(t, 0.0, 1.0, 0.005, 0.12, 0.01, 0.095);
+    let title_bright = region_bright_frac(t, 0.0, 1.0, 0.005, 0.12, 0.01, 0.095, 95.0);
+    if !(20.0..=145.0).contains(&title_lum)
+        || title_std < 24.0
+        || !(0.04..=0.45).contains(&title_bright)
+    {
+        return false;
+    }
+
+    // 3. Bottom navigation bar anchor: highlighted HIDEOUT tab vs inactive neighbors.
+    let main_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.005, 0.075, 0.968, 1.00));
+    let hideout_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.08, 0.14, 0.968, 1.00));
+    let char_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.41, 0.49, 0.968, 1.00));
+    if hideout_tab_lum < 70.0
+        || (hideout_tab_lum - main_tab_lum) < 32.0
+        || (hideout_tab_lum - char_tab_lum) < 32.0
+    {
+        return false;
+    }
+
+    // 4. Bottom station-cards strip: dark neutral bar with sparse bright labels/icons.
+    let strip = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965);
+    let strip_lum = avg_lum(strip);
+    let strip_std = region_lum_stddev(t, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965);
+    let strip_sat = strip.0.max(strip.1).max(strip.2) - strip.0.min(strip.1).min(strip.2);
+    let strip_bright = region_bright_frac(t, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965, 95.0);
+    if !(6.0..=62.0).contains(&strip_lum)
+        || strip_sat > 26.0
+        || strip_std < 12.0
+        || !(0.015..=0.35).contains(&strip_bright)
+    {
+        return false;
+    }
+
+    // 5. Reject all-black or bright white center viewport.
+    let scene_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.45, 0.95, 0.18, 0.82));
+    if !(4.0..=165.0).contains(&scene_lum) {
+        return false;
+    }
+
+    true
+}
+
 /// Conservative full-frame heuristic for the EFT Hideout station info/detail panel.
 ///
-/// NOTE: Calibrated on synthetic frames only until real hideout PNG captures are
-/// available. Expects dark top/bottom chrome, a calm dark-slate station detail
-/// panel on the left (`x=0.02..0.38, y=0.10..0.72`) containing bright sparse
-/// station title and level text in its upper band (`x=0.03..0.36, y=0.11..0.32`),
-/// and a non-white scene on the right. Kept distinct from `TRADING`,
-/// `TASK_DETAIL`, `TASKS_LIST`, and `STASH`.
-fn matches_hideout_fullframe(t: &Thumbnail) -> bool {
+/// Expects dark top/bottom chrome, a calm dark-slate station detail panel on the
+/// left (`x=0.02..0.38, y=0.10..0.72`) containing bright sparse station title and
+/// level text in its upper band (`x=0.03..0.36, y=0.11..0.32`), and a non-white
+/// scene on the right. Kept distinct from `TRADING`, `TASK_DETAIL`, `TASKS_LIST`,
+/// and `STASH`.
+fn matches_hideout_detail_fullframe(t: &Thumbnail) -> bool {
     let top_bar = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.00, 0.055);
     let top_lum = avg_lum(top_bar);
     let top_sat =
@@ -622,6 +687,60 @@ fn matches_hideout_fullframe(t: &Thumbnail) -> bool {
     }
 
     true
+}
+
+fn matches_hideout_fullframe(t: &Thumbnail) -> bool {
+    matches_hideout_overview_fullframe(t) || matches_hideout_detail_fullframe(t)
+}
+
+/// Returns `true` when `frame` shows a left-side Hideout station detail panel
+/// (as opposed to the overview screen). Used to ensure station levels are read
+/// ONLY from detail panels and never from overview icon-corner numerals.
+pub fn is_hideout_detail_frame(frame: &CapturedFrame) -> bool {
+    is_hideout_detail_bgra(frame.width, frame.height, &frame.bgra)
+}
+
+/// Zero-copy slice variant of `is_hideout_detail_frame`.
+pub fn is_hideout_detail_bgra(width: u32, height: u32, bgra: &[u8]) -> bool {
+    if width < 64 || height < 32 || bgra.len() < (width as usize) * (height as usize) * 4 {
+        return false;
+    }
+    let thumb = downscale_bgra_slice(width, height, bgra, THUMB_W, THUMB_H);
+    matches_hideout_detail_fullframe(&thumb)
+}
+
+/// Fast downscale of a BGRA8 slice to `tw x th` RGB using 2x2 sub-cell sampling.
+pub fn downscale_bgra_slice(width: u32, height: u32, px: &[u8], tw: usize, th: usize) -> Thumbnail {
+    let w = width as usize;
+    let h = height as usize;
+    let mut rgb = vec![[0u8; 3]; tw * th];
+    if w == 0 || h == 0 || tw == 0 || th == 0 || px.len() < w * h * 4 {
+        return Thumbnail { w: tw, h: th, rgb };
+    }
+    for ty in 0..th {
+        let y0 = (ty * h) / th;
+        let y1 = (((ty + 1) * h) / th).max(y0 + 1).min(h);
+        let sy_a = y0 + (y1 - y0) / 4;
+        let sy_b = y0 + (3 * (y1 - y0)) / 4;
+        for tx in 0..tw {
+            let x0 = (tx * w) / tw;
+            let x1 = (((tx + 1) * w) / tw).max(x0 + 1).min(w);
+            let sx_a = x0 + (x1 - x0) / 4;
+            let sx_b = x0 + (3 * (x1 - x0)) / 4;
+
+            let mut rs = 0u32;
+            let mut gs = 0u32;
+            let mut bs = 0u32;
+            for &(sx, sy) in &[(sx_a, sy_a), (sx_b, sy_a), (sx_a, sy_b), (sx_b, sy_b)] {
+                let idx = (sy * w + sx) * 4;
+                bs += px[idx] as u32;
+                gs += px[idx + 1] as u32;
+                rs += px[idx + 2] as u32;
+            }
+            rgb[ty * tw + tx] = [(rs / 4) as u8, (gs / 4) as u8, (bs / 4) as u8];
+        }
+    }
+    Thumbnail { w: tw, h: th, rgb }
 }
 
 /// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::TaskDetail)`,
@@ -843,6 +962,8 @@ pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
             // to ignore animated background scenes outside the panel).
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.38, 0.11, 0.22, 96, 16);
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.38, 0.21, 0.35, 96, 16);
+            // Bottom station-cards bar so scrolling the overview bar triggers re-OCR.
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965, 128, 12);
         }
         ScreenKind::Stash => {
             // Top-right currency totals band on stash screen
@@ -853,12 +974,14 @@ pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
 }
 
 /// Enforces 2 consecutive matching frames before submitting a target screen,
-/// and skips OCR when the screen's region hash is unchanged since the last
-/// submitted read of that screen.
+/// holds `HIDEOUT` sticky once detected until a different screen classifies
+/// with confidence, and skips OCR when the screen's region hash is unchanged
+/// since the last submitted read of that screen.
 #[derive(Clone, Debug, Default)]
 pub struct ScreenStability {
     candidate: Option<ScreenKind>,
     streak: u32,
+    sticky_hideout: bool,
     last_submitted_hash: Option<(ScreenKind, u64)>,
 }
 
@@ -867,14 +990,74 @@ impl ScreenStability {
         Self::default()
     }
 
+    /// Returns `true` when sticky `HIDEOUT` classification is currently held.
+    pub fn is_sticky_hideout(&self) -> bool {
+        self.sticky_hideout
+    }
+
+    /// Effective classified screen after applying sticky `HIDEOUT` hold.
+    pub fn effective_screen(&self, raw: Option<ScreenKind>) -> Option<ScreenKind> {
+        if self.sticky_hideout {
+            match raw {
+                None => Some(ScreenKind::Hideout),
+                Some(ScreenKind::Hideout) => Some(ScreenKind::Hideout),
+                Some(other) => {
+                    if self.candidate == Some(other) && self.streak >= CONSECUTIVE_FRAMES_REQUIRED {
+                        Some(other)
+                    } else {
+                        Some(ScreenKind::Hideout)
+                    }
+                }
+            }
+        } else {
+            raw
+        }
+    }
+
+    /// Clear transient streak and sticky hold (e.g. when EFT loses focus).
+    pub fn clear_sticky(&mut self) {
+        self.candidate = None;
+        self.streak = 0;
+        self.sticky_hideout = false;
+    }
+
     /// Observe a classified frame result. Returns `Some(screen)` only once
     /// `CONSECUTIVE_FRAMES_REQUIRED` consecutive frames agree on the same screen.
+    ///
+    /// Once `ScreenKind::Hideout` is observed, sticky hold keeps `HIDEOUT`
+    /// active through transient `None` frames (and single stray non-hideout
+    /// frames) until a different screen reaches `CONSECUTIVE_FRAMES_REQUIRED`
+    /// consecutive frames.
     pub fn observe(&mut self, screen: Option<ScreenKind>) -> Option<ScreenKind> {
         match screen {
+            Some(ScreenKind::Hideout) => {
+                self.sticky_hideout = true;
+                if self.candidate == Some(ScreenKind::Hideout) {
+                    self.streak = self.streak.saturating_add(1);
+                } else {
+                    self.candidate = Some(ScreenKind::Hideout);
+                    self.streak = 1;
+                }
+                if self.streak >= CONSECUTIVE_FRAMES_REQUIRED {
+                    Some(ScreenKind::Hideout)
+                } else {
+                    None
+                }
+            }
             None => {
-                self.candidate = None;
-                self.streak = 0;
-                None
+                if self.sticky_hideout {
+                    if self.candidate == Some(ScreenKind::Hideout) {
+                        self.streak = self.streak.max(1);
+                    } else {
+                        self.candidate = Some(ScreenKind::Hideout);
+                        self.streak = 1;
+                    }
+                    None
+                } else {
+                    self.candidate = None;
+                    self.streak = 0;
+                    None
+                }
             }
             Some(s) => {
                 if self.candidate == Some(s) {
@@ -884,6 +1067,7 @@ impl ScreenStability {
                     self.streak = 1;
                 }
                 if self.streak >= CONSECUTIVE_FRAMES_REQUIRED {
+                    self.sticky_hideout = false;
                     Some(s)
                 } else {
                     None
@@ -1196,7 +1380,9 @@ impl CaptureController {
                     let is_quest_unconfirmed = outcome.reason.as_deref()
                         == Some(recognition::QUEST_NAME_NOT_CONFIRMED_REASON);
                     let is_hideout_unconfirmed = outcome.reason.as_deref()
-                        == Some(recognition::HIDEOUT_LEVEL_NOT_CONFIRMED_REASON);
+                        == Some(recognition::HIDEOUT_LEVEL_NOT_CONFIRMED_REASON)
+                        || outcome.reason.as_deref()
+                            == Some(recognition::HIDEOUT_STATUS_NOT_CONFIRMED_REASON);
                     ocr_wallet_unconfirmed.store(outcome.wallet_unconfirmed, Ordering::Release);
                     ocr_quest_unconfirmed.store(is_quest_unconfirmed, Ordering::Release);
                     ocr_hideout_unconfirmed.store(is_hideout_unconfirmed, Ordering::Release);
@@ -1831,7 +2017,8 @@ mod platform {
 
             if !fg {
                 // Foreground gating: do not read frames while EFT is unfocused.
-                stability.observe(None);
+                stability.clear_sticky();
+                last_screen_class = None;
                 sleep_interruptible(&stop, Duration::from_millis(300));
                 continue;
             }
@@ -1873,23 +2060,25 @@ mod platform {
             };
             match grabbed {
                 Ok(Some(frame)) => {
-                    let screen_opt = classify_frame(&frame);
+                    let raw_screen_opt = classify_frame(&frame);
+                    let submitted = stability.observe(raw_screen_opt);
+                    let effective_opt = stability.effective_screen(raw_screen_opt);
                     let prev_class = last_screen_class.unwrap_or(None);
-                    if last_screen_class.is_none() && screen_opt.is_some()
-                        || last_screen_class.is_some() && prev_class != screen_opt
+                    if last_screen_class.is_none() && effective_opt.is_some()
+                        || last_screen_class.is_some() && prev_class != effective_opt
                     {
                         log_lifecycle(
                             &cfg.data_dir,
                             &format!(
                                 "screen {} -> {}",
                                 screen_label(prev_class),
-                                screen_label(screen_opt)
+                                screen_label(effective_opt)
                             ),
                         );
                     }
-                    last_screen_class = Some(screen_opt);
+                    last_screen_class = Some(effective_opt);
 
-                    if let Some(screen) = stability.observe(screen_opt) {
+                    if let Some(screen) = submitted {
                         last_miss_hash = None;
                         let hash = region_hash(&frame, screen);
                         let retry_wallet = wallet_unconfirmed.swap(false, Ordering::AcqRel)
@@ -1914,7 +2103,8 @@ mod platform {
                                 captured_utc: timeutil::iso(timeutil::now()),
                             });
                         }
-                    } else if screen_opt.is_none()
+                    } else if raw_screen_opt.is_none()
+                        && !stability.is_sticky_hideout()
                         && last_miss_probe.elapsed() >= HIDEOUT_MISS_PROBE_INTERVAL
                     {
                         let mut miss_h: u64 = 0xcbf29ce484222325;
@@ -2435,5 +2625,90 @@ mod tests {
         }
         slot.publish_probe_if_idle(solid_frame(64, 32, 0, 0, 0), "2026-12-29T07:00:02Z".into());
         assert!(matches!(slot.take_blocking(), Some(WorkerTask::ProbeHideoutMiss { .. })));
+    }
+
+    fn synthetic_hideout_overview_frame(bar_variant: u8) -> CapturedFrame {
+        let (w, h) = (1920u32, 1080u32);
+        let mut f = solid_frame(w, h, 16, 15, 11);
+        // Dark neutral top chrome bar
+        fill_rect(&mut f, 0, 0, w, 58, 22, 20, 15);
+        // Bright top-left HIDEOUT hexagon emblem + title anchor (x=0.005..0.12, y=0.01..0.095)
+        fill_rect(&mut f, 20, 22, 62, 82, 220, 215, 200);
+        fill_rect(&mut f, 76, 40, 195, 66, 215, 210, 195);
+        // Dark neutral bottom station-cards strip (y=0.89..0.965)
+        fill_rect(&mut f, 0, 960, w, 1044, 24, 22, 18);
+        let shift = if bar_variant == 0 { 0 } else { 120 };
+        for i in 0..6 {
+            let x = (120 + i * 280 + shift).min(w - 140);
+            fill_rect(&mut f, x, 982, x + 110, 1004, 210, 205, 195);
+            fill_rect(&mut f, x + 10, 1012, x + 80, 1026, 155, 150, 140);
+        }
+        // Bottom nav bar: inactive MAIN MENU, bright HIDEOUT, inactive CHARACTER
+        fill_rect(&mut f, 10, 1046, 140, 1078, 36, 36, 33);
+        fill_rect(&mut f, 154, 1046, 268, 1078, 128, 126, 116);
+        fill_rect(&mut f, 786, 1046, 940, 1078, 36, 36, 33);
+        f
+    }
+
+    #[test]
+    fn synthetic_hideout_overview_classified_and_not_detail() {
+        let overview = synthetic_hideout_overview_frame(0);
+        assert_eq!(classify_frame(&overview), Some(ScreenKind::Hideout));
+        assert!(!is_hideout_detail_frame(&overview));
+
+        let detail = synthetic_hideout_frame(0, 0, 0);
+        assert_eq!(classify_frame(&detail), Some(ScreenKind::Hideout));
+        assert!(is_hideout_detail_frame(&detail));
+
+        // Overview bottom-bar change updates region_hash so scrolling triggers re-OCR.
+        let overview_b = synthetic_hideout_overview_frame(1);
+        assert_ne!(
+            region_hash(&overview, ScreenKind::Hideout),
+            region_hash(&overview_b, ScreenKind::Hideout)
+        );
+    }
+
+    #[test]
+    fn sticky_hideout_holds_through_none_and_single_other_frame() {
+        let mut st = ScreenStability::new();
+        assert!(!st.is_sticky_hideout());
+
+        // Frame 1: HIDEOUT detected -> sticky engages immediately, not yet submitted.
+        assert_eq!(st.observe(Some(ScreenKind::Hideout)), None);
+        assert!(st.is_sticky_hideout());
+        assert_eq!(st.effective_screen(Some(ScreenKind::Hideout)), Some(ScreenKind::Hideout));
+
+        // Frame 2: bad/None frame -> must NOT drop to none.
+        assert_eq!(st.observe(None), None);
+        assert!(st.is_sticky_hideout());
+        assert_eq!(st.effective_screen(None), Some(ScreenKind::Hideout));
+
+        // Frame 3: HIDEOUT again -> submits immediately (streak preserved across None).
+        assert_eq!(st.observe(Some(ScreenKind::Hideout)), Some(ScreenKind::Hideout));
+        assert!(st.is_sticky_hideout());
+
+        // Single stray TRADING frame must NOT break sticky HIDEOUT.
+        assert_eq!(st.observe(Some(ScreenKind::Trading)), None);
+        assert!(st.is_sticky_hideout());
+        assert_eq!(st.effective_screen(Some(ScreenKind::Trading)), Some(ScreenKind::Hideout));
+
+        // Returning to None clears stray TRADING candidate while keeping sticky HIDEOUT.
+        assert_eq!(st.observe(None), None);
+        assert!(st.is_sticky_hideout());
+        assert_eq!(st.effective_screen(None), Some(ScreenKind::Hideout));
+
+        // Two consecutive TRADING frames break sticky and transition cleanly.
+        assert_eq!(st.observe(Some(ScreenKind::Trading)), None);
+        assert!(st.is_sticky_hideout());
+        assert_eq!(st.observe(Some(ScreenKind::Trading)), Some(ScreenKind::Trading));
+        assert!(!st.is_sticky_hideout());
+        assert_eq!(st.effective_screen(Some(ScreenKind::Trading)), Some(ScreenKind::Trading));
+
+        // clear_sticky drops sticky (e.g. EFT loses foreground).
+        assert_eq!(st.observe(Some(ScreenKind::Hideout)), None);
+        assert!(st.is_sticky_hideout());
+        st.clear_sticky();
+        assert!(!st.is_sticky_hideout());
+        assert_eq!(st.effective_screen(None), None);
     }
 }

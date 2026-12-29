@@ -2235,17 +2235,18 @@ function renderHideoutSection() {
   const h = (S && S.hideout && typeof S.hideout === "object") ? S.hideout : null;
   const stations = Array.isArray(h?.stations) ? h.stations : [];
   const hasCaptured = !!(h && h.has_captured_levels);
+  const hasStatuses = !!(h && h.has_captured_statuses);
   const capturedUtc = h?.captured_utc || S?.hideout_captured_utc || null;
   const isFallback = h?.fallback === true || S?.hideout_fallback === true;
 
-  const metaHtml = hasCaptured && capturedUtc
-    ? `<span class="hideout-meta">levels as of <span class="num">${esc(fmtCaptureTime(capturedUtc))}</span></span>`
+  const metaHtml = (hasCaptured || hasStatuses) && capturedUtc
+    ? `<span class="hideout-meta">as of <span class="num">${esc(fmtCaptureTime(capturedUtc))}</span></span>`
     : "";
   const fallbackHtml = isFallback
     ? `<div class="hideout-fallback-note">Using standard dataset — in-season requirements may differ.</div>`
     : "";
 
-  if (!hasCaptured || !stations.length) {
+  if ((!hasCaptured && !hasStatuses) || !stations.length) {
     return `<div class="panel session-section hideout-section">
       <div class="hideout-head">
         <h2>Hideout</h2>
@@ -2258,31 +2259,44 @@ function renderHideoutSection() {
 
   const rowsHtml = stations.map((st) => {
     const name = String(st?.name || "");
-    const level = Number.isFinite(Number(st?.level)) ? Number(st.level) : 0;
+    const hasLevel = st?.level !== null && st?.level !== undefined && Number.isFinite(Number(st?.level));
+    const level = hasLevel ? Number(st.level) : null;
+    const statusText = typeof st?.status === "string" && st.status.trim() ? st.status.trim() : "";
+    const statusCls = statusText
+      ? (statusText.toLowerCase().includes("ready") ? "ready"
+        : statusText.toLowerCase().includes("lock") ? "locked"
+        : "built")
+      : "";
     const maxLevel = Number.isFinite(Number(st?.max_level)) && Number(st.max_level) > 0
       ? Math.min(10, Number(st.max_level))
-      : Math.max(level, 3);
-    const nextLevel = st?.next_level != null && Number.isFinite(Number(st.next_level))
-      ? Number(st.next_level)
-      : (level < maxLevel ? level + 1 : null);
-    const maxed = !!st?.maxed || nextLevel === null;
+      : Math.max(level ?? 0, 3);
+    const nextLevel = hasLevel
+      ? (st?.next_level != null && Number.isFinite(Number(st.next_level))
+        ? Number(st.next_level)
+        : (level < maxLevel ? level + 1 : null))
+      : null;
+    const maxed = hasLevel && (!!st?.maxed || nextLevel === null);
     const isManual = st?.source === "manual";
     const isEditing = editingHideoutStation === name;
     const isPending = pendingHideoutStations.has(name);
     const disabled = isPending ? "disabled" : "";
 
-    const levelText = maxed
-      ? `Lv. ${level} · Maxed`
-      : `Lv. ${level} → Lv. ${nextLevel}`;
-    const btnTitle = isManual
-      ? "Manual override — click to change level"
-      : "Click to set station level manually";
+    const levelText = !hasLevel
+      ? "Set Lv."
+      : (maxed
+        ? `Lv. ${level} · Maxed`
+        : `Lv. ${level} → Lv. ${nextLevel}`);
+    const btnTitle = !hasLevel
+      ? "Click a station panel in-game or click here to set its level"
+      : (isManual
+        ? "Manual override — click to change level"
+        : "Click to set station level manually");
 
     let pickerHtml = "";
     if (isEditing) {
       const opts = [];
       for (let l = 0; l <= maxLevel; l++) {
-        const curCls = l === level ? " current" : "";
+        const curCls = hasLevel && l === level ? " current" : "";
         opts.push(`<button type="button" class="hideout-level-opt num${curCls}" data-hideout-set="${esc(name)}" data-hideout-val="${l}" ${disabled}>${l}</button>`);
       }
       pickerHtml = `<div class="hideout-level-picker" role="group" aria-label="Set ${esc(name)} level">
@@ -2292,7 +2306,7 @@ function renderHideoutSection() {
     }
 
     const items = Array.isArray(st?.items) ? st.items : [];
-    const itemsHtml = !maxed && items.length
+    const itemsHtml = hasLevel && !maxed && items.length
       ? `<div class="hideout-items">${items.map((it) => {
           const itName = String(it?.name || it?.item || "");
           const itCount = Number(it?.count) > 0 ? Number(it.count) : 1;
@@ -2301,7 +2315,7 @@ function renderHideoutSection() {
       : "";
 
     const prereqs = Array.isArray(st?.prerequisites) ? st.prerequisites.filter(Boolean) : [];
-    const prereqsHtml = !maxed && prereqs.length
+    const prereqsHtml = hasLevel && !maxed && prereqs.length
       ? `<div class="hideout-prereqs">${prereqs.map(esc).join(" · ")}</div>`
       : "";
 
@@ -2309,6 +2323,7 @@ function renderHideoutSection() {
       <div class="hideout-row-top">
         <span class="hideout-name-wrap">
           <span class="hideout-name">${esc(name)}</span>
+          ${statusText ? `<span class="hideout-status-badge ${statusCls}">${esc(statusText)}</span>` : ""}
           ${isManual ? `<span class="hideout-manual-tag">manual</span>` : ""}
         </span>
         <div class="hideout-level-ctrl">

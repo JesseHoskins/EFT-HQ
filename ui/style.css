@@ -1636,6 +1636,28 @@ th {
   padding: 0 5px;
   line-height: 1.45;
 }
+.hideout-status-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.hideout-status-badge.locked {
+  color: #e07b6e;
+  border-color: rgba(224, 123, 110, 0.35);
+}
+.hideout-status-badge.ready {
+  color: #6bc47e;
+  border-color: rgba(107, 196, 126, 0.4);
+}
+.hideout-status-badge.built {
+  color: var(--muted);
+  border-color: var(--line);
+}
 .hideout-level-ctrl {
   position: relative;
   display: inline-flex;
