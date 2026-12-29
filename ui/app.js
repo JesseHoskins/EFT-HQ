@@ -923,6 +923,17 @@ function renderLastUpdate() {
   el.classList.remove("hidden");
 }
 
+function syncStickyOffsets() {
+  const root = document.documentElement;
+  const topbar = document.querySelector("header.topbar");
+  const watch = $("#watch-for-global");
+  const topH = topbar ? Math.round(topbar.getBoundingClientRect().height) : 47;
+  const watchVisible = watch && !watch.classList.contains("hidden");
+  const watchH = watchVisible ? Math.round(watch.getBoundingClientRect().height) : 0;
+  root.style.setProperty("--topbar-h", `${topH}px`);
+  root.style.setProperty("--watch-h", `${watchH}px`);
+}
+
 function render() {
   if (!S) return;
   renderTopBar();
@@ -937,6 +948,7 @@ function render() {
   renderTasks();
   renderSession();
   renderFooter();
+  syncStickyOffsets();
 }
 
 function renderRepToggleBar() {
@@ -2148,5 +2160,15 @@ document.addEventListener("error", (e) => {
     if (fb) fb.classList.remove("hidden");
   }
 }, true);
+
+window.addEventListener("resize", syncStickyOffsets);
+if (typeof ResizeObserver === "function") {
+  const stickyRo = new ResizeObserver(syncStickyOffsets);
+  const topbarEl = document.querySelector("header.topbar");
+  const watchEl = $("#watch-for-global");
+  if (topbarEl) stickyRo.observe(topbarEl);
+  if (watchEl) stickyRo.observe(watchEl);
+}
+syncStickyOffsets();
 
 load();

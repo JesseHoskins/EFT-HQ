@@ -31,6 +31,8 @@
   --radius-lg: 8px;
   --radius-md: 6px;
   --radius-sm: 4px;
+  --topbar-h: 47px;
+  --watch-h: 0px;
 }
 
 * { box-sizing: border-box; }
@@ -96,10 +98,11 @@ summary:focus-visible {
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 30;
+  z-index: 50;
   min-height: 46px;
   background: var(--surf);
   border-bottom: 1px solid var(--line);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   display: flex;
   align-items: center;
   gap: 14px;
@@ -385,8 +388,10 @@ summary:focus-visible {
   flex-direction: column;
   gap: 12px;
   position: sticky;
-  top: 58px;
-  max-height: calc(100vh - 108px);
+  top: calc(var(--topbar-h, 47px) + var(--watch-h, 0px) + 12px);
+  max-height: calc(100vh - var(--topbar-h, 47px) - var(--watch-h, 0px) - 24px);
+  z-index: 10;
+  background: var(--bg);
 }
 
 .rail-panel {
@@ -1592,8 +1597,12 @@ th {
 
 /* ---------- Global Watch For strip ---------- */
 .watch-strip {
+  position: sticky;
+  top: var(--topbar-h, 47px);
+  z-index: 45;
   background: var(--surf);
   border-bottom: 1px solid var(--line);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
   padding: 7px 16px;
 }
 .watch-strip-inner {
