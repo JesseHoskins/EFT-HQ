@@ -6,4 +6,6 @@ data/tarkov-meta.json
 data/capture.log
 data/capture.json
 tests/capture-fixtures/
+data/user_overrides.json
+data/quest_candidates.json
 *.tmp

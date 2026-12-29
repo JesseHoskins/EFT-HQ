@@ -8,11 +8,13 @@
 //! on upscaled, contrast-stretched BGRA `SoftwareBitmap` crops with ZERO disk
 //! writes.
 
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
 use crate::capture::{CaptureWorkItem, ScreenKind};
+use crate::meta::{self, Meta, QuestCandidate};
 use crate::state::{self, CapturedLevel, Manual, TraderState, Wallet};
 
 /// Fixed order of traders in EFT's TRADING strip (left to right).
@@ -46,8 +48,78 @@ pub const WALLET_NOT_CONFIRMED_REASON: &str = "wallet not confirmed";
 /// Exact reason string written to capture.log when a wallet candidate looks truncated.
 pub const WALLET_SUSPECTED_TRUNCATION_REASON: &str = "suspected truncation";
 
+/// Exact reason string written to capture.log when a quest name lacks two-read confirmation.
+pub const QUEST_NAME_NOT_CONFIRMED_REASON: &str = "quest name not confirmed";
+
 /// Maximum characters logged for raw OCR snippets on wallet parse discards.
 pub const MAX_LOGGED_OCR_LEN: usize = 200;
+
+/// Single parsed quest title + trader reading from a TASKS_LIST or TASK_DETAIL screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestNameReading {
+    pub name: String,
+    pub trader: String,
+    pub raw_ocr: String,
+    pub screen: ScreenKind,
+}
+
+/// Parsed quest name readings returned from a TASKS_LIST or TASK_DETAIL frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedTasks {
+    pub readings: Vec<QuestNameReading>,
+    pub raw_ocr: Option<String>,
+}
+
+/// Requires two consecutive reads containing the same `(normalized_name, trader_lower)`
+/// before any quest name candidate is confirmed and recorded.
+///
+/// Mirrors `WalletConfirmer`'s anti-flicker discipline: a reading that disappears
+/// on the next frame drops out of `pending` and must appear on two consecutive
+/// reads again to confirm.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QuestNameConfirmer {
+    pending: HashSet<(String, String)>,
+}
+
+impl QuestNameConfirmer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Evaluate a batch of quest readings from one frame.
+    /// Returns `(confirmed, unconfirmed)`, updating `pending` to the normalized
+    /// keys observed in the current batch.
+    pub fn confirm_batch(
+        &mut self,
+        readings: &[QuestNameReading],
+    ) -> (Vec<QuestNameReading>, Vec<QuestNameReading>) {
+        let mut confirmed = Vec::new();
+        let mut unconfirmed = Vec::new();
+        let mut next_pending = HashSet::new();
+        let mut seen = HashSet::new();
+
+        for r in readings {
+            let norm = state::normalize_quest_name(&r.name);
+            let trader_key = r.trader.trim().to_ascii_lowercase();
+            if norm.is_empty() || trader_key.is_empty() {
+                continue;
+            }
+            let key = (norm, trader_key);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if self.pending.contains(&key) {
+                confirmed.push(r.clone());
+            } else {
+                unconfirmed.push(r.clone());
+            }
+            next_pending.insert(key);
+        }
+
+        self.pending = next_pending;
+        (confirmed, unconfirmed)
+    }
+}
 
 /// Normalize and truncate raw OCR text for safe single-line logging in `capture.log`.
 pub fn format_ocr_snippet(raw: &str) -> String {
@@ -609,6 +681,83 @@ fn find_badge_square(bgra: &[u8], width: u32, height: u32, search: Rect) -> Opti
         w: bw,
         h: bh,
     })
+}
+
+/// Identify the currently selected trader card from the bright cream/yellow
+/// footer highlight across the 9 trader columns of an EFT trader strip.
+///
+/// Returns `None` when contrast is too low (`max_col - min_col < 45.0`) or when
+/// more than one column is similarly bright (ambiguous).
+pub fn detect_selected_trader_from_strip(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    layout: &StripLayout,
+) -> Option<&'static str> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if bgra.len() < expected {
+        return None;
+    }
+    let s = layout.scale;
+    let fy0 = (layout.strip_y0 as f32 + 166.0 * s).round().max(0.0) as u32;
+    let fy1 = (layout.strip_y0 as f32 + 210.0 * s)
+        .round()
+        .max((fy0 + 1) as f32)
+        .min(height as f32) as u32;
+    if fy0 >= height || fy1 <= fy0 {
+        return None;
+    }
+
+    let mut col_lums = [0.0f32; 9];
+    for i in 0..9 {
+        let card_x = layout.card_x0 + i as f32 * layout.card_stride;
+        let x0 = (card_x + 12.0 * s).round().max(0.0).min(width as f32) as u32;
+        let x1 = (card_x + 144.0 * s).round().max(x0 as f32).min(width as f32) as u32;
+        if x1 <= x0 {
+            return None;
+        }
+        let step_x = ((x1 - x0) / 16).max(1);
+        let step_y = ((fy1 - fy0) / 8).max(1);
+        let mut sum = 0u64;
+        let mut cnt = 0u64;
+        let mut y = fy0;
+        while y < fy1 {
+            let mut x = x0;
+            while x < x1 {
+                sum += px_luma(bgra, width, x, y) as u64;
+                cnt += 1;
+                x += step_x;
+            }
+            y += step_y;
+        }
+        col_lums[i] = if cnt > 0 { sum as f32 / cnt as f32 } else { 0.0 };
+    }
+
+    let mut best_idx = 0usize;
+    let mut max_col = f32::NEG_INFINITY;
+    let mut second_col = f32::NEG_INFINITY;
+    let mut min_col = f32::INFINITY;
+    for (i, &lum) in col_lums.iter().enumerate() {
+        if lum > max_col {
+            second_col = max_col;
+            max_col = lum;
+            best_idx = i;
+        } else if lum > second_col {
+            second_col = lum;
+        }
+        if lum < min_col {
+            min_col = lum;
+        }
+    }
+
+    if (max_col - min_col) >= 45.0 && max_col >= 85.0 && (max_col - second_col) >= 25.0 {
+        Some(TRADERS[best_idx])
+    } else {
+        None
+    }
 }
 
 /// Detect whether the trader rep row contains the centered padlock icon (locked trader, e.g. Ref).
@@ -1318,6 +1467,293 @@ pub fn validate_trading_reps(readings: &[TraderReading]) -> Result<usize, String
     Ok(count)
 }
 
+// ---------- Quest title & trader text parsing (pure, cross-platform) ----------
+
+const ALL_KNOWN_TRADERS: [&str; 11] = [
+    "BTR Driver",
+    "Lightkeeper",
+    "Peacekeeper",
+    "Therapist",
+    "Mechanic",
+    "Prapor",
+    "Ragman",
+    "Jaeger",
+    "Skier",
+    "Fence",
+    "Ref",
+];
+
+const REJECTED_QUEST_HEADERS: [&str; 22] = [
+    "TRADING",
+    "TASKS",
+    "SERVICES",
+    "ACCEPT",
+    "COMPLETE",
+    "RESTART",
+    "LOCKED",
+    "AVAILABLE",
+    "ACTIVE",
+    "OBJECTIVES",
+    "REWARDS",
+    "STARTING EQUIPMENT",
+    "EXP",
+    "ROUBLES",
+    "EUROS",
+    "DOLLARS",
+    "SEARCH",
+    "SHOW",
+    "ALL",
+    "TRADER",
+    "DESCRIPTION",
+    "NEXT LOYALTY LEVEL",
+];
+
+const OBJECTIVE_PREFIXES: [&str; 11] = [
+    "eliminate ",
+    "find ",
+    "hand over ",
+    "locate ",
+    "survive ",
+    "stash ",
+    "mark ",
+    "visit ",
+    "kill ",
+    "obtain ",
+    "extract ",
+];
+
+fn is_noise_boundary_char(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '|' | '•' | '·' | '>' | '<' | '[' | ']' | '—' | '–' | '-' | '»' | '«' | '*' | '~' | ':' | ';' | '/' | '\\'
+        )
+}
+
+/// Clean a single quest title line extracted from OCR.
+///
+/// Strips control characters, boundary UI noise symbols, and collapses internal
+/// whitespace. Rejects empty strings, strings shorter than 3 or longer than 96
+/// chars, pure digits/punctuation, and obvious non-quest UI headers.
+pub fn clean_quest_title(raw: &str) -> Option<String> {
+    let normalized: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = normalized.trim_matches(is_noise_boundary_char);
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut collapsed = String::with_capacity(trimmed.len());
+    let mut prev_space = false;
+    for c in trimmed.chars() {
+        if c.is_whitespace() {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(c);
+            prev_space = false;
+        }
+    }
+    let s = collapsed
+        .replace(" - ", " ")
+        .trim_matches(is_noise_boundary_char)
+        .to_string();
+    let len = s.chars().count();
+    if !(3..=96).contains(&len) {
+        return None;
+    }
+    let alpha_count = s.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    if alpha_count < 2 {
+        return None;
+    }
+
+    let upper = s.to_ascii_uppercase();
+    let upper_clean = upper.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ' ');
+    if REJECTED_QUEST_HEADERS.iter().any(|&h| upper_clean == h) {
+        return None;
+    }
+
+    Some(s)
+}
+
+/// Match any known EFT trader name (case-insensitive, word-bounded) inside a
+/// panel or tab header line.
+pub fn match_trader_name(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for &trader in &ALL_KNOWN_TRADERS {
+        let needle = trader.to_ascii_lowercase();
+        let nb = needle.as_bytes();
+        let mut start = 0usize;
+        while start + nb.len() <= bytes.len() {
+            if let Some(pos) = lower[start..].find(&needle) {
+                let idx = start + pos;
+                let end = idx + nb.len();
+                let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+                let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                if before_ok && after_ok {
+                    return Some(trader);
+                }
+                start = idx + 1;
+            } else {
+                break;
+            }
+        }
+    }
+    None
+}
+
+fn is_objective_or_progress_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.ends_with('%') {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    if OBJECTIVE_PREFIXES.iter().any(|&p| lower.starts_with(p)) {
+        return true;
+    }
+    // Check leading progress counter like "0/", "1/", "12/", "(2/5)".
+    let stripped = t.trim_start_matches(|c: char| matches!(c, '(' | '[' | '•' | '·' | '-' | '|' | ' '));
+    let mut digits = 0usize;
+    let bytes = stripped.as_bytes();
+    while digits < bytes.len() && bytes[digits].is_ascii_digit() {
+        digits += 1;
+    }
+    if digits > 0 && digits < bytes.len() && bytes[digits] == b'/' {
+        return true;
+    }
+    // Standalone ratio token like "2/5" anywhere if the whole line is mostly digits/slashes.
+    if stripped.contains('/') && stripped.chars().all(|c| c.is_ascii_digit() || matches!(c, '/' | ')' | ']' | ' ')) {
+        return true;
+    }
+    false
+}
+
+fn parse_trader_header_line(line: &str) -> Option<&'static str> {
+    let t = line.trim_matches(is_noise_boundary_char);
+    if t.is_empty() {
+        return None;
+    }
+    let trader = match_trader_name(t)?;
+    let lower = t.to_ascii_lowercase();
+    let t_low = trader.to_ascii_lowercase();
+    if lower == t_low {
+        return Some(trader);
+    }
+    // Allow "TRADER: Prapor", "Prapor TASKS", or "Prapor (3)".
+    let stripped_prefix = lower.strip_prefix("trader").map(|r| r.trim_start_matches([':', ' ', '-'])).unwrap_or(&lower);
+    if stripped_prefix == t_low {
+        return Some(trader);
+    }
+    if let Some(rest) = stripped_prefix.strip_prefix(&t_low) {
+        let rest_t = rest.trim();
+        if rest_t.is_empty()
+            || rest_t == "tasks"
+            || (rest_t.starts_with('(') && rest_t.ends_with(')') && rest_t[1..rest_t.len() - 1].chars().all(|c| c.is_ascii_digit()))
+        {
+            return Some(trader);
+        }
+    }
+    None
+}
+
+/// Parse a `TASK_DETAIL` screen's title and optional context text into a single
+/// `QuestNameReading`.
+///
+/// Trader resolution order: `strip_trader`, then `match_trader_name(context_raw)`.
+/// Returns `None` if either the quest title is illegible or the trader cannot be
+/// determined (never guesses a trader).
+pub fn parse_task_detail_text(
+    title_raw: &str,
+    context_raw: Option<&str>,
+    strip_trader: Option<&str>,
+) -> Option<QuestNameReading> {
+    let trader = strip_trader
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| match_trader_name(s).unwrap_or(s))
+        .or_else(|| context_raw.and_then(match_trader_name))?;
+
+    let mut quest_name = None;
+    for line in title_raw.lines() {
+        if is_objective_or_progress_line(line) {
+            continue;
+        }
+        if parse_trader_header_line(line).is_some() {
+            continue;
+        }
+        if let Some(cleaned) = clean_quest_title(line) {
+            quest_name = Some(cleaned);
+            break;
+        }
+    }
+    let name = quest_name?;
+    Some(QuestNameReading {
+        name,
+        trader: trader.to_string(),
+        raw_ocr: format_ocr_snippet(title_raw),
+        screen: ScreenKind::TaskDetail,
+    })
+}
+
+/// Parse visible quest title lines from a `TASKS_LIST` OCR dump.
+///
+/// Updates trader context when a trader header line is encountered; skips
+/// objective/progress/UI chrome lines; never guesses a trader; deduplicates by
+/// `(normalize_quest_name(&name), trader_lower)`.
+pub fn parse_tasks_list_text(list_raw: &str, strip_trader: Option<&str>) -> Vec<QuestNameReading> {
+    let mut current_trader: Option<String> = strip_trader
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| match_trader_name(s).unwrap_or(s).to_string());
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for line in list_raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(hdr_trader) = parse_trader_header_line(trimmed) {
+            current_trader = Some(hdr_trader.to_string());
+            continue;
+        }
+        if is_objective_or_progress_line(trimmed) {
+            continue;
+        }
+        let Some(name) = clean_quest_title(trimmed) else {
+            continue;
+        };
+        let Some(ref trader) = current_trader else {
+            continue;
+        };
+        let key = (
+            state::normalize_quest_name(&name),
+            trader.to_ascii_lowercase(),
+        );
+        if key.0.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        out.push(QuestNameReading {
+            name,
+            trader: trader.clone(),
+            raw_ocr: format_ocr_snippet(trimmed),
+            screen: ScreenKind::TasksList,
+        });
+    }
+
+    out
+}
+
 // ---------- Windows in-memory WinRT OCR ----------
 
 #[cfg(windows)]
@@ -1696,6 +2132,92 @@ fn recognize_bgra_with_engine(
                 lls_count,
             }))
         }
+        ScreenKind::TaskDetail => {
+            let strip_trader = detect_strip_layout(width, height, bgra)
+                .and_then(|layout| detect_selected_trader_from_strip(bgra, width, height, &layout));
+
+            let title_x0 = (width as f32 * 0.45).round() as u32;
+            let title_x1 = (width as f32 * 0.93).round().min(width as f32) as u32;
+            let title_y0 = (height as f32 * 0.20).round() as u32;
+            let title_y1 = (height as f32 * 0.34).round().min(height as f32) as u32;
+            let title_rect = Rect {
+                x: title_x0,
+                y: title_y0,
+                w: title_x1.saturating_sub(title_x0),
+                h: title_y1.saturating_sub(title_y0),
+            };
+            let (tcrop, tcw, tch) =
+                preprocess_crop_for_ocr(bgra, width, height, title_rect, 2, 16, 70, 210);
+            if tcw == 0 || tch == 0 {
+                return Err(RecognizeError::discard("empty TASK_DETAIL title ROI", None));
+            }
+            let title_text = engine
+                .recognize_bgra(&tcrop, tcw, tch)
+                .map_err(RecognizeError::worker)?;
+
+            let ctx_text = if strip_trader.is_none() {
+                let ctx_y0 = (height as f32 * 0.16).round() as u32;
+                let ctx_y1 = (height as f32 * 0.24).round().min(height as f32) as u32;
+                let ctx_rect = Rect {
+                    x: title_x0,
+                    y: ctx_y0,
+                    w: title_x1.saturating_sub(title_x0),
+                    h: ctx_y1.saturating_sub(ctx_y0),
+                };
+                let (ccrop, ccw, cch) =
+                    preprocess_crop_for_ocr(bgra, width, height, ctx_rect, 2, 16, 70, 210);
+                if ccw > 0 && cch > 0 {
+                    engine.recognize_bgra(&ccrop, ccw, cch).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let reading = parse_task_detail_text(&title_text, ctx_text.as_deref(), strip_trader)
+                .ok_or_else(|| {
+                    RecognizeError::discard(
+                        "could not parse quest title or trader from TASK_DETAIL region",
+                        Some(title_text.clone()),
+                    )
+                })?;
+            Ok(FrameRead::TaskDetail(reading))
+        }
+        ScreenKind::TasksList => {
+            let strip_trader = detect_strip_layout(width, height, bgra)
+                .and_then(|layout| detect_selected_trader_from_strip(bgra, width, height, &layout));
+
+            let list_x0 = (width as f32 * 0.03).round() as u32;
+            let list_x1 = (width as f32 * 0.50).round().min(width as f32) as u32;
+            let list_y0 = (height as f32 * 0.20).round() as u32;
+            let list_y1 = (height as f32 * 0.88).round().min(height as f32) as u32;
+            let list_rect = Rect {
+                x: list_x0,
+                y: list_y0,
+                w: list_x1.saturating_sub(list_x0),
+                h: list_y1.saturating_sub(list_y0),
+            };
+            let (lcrop, lcw, lch) =
+                preprocess_crop_for_ocr(bgra, width, height, list_rect, 2, 16, 70, 210);
+            if lcw == 0 || lch == 0 {
+                return Err(RecognizeError::discard("empty TASKS_LIST ROI", None));
+            }
+            let list_text = engine
+                .recognize_bgra(&lcrop, lcw, lch)
+                .map_err(RecognizeError::worker)?;
+            let readings = parse_tasks_list_text(&list_text, strip_trader);
+            if readings.is_empty() {
+                return Err(RecognizeError::discard(
+                    "could not parse any legible quest titles from TASKS_LIST region",
+                    Some(list_text.clone()),
+                ));
+            }
+            Ok(FrameRead::TasksList(ParsedTasks {
+                readings,
+                raw_ocr: Some(list_text),
+            }))
+        }
         ScreenKind::Stash => {
             // STASH screen currency totals live in the top-right band (position varies
             // slightly by resolution/aspect ratio, so scan a widened proportional ROI
@@ -1728,6 +2250,8 @@ fn recognize_bgra_with_engine(
 #[derive(Debug)]
 enum FrameRead {
     Trading(ParsedTrading),
+    TaskDetail(QuestNameReading),
+    TasksList(ParsedTasks),
     Stash(Wallet, Option<String>),
 }
 
@@ -1736,7 +2260,7 @@ fn recognize_trading_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result
     let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
     match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Trading, &engine)? {
         FrameRead::Trading(t) => Ok(t),
-        FrameRead::Stash(_, _) => unreachable!(),
+        _ => unreachable!(),
     }
 }
 
@@ -1745,7 +2269,33 @@ fn recognize_stash_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result<(
     let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
     match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Stash, &engine)? {
         FrameRead::Stash(w, raw_ocr) => Ok((w, raw_ocr)),
-        FrameRead::Trading(_) => unreachable!(),
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(windows)]
+fn recognize_task_detail_frame_inner(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<QuestNameReading, RecognizeError> {
+    let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
+    match recognize_bgra_with_engine(width, height, bgra, ScreenKind::TaskDetail, &engine)? {
+        FrameRead::TaskDetail(r) => Ok(r),
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(windows)]
+fn recognize_tasks_list_frame_inner(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<ParsedTasks, RecognizeError> {
+    let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
+    match recognize_bgra_with_engine(width, height, bgra, ScreenKind::TasksList, &engine)? {
+        FrameRead::TasksList(t) => Ok(t),
+        _ => unreachable!(),
     }
 }
 
@@ -1759,6 +2309,24 @@ fn recognize_stash_frame_inner(_width: u32, _height: u32, _bgra: &[u8]) -> Resul
     Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
 }
 
+#[cfg(not(windows))]
+fn recognize_task_detail_frame_inner(
+    _width: u32,
+    _height: u32,
+    _bgra: &[u8],
+) -> Result<QuestNameReading, RecognizeError> {
+    Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
+}
+
+#[cfg(not(windows))]
+fn recognize_tasks_list_frame_inner(
+    _width: u32,
+    _height: u32,
+    _bgra: &[u8],
+) -> Result<ParsedTasks, RecognizeError> {
+    Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
+}
+
 /// Run real OCR recognition on an in-memory TRADING frame (PNG fixtures or live WGC frame).
 pub fn recognize_trading_frame(width: u32, height: u32, bgra: &[u8]) -> Result<ParsedTrading, String> {
     recognize_trading_frame_inner(width, height, bgra).map_err(|e| e.reason)
@@ -1767,6 +2335,26 @@ pub fn recognize_trading_frame(width: u32, height: u32, bgra: &[u8]) -> Result<P
 /// Run real OCR recognition on an in-memory STASH frame.
 pub fn recognize_stash_frame(width: u32, height: u32, bgra: &[u8]) -> Result<Wallet, String> {
     recognize_stash_frame_inner(width, height, bgra).map(|(w, _)| w).map_err(|e| e.reason)
+}
+
+/// Run real OCR recognition on an in-memory TASK_DETAIL frame.
+pub fn recognize_task_detail_frame(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<QuestNameReading, String> {
+    recognize_task_detail_frame_inner(width, height, bgra).map_err(|e| e.reason)
+}
+
+/// Run real OCR recognition on an in-memory TASKS_LIST frame.
+pub fn recognize_tasks_list_frame(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<Vec<QuestNameReading>, String> {
+    recognize_tasks_list_frame_inner(width, height, bgra)
+        .map(|p| p.readings)
+        .map_err(|e| e.reason)
 }
 
 // ---------- State updates & capture.log ----------
@@ -2221,21 +2809,167 @@ pub fn apply_stash_read_to_dir_with_ocr(
     }
 }
 
-/// Entry point called by tests or single-shot callers without a persistent confirmer.
-pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> RecognitionOutcome {
-    let mut confirmer = WalletConfirmer::new();
-    process_capture_item_with_confirmer(data_dir, item, &mut confirmer)
+/// Apply parsed `TASKS_LIST` or `TASK_DETAIL` quest name readings to
+/// `<data_dir>/quest_candidates.json` and `<data_dir>/capture.log` using
+/// two-read confirmation via `confirmer`.
+pub fn apply_task_readings_to_dir(
+    data_dir: &Path,
+    screen: ScreenKind,
+    readings: &[QuestNameReading],
+    raw_ocr: Option<&str>,
+    captured_utc: &str,
+    confirmer: &mut QuestNameConfirmer,
+) -> RecognitionOutcome {
+    let captured_utc = captured_utc.to_string();
+    let screen_label = screen.as_str();
+    if readings.is_empty() {
+        let ocr_part = raw_ocr
+            .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+            .unwrap_or_default();
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} {} DISCARDED reason=\"no legible quest name parsed\"{}",
+                captured_utc, screen_label, ocr_part
+            ),
+        );
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen,
+            captured_utc,
+            standings_captured_utc: None,
+            wallet: None,
+            wallet_unconfirmed: false,
+            is_worker_error: false,
+            level: None,
+            reason: Some("no legible quest name parsed".to_string()),
+        };
+    }
+
+    let (confirmed, unconfirmed) = confirmer.confirm_batch(readings);
+    for u in &unconfirmed {
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} {} DISCARDED reason=\"{}\" trader={} name=\"{}\" ocr=\"{}\"",
+                captured_utc,
+                u.screen.as_str(),
+                QUEST_NAME_NOT_CONFIRMED_REASON,
+                u.trader,
+                format_ocr_snippet(&u.name),
+                format_ocr_snippet(&u.raw_ocr)
+            ),
+        );
+    }
+
+    let meta = Meta::load(data_dir);
+    let mut any_unmapped_updated = false;
+    let mut accepted_count = 0usize;
+    let mut last_err: Option<String> = None;
+
+    for c in &confirmed {
+        let known = meta.has_known_quest_name(&c.name);
+        let cand = QuestCandidate {
+            name: c.name.clone(),
+            trader: c.trader.clone(),
+            raw_ocr: c.raw_ocr.clone(),
+            seen_utc: captured_utc.clone(),
+            screen: c.screen.as_str().to_string(),
+            known,
+        };
+        match meta::record_quest_candidate(data_dir, cand) {
+            Ok(changed) => {
+                accepted_count += 1;
+                if !known && changed {
+                    any_unmapped_updated = true;
+                }
+                append_capture_log(
+                    data_dir,
+                    &format!(
+                        "{} {} ACCEPTED trader={} name=\"{}\" known={} changed={} ocr=\"{}\"",
+                        captured_utc,
+                        c.screen.as_str(),
+                        c.trader,
+                        format_ocr_snippet(&c.name),
+                        known,
+                        changed,
+                        format_ocr_snippet(&c.raw_ocr)
+                    ),
+                );
+            }
+            Err(e) => {
+                let msg = format!("record quest candidate failed: {}", e);
+                append_capture_log(
+                    data_dir,
+                    &format!(
+                        "{} {} DISCARDED reason=\"{}\" trader={} name=\"{}\"",
+                        captured_utc,
+                        c.screen.as_str(),
+                        msg,
+                        c.trader,
+                        format_ocr_snippet(&c.name)
+                    ),
+                );
+                last_err = Some(msg);
+            }
+        }
+    }
+
+    let accepted = accepted_count > 0;
+    let is_worker_error = !accepted && last_err.is_some();
+    let reason = if accepted {
+        None
+    } else if let Some(err) = last_err {
+        Some(err)
+    } else if !unconfirmed.is_empty() {
+        Some(QUEST_NAME_NOT_CONFIRMED_REASON.to_string())
+    } else {
+        Some("no legible quest name parsed".to_string())
+    };
+
+    RecognitionOutcome {
+        accepted,
+        updated: any_unmapped_updated,
+        screen,
+        captured_utc,
+        standings_captured_utc: None,
+        wallet: None,
+        wallet_unconfirmed: false,
+        is_worker_error,
+        level: None,
+        reason,
+    }
 }
 
-/// Entry point called by the capture OCR worker thread.
-///
-/// Validates reads, enforces two-read wallet confirmation, atomically persists
-/// `manual.json` ONLY when values actually change, and appends summary lines to
-/// `<data_dir>/capture.log` for every accepted or discarded read.
+/// Entry point called by tests or single-shot callers without persistent confirmers.
+pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> RecognitionOutcome {
+    let mut wallet_confirmer = WalletConfirmer::new();
+    let mut quest_confirmer = QuestNameConfirmer::new();
+    process_capture_item_with_confirmers(data_dir, item, &mut wallet_confirmer, &mut quest_confirmer)
+}
+
+/// Backwards-compatible entry point using a fresh `QuestNameConfirmer`.
 pub fn process_capture_item_with_confirmer(
     data_dir: &Path,
     item: &CaptureWorkItem,
     wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
+    let mut quest_confirmer = QuestNameConfirmer::new();
+    process_capture_item_with_confirmers(data_dir, item, wallet_confirmer, &mut quest_confirmer)
+}
+
+/// Entry point called by the capture OCR worker thread.
+///
+/// Validates reads, enforces two-read confirmation for wallets and quest names,
+/// atomically persists `manual.json` / `quest_candidates.json` ONLY when values
+/// actually change, and appends summary lines to `<data_dir>/capture.log` for
+/// every accepted or discarded read.
+pub fn process_capture_item_with_confirmers(
+    data_dir: &Path,
+    item: &CaptureWorkItem,
+    wallet_confirmer: &mut WalletConfirmer,
+    quest_confirmer: &mut QuestNameConfirmer,
 ) -> RecognitionOutcome {
     let captured_utc = item.captured_utc.clone();
     match item.screen {
@@ -2271,6 +3005,87 @@ pub fn process_capture_item_with_confirmer(
                 }
             };
             apply_trading_read_to_dir(data_dir, &parsed, &captured_utc, wallet_confirmer)
+        }
+        ScreenKind::TaskDetail => {
+            let reading = match recognize_task_detail_frame_inner(
+                item.frame.width,
+                item.frame.height,
+                &item.frame.bgra,
+            ) {
+                Ok(r) => r,
+                Err(err) => {
+                    let ocr_part = err
+                        .raw_ocr
+                        .as_deref()
+                        .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+                        .unwrap_or_default();
+                    append_capture_log(
+                        data_dir,
+                        &format!("{} TASK_DETAIL DISCARDED reason=\"{}\"{}", captured_utc, err.reason, ocr_part),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::TaskDetail,
+                        captured_utc,
+                        standings_captured_utc: None,
+                        wallet: None,
+                        wallet_unconfirmed: false,
+                        is_worker_error: err.is_worker_error,
+                        level: None,
+                        reason: Some(err.reason),
+                    };
+                }
+            };
+            let raw = reading.raw_ocr.clone();
+            apply_task_readings_to_dir(
+                data_dir,
+                ScreenKind::TaskDetail,
+                &[reading],
+                Some(&raw),
+                &captured_utc,
+                quest_confirmer,
+            )
+        }
+        ScreenKind::TasksList => {
+            let parsed = match recognize_tasks_list_frame_inner(
+                item.frame.width,
+                item.frame.height,
+                &item.frame.bgra,
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    let ocr_part = err
+                        .raw_ocr
+                        .as_deref()
+                        .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+                        .unwrap_or_default();
+                    append_capture_log(
+                        data_dir,
+                        &format!("{} TASKS_LIST DISCARDED reason=\"{}\"{}", captured_utc, err.reason, ocr_part),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::TasksList,
+                        captured_utc,
+                        standings_captured_utc: None,
+                        wallet: None,
+                        wallet_unconfirmed: false,
+                        is_worker_error: err.is_worker_error,
+                        level: None,
+                        reason: Some(err.reason),
+                    };
+                }
+            };
+            apply_task_readings_to_dir(
+                data_dir,
+                ScreenKind::TasksList,
+                &parsed.readings,
+                parsed.raw_ocr.as_deref(),
+                &captured_utc,
+                quest_confirmer,
+            )
         }
         ScreenKind::Stash => {
             let (wallet, raw_ocr) = match recognize_stash_frame_inner(
@@ -2985,5 +3800,329 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn mk_qreading(name: &str, trader: &str, screen: ScreenKind) -> QuestNameReading {
+        QuestNameReading {
+            name: name.to_string(),
+            trader: trader.to_string(),
+            raw_ocr: name.to_string(),
+            screen,
+        }
+    }
+
+    #[test]
+    fn quest_name_confirmer_requires_two_consecutive_reads_and_resets_on_flicker() {
+        let mut c = QuestNameConfirmer::new();
+        let a = mk_qreading("Debut", "Prapor", ScreenKind::TaskDetail);
+        let b = mk_qreading("Checking", "Prapor", ScreenKind::TaskDetail);
+        let cc = mk_qreading("Shortage", "Therapist", ScreenKind::TasksList);
+
+        // Single frame [A] -> unconfirmed
+        let (conf, unconf) = c.confirm_batch(&[a.clone()]);
+        assert!(conf.is_empty());
+        assert_eq!(unconf, vec![a.clone()]);
+
+        // Second consecutive frame [A] -> confirmed
+        let (conf, unconf) = c.confirm_batch(&[a.clone()]);
+        assert_eq!(conf, vec![a.clone()]);
+        assert!(unconf.is_empty());
+
+        // Third frame [B] -> B unconfirmed, A evicted
+        let (conf, unconf) = c.confirm_batch(&[b.clone()]);
+        assert!(conf.is_empty());
+        assert_eq!(unconf, vec![b.clone()]);
+
+        // Fourth frame [A] -> A must re-confirm after disappearing
+        let (conf, unconf) = c.confirm_batch(&[a.clone()]);
+        assert!(conf.is_empty());
+        assert_eq!(unconf, vec![a.clone()]);
+
+        // Partial overlap: [A, B] -> only A confirms, B is unconfirmed
+        let (conf, unconf) = c.confirm_batch(&[a.clone(), b.clone()]);
+        assert_eq!(conf, vec![a.clone()]);
+        assert_eq!(unconf, vec![b.clone()]);
+
+        // Next batch [A, C] -> A confirms, C unconfirmed
+        let (conf, unconf) = c.confirm_batch(&[a.clone(), cc.clone()]);
+        assert_eq!(conf, vec![a]);
+        assert_eq!(unconf, vec![cc]);
+    }
+
+    #[test]
+    fn clean_quest_title_and_match_trader_edge_cases() {
+        assert_eq!(clean_quest_title("  | • Debut > ]  "), Some("Debut".into()));
+        assert_eq!(
+            clean_quest_title("  Shootout   Picnic  — "),
+            Some("Shootout Picnic".into())
+        );
+        assert_eq!(clean_quest_title("A"), None);
+        assert_eq!(clean_quest_title("12345"), None);
+        assert_eq!(clean_quest_title("/// --- |"), None);
+        assert_eq!(clean_quest_title(&"X".repeat(97)), None);
+        for hdr in [
+            "TRADING",
+            "TASKS",
+            "SERVICES",
+            "ACCEPT",
+            "COMPLETE",
+            "RESTART",
+            "LOCKED",
+            "AVAILABLE",
+            "ACTIVE",
+            "OBJECTIVES",
+            "REWARDS",
+            "STARTING EQUIPMENT",
+            "EXP",
+            "ROUBLES",
+            "EUROS",
+            "DOLLARS",
+            "SEARCH",
+            "SHOW",
+            "ALL",
+            "TRADER",
+            "DESCRIPTION",
+            "NEXT LOYALTY LEVEL",
+        ] {
+            assert_eq!(clean_quest_title(hdr), None, "should reject header {}", hdr);
+            assert_eq!(
+                clean_quest_title(&hdr.to_ascii_lowercase()),
+                None,
+                "should reject lowercase header {}",
+                hdr
+            );
+        }
+
+        // Word-bounded trader matching
+        assert_eq!(match_trader_name("TRADER: Prapor"), Some("Prapor"));
+        assert_eq!(match_trader_name("lightkeeper tasks"), Some("Lightkeeper"));
+        assert_eq!(match_trader_name("BTR Driver"), Some("BTR Driver"));
+        assert_eq!(match_trader_name("Ref"), Some("Ref"));
+        assert_eq!(match_trader_name("Refresh preferences"), None);
+        assert_eq!(match_trader_name("No trader here"), None);
+    }
+
+    #[test]
+    fn parse_task_detail_and_tasks_list_filter_objectives_and_require_trader() {
+        // Task detail prefers strip_trader over context
+        let d = parse_task_detail_text("| Bronze Pocket Watch ]", Some("Therapist"), Some("Prapor"))
+            .expect("should parse detail");
+        assert_eq!(d.name, "Bronze Pocket Watch");
+        assert_eq!(d.trader, "Prapor");
+        assert_eq!(d.screen, ScreenKind::TaskDetail);
+
+        // Falls back to context_raw when strip_trader is absent
+        let d2 = parse_task_detail_text("Sanitary Standards", Some("TRADER: Therapist"), None)
+            .expect("should parse detail from context");
+        assert_eq!(d2.trader, "Therapist");
+
+        // Missing trader -> None (never guesses!)
+        assert_eq!(parse_task_detail_text("Mystery Quest", Some("NO MATCH"), None), None);
+        assert_eq!(parse_task_detail_text("OBJECTIVES", Some("Prapor"), None), None);
+
+        // Tasks list parses headers, skips objectives/progress/chrome, deduplicates
+        let raw_list = "\
+TASKS
+Prapor (3)
+• Debut
+0/5 Eliminate Scavs on Customs
+Find 2 MP-133 shotguns
+2/5
+75%
+Hand over the watch
+Locate the tanker
+Survive and extract
+Stash the camera
+Mark the fuel tank
+Visit the dorms
+Kill 3 PMCs
+Obtain the folder
+Extract from Woods
+DEBUT
+Shootout Picnic
+Therapist
+Sanitary Standards - Part 1
+OBJECTIVES
+REWARDS
+";
+        let list = parse_tasks_list_text(raw_list, None);
+        assert_eq!(list.len(), 3, "got {:?}", list);
+        assert_eq!((list[0].name.as_str(), list[0].trader.as_str()), ("Debut", "Prapor"));
+        assert_eq!(
+            (list[1].name.as_str(), list[1].trader.as_str()),
+            ("Shootout Picnic", "Prapor")
+        );
+        assert_eq!(
+            (list[2].name.as_str(), list[2].trader.as_str()),
+            ("Sanitary Standards Part 1", "Therapist")
+        );
+
+        // Without any trader context, nothing is guessed
+        assert!(parse_tasks_list_text("Debut\nChecking", None).is_empty());
+    }
+
+    #[test]
+    fn detect_selected_trader_from_strip_finds_single_bright_column_and_rejects_ambiguous() {
+        let layout = StripLayout {
+            strip_y0: 50,
+            scale: 1.0,
+            card_stride: 160.0,
+            card_x0: 10.0,
+            badge_dy: 13.0,
+            badge_size: 27.0,
+        };
+        let (w, h) = (1600u32, 320u32);
+        let mk_strip = |bright_cols: &[usize]| -> Vec<u8> {
+            let mut bgra = vec![40u8; (w * h * 4) as usize];
+            for &col in bright_cols {
+                let x0 = (layout.card_x0 + col as f32 * layout.card_stride) as u32;
+                let x1 = (x0 + 150).min(w);
+                for y in 216..260 {
+                    for x in x0..x1 {
+                        let idx = ((y * w + x) * 4) as usize;
+                        bgra[idx] = 185;
+                        bgra[idx + 1] = 195;
+                        bgra[idx + 2] = 200;
+                        bgra[idx + 3] = 255;
+                    }
+                }
+            }
+            bgra
+        };
+
+        assert_eq!(
+            detect_selected_trader_from_strip(&mk_strip(&[3]), w, h, &layout),
+            Some("Skier")
+        );
+        assert_eq!(
+            detect_selected_trader_from_strip(&mk_strip(&[]), w, h, &layout),
+            None
+        );
+        assert_eq!(
+            detect_selected_trader_from_strip(&mk_strip(&[1, 4]), w, h, &layout),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_task_readings_confirms_records_and_respects_known_sources() {
+        let dir = std::env::temp_dir().join(format!(
+            "eft-hq-task-apply-{}-{}",
+            std::process::id(),
+            timeutil_test_seq()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Seed all three known-quest layers.
+        std::fs::write(
+            dir.join("tarkov-meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "quests": { "q1": { "name": "Debut", "trader": "Prapor" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("season_overrides.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "quests": { "ov1": { "name": "Seasonal Special", "trader": "Skier" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("user_overrides.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "quests": { "u1": { "name": "User Mapped Task", "trader": "Mechanic" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut confirmer = QuestNameConfirmer::new();
+        let unmapped = mk_qreading("Brand New Quest", "Prapor", ScreenKind::TaskDetail);
+
+        // First read -> discarded with quest name not confirmed, nothing written.
+        let r1 = apply_task_readings_to_dir(
+            &dir,
+            ScreenKind::TaskDetail,
+            &[unmapped.clone()],
+            Some("Brand New Quest"),
+            "2026-12-29T05:00:00Z",
+            &mut confirmer,
+        );
+        assert!(!r1.accepted);
+        assert!(!r1.updated);
+        assert_eq!(r1.reason.as_deref(), Some(QUEST_NAME_NOT_CONFIRMED_REASON));
+        assert!(meta::load_quest_candidates(&dir).candidates.is_empty());
+
+        // Second consecutive read -> accepted, recorded with known: false, updated: true.
+        let r2 = apply_task_readings_to_dir(
+            &dir,
+            ScreenKind::TaskDetail,
+            &[unmapped],
+            Some("Brand New Quest"),
+            "2026-12-29T05:00:02Z",
+            &mut confirmer,
+        );
+        assert!(r2.accepted);
+        assert!(r2.updated);
+        let cf = meta::load_quest_candidates(&dir);
+        assert_eq!(cf.candidates.len(), 1);
+        assert_eq!(cf.candidates[0].name, "Brand New Quest");
+        assert!(!cf.candidates[0].known);
+
+        // Known quests across tarkov-meta, season_overrides, user_overrides:
+        // recorded with known: true, updated: false.
+        let known_batch = vec![
+            mk_qreading("Debut", "Prapor", ScreenKind::TasksList),
+            mk_qreading("Seasonal Special", "Skier", ScreenKind::TasksList),
+            mk_qreading("User Mapped Task", "Mechanic", ScreenKind::TasksList),
+        ];
+        let k1 = apply_task_readings_to_dir(
+            &dir,
+            ScreenKind::TasksList,
+            &known_batch,
+            None,
+            "2026-12-29T05:00:04Z",
+            &mut confirmer,
+        );
+        assert!(!k1.accepted && !k1.updated);
+        let k2 = apply_task_readings_to_dir(
+            &dir,
+            ScreenKind::TasksList,
+            &known_batch,
+            None,
+            "2026-12-29T05:00:06Z",
+            &mut confirmer,
+        );
+        assert!(k2.accepted);
+        assert!(!k2.updated, "known quest names should not report updated=true");
+
+        let cf2 = meta::load_quest_candidates(&dir);
+        for name in ["Debut", "Seasonal Special", "User Mapped Task"] {
+            let entry = cf2
+                .candidates
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("missing candidate {}", name));
+            assert!(entry.known, "expected {} to be marked known=true", name);
+        }
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("TASK_DETAIL DISCARDED reason=\"quest name not confirmed\""));
+        assert!(log.contains("TASK_DETAIL ACCEPTED trader=Prapor name=\"Brand New Quest\" known=false changed=true"));
+        assert!(log.contains("TASKS_LIST ACCEPTED trader=Prapor name=\"Debut\" known=true"));
+        assert!(log.contains("TASKS_LIST ACCEPTED trader=Skier name=\"Seasonal Special\" known=true"));
+        assert!(log.contains("TASKS_LIST ACCEPTED trader=Mechanic name=\"User Mapped Task\" known=true"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn timeutil_test_seq() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        SEQ.fetch_add(1, Ordering::Relaxed)
     }
 }

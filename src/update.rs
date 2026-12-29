@@ -31,6 +31,8 @@ pub const PROTECTED_FILES: &[&str] = &[
     "snapshot.json",
     "capture.json",
     "capture.log",
+    "user_overrides.json",
+    "quest_candidates.json",
 ];
 
 const USER_AGENT: &str = "eft-hq-updater";
@@ -1462,5 +1464,46 @@ mod tests {
     #[test]
     fn changelog_file_not_protected() {
         assert!(!PROTECTED_FILES.iter().any(|p| p.eq_ignore_ascii_case(CHANGELOG_FILE)));
+    }
+
+    #[test]
+    fn user_overrides_and_candidates_are_protected() {
+        assert!(PROTECTED_FILES.contains(&"user_overrides.json"));
+        assert!(PROTECTED_FILES.contains(&"quest_candidates.json"));
+        assert!(is_protected_data_file("user_overrides.json"));
+        assert!(is_protected_data_file("USER_OVERRIDES.JSON"));
+        assert!(is_protected_data_file("quest_candidates.json"));
+        assert!(is_protected_data_file("Quest_Candidates.json"));
+
+        let dir = TempDirGuard::new("eft-hq-upd-uo").unwrap();
+        let app_dir = dir.path.join("app");
+        let src_root = dir.path.join("src");
+        let app_data = app_dir.join("data");
+        let src_data = src_root.join("data");
+        fs::create_dir_all(&app_data).unwrap();
+        fs::create_dir_all(&src_data).unwrap();
+
+        let existing_uo = br#"{"quests":{"abc123":{"name":"My Confirmed Quest"}}}"#;
+        let archive_uo = br#"{"quests":{"zzz999":{"name":"Archive Quest"}}}"#;
+        fs::write(app_dir.join("eft-hq.exe"), b"OLD_EXE").unwrap();
+        fs::write(app_data.join("user_overrides.json"), existing_uo).unwrap();
+        fs::write(app_data.join("quest_candidates.json"), b"{\"candidates\":[]}").unwrap();
+
+        fs::write(src_root.join("eft-hq.exe"), b"NEW_EXE").unwrap();
+        fs::write(src_data.join("user_overrides.json"), archive_uo).unwrap();
+        fs::write(
+            src_data.join("quest_candidates.json"),
+            b"{\"candidates\":[{\"name\":\"Other\",\"trader\":\"Prapor\",\"seen_utc\":\"2026-01-01T00:00:00Z\"}]}",
+        )
+        .unwrap();
+
+        swap_extracted_dir(&src_root, &app_dir).unwrap();
+
+        assert_eq!(fs::read(app_dir.join("eft-hq.exe")).unwrap(), b"NEW_EXE");
+        assert_eq!(fs::read(app_data.join("user_overrides.json")).unwrap(), existing_uo);
+        assert_eq!(
+            fs::read(app_data.join("quest_candidates.json")).unwrap(),
+            b"{\"candidates\":[]}"
+        );
     }
 }

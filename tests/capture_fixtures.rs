@@ -242,4 +242,160 @@ mod fixture_tests {
         assert!(parsed.traders[8].locked, "{}: expected Ref locked", fpath);
         assert!(parsed.lls_count >= 8, "{}: expected >= 8/9 LLs", fpath);
     }
+
+    /// Minimal 5x7 uppercase bitmap font for deterministic synthetic WinRT OCR tests.
+    fn glyph_5x7(c: char) -> [u8; 7] {
+        match c.to_ascii_uppercase() {
+            'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+            'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+            'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+            'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+            'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+            'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+            'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+            'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+            'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+            'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+            'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+            'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+            'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+            'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+            'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+            'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+            'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+            'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+            'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+            'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+            ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+            _ => [0; 7],
+        }
+    }
+
+    fn fill_rect_bgra(buf: &mut [u8], w: u32, h: u32, x0: u32, y0: u32, x1: u32, y1: u32, r: u8, g: u8, b: u8) {
+        for y in y0.min(h)..y1.min(h) {
+            for x in x0.min(w)..x1.min(w) {
+                let idx = ((y * w + x) * 4) as usize;
+                buf[idx] = b;
+                buf[idx + 1] = g;
+                buf[idx + 2] = r;
+                buf[idx + 3] = 255;
+            }
+        }
+    }
+
+    fn draw_text_5x7(buf: &mut [u8], w: u32, h: u32, x0: u32, y0: u32, scale: u32, text: &str, r: u8, g: u8, b: u8) {
+        let mut cursor_x = x0;
+        for ch in text.chars() {
+            if ch == ' ' {
+                cursor_x += 4 * scale;
+                continue;
+            }
+            let rows = glyph_5x7(ch);
+            for (ry, &bits) in rows.iter().enumerate() {
+                for rx in 0..5u32 {
+                    if (bits >> (4 - rx)) & 1 == 1 {
+                        fill_rect_bgra(
+                            buf,
+                            w,
+                            h,
+                            cursor_x + rx * scale,
+                            y0 + ry as u32 * scale,
+                            cursor_x + (rx + 1) * scale,
+                            y0 + (ry as u32 + 1) * scale,
+                            r,
+                            g,
+                            b,
+                        );
+                    }
+                }
+            }
+            cursor_x += 6 * scale;
+        }
+    }
+
+    fn build_synthetic_tasks_frame(detail: bool, selected_col: usize) -> (u32, u32, Vec<u8>) {
+        let (w, h) = (1920u32, 1080u32);
+        let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+        fill_rect_bgra(&mut bgra, w, h, 0, 0, w, h, 20, 26, 34);
+
+        // Top tabs: TASKS active
+        fill_rect_bgra(&mut bgra, w, h, 10, 10, 163, 48, 30, 38, 46);
+        fill_rect_bgra(&mut bgra, w, h, 182, 10, 316, 48, 155, 162, 168);
+        fill_rect_bgra(&mut bgra, w, h, 336, 10, 470, 48, 30, 38, 46);
+        fill_rect_bgra(&mut bgra, w, h, 499, 10, 1382, 48, 36, 52, 68);
+        // Bright horizontal divider below tabs so detect_strip_layout calibrates strip_y0=54
+        fill_rect_bgra(&mut bgra, w, h, 30, 54, 1200, 56, 190, 196, 202);
+
+        // 9-trader strip calibrated for 1080p (scale = 0.75, stride = 125.0, card_x0 = 11.25)
+        let s = 0.75f32;
+        let stride = 166.67 * s;
+        let x0_base = 15.0 * s;
+        for i in 0..9 {
+            let cx = (x0_base + i as f32 * stride).round() as u32;
+            let cw = (156.0 * s).round() as u32;
+            // Portrait region
+            fill_rect_bgra(&mut bgra, w, h, cx, 62, cx + cw, 174, 72, 80, 90);
+            // Dark separator gap immediately left of each card
+            if cx >= 4 {
+                fill_rect_bgra(&mut bgra, w, h, cx - 4, 62, cx, 174, 10, 12, 16);
+            }
+            // Footer highlight for selected trader
+            if i == selected_col {
+                fill_rect_bgra(&mut bgra, w, h, cx, 176, cx + cw, 212, 198, 194, 175);
+            } else {
+                fill_rect_bgra(&mut bgra, w, h, cx, 176, cx + cw, 212, 34, 40, 48);
+            }
+        }
+
+        if detail {
+            // Left list column background
+            fill_rect_bgra(&mut bgra, w, h, 58, 216, 845, 950, 24, 30, 38);
+            // Right detail card
+            fill_rect_bgra(&mut bgra, w, h, 864, 216, 1824, 918, 28, 36, 44);
+            // Title line in x=0.45..0.93, y=0.20..0.34
+            draw_text_5x7(&mut bgra, w, h, 930, 270, 5, "DEBUT", 235, 238, 242);
+            // Context line in case strip trader fallback is exercised
+            draw_text_5x7(&mut bgra, w, h, 930, 195, 3, "PRAPOR", 220, 224, 230);
+        } else {
+            // Task list panel in x=0.03..0.50, y=0.20..0.88
+            fill_rect_bgra(&mut bgra, w, h, 58, 216, 960, 950, 24, 30, 38);
+            draw_text_5x7(&mut bgra, w, h, 120, 260, 5, "DEBUT", 235, 238, 242);
+            draw_text_5x7(&mut bgra, w, h, 120, 360, 5, "CHECKING", 235, 238, 242);
+        }
+
+        (w, h, bgra)
+    }
+
+    #[test]
+    fn synthetic_tasks_frames_run_real_winrt_ocr() {
+        use eft_hq::capture::{classify_frame, CapturedFrame, ScreenKind};
+        use eft_hq::recognition::{recognize_task_detail_frame, recognize_tasks_list_frame};
+
+        let (dw, dh, dbgra) = build_synthetic_tasks_frame(true, 0);
+        let dframe = CapturedFrame { width: dw, height: dh, bgra: dbgra.clone() };
+        assert_eq!(classify_frame(&dframe), Some(ScreenKind::TaskDetail));
+        let d_res = recognize_task_detail_frame(dw, dh, &dbgra);
+        println!("SYNTHETIC TASK_DETAIL WinRT OCR result: {:?}", d_res);
+
+        let (lw, lh, lbgra) = build_synthetic_tasks_frame(false, 0);
+        let lframe = CapturedFrame { width: lw, height: lh, bgra: lbgra.clone() };
+        assert_eq!(classify_frame(&lframe), Some(ScreenKind::TasksList));
+        let l_res = recognize_tasks_list_frame(lw, lh, &lbgra);
+        println!("SYNTHETIC TASKS_LIST WinRT OCR result: {:?}", l_res);
+
+        let d = d_res.expect("WinRT OCR should parse synthetic TASK_DETAIL frame");
+        assert_eq!(d.trader, "Prapor");
+        assert!(
+            d.name.eq_ignore_ascii_case("DEBUT"),
+            "expected DEBUT from synthetic TASK_DETAIL, got {:?}",
+            d
+        );
+
+        let list = l_res.expect("WinRT OCR should parse synthetic TASKS_LIST frame");
+        assert!(
+            list.iter().any(|r| r.trader == "Prapor" && r.name.eq_ignore_ascii_case("DEBUT")),
+            "expected Prapor/DEBUT in synthetic TASKS_LIST, got {:?}",
+            list
+        );
+    }
 }

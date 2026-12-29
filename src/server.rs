@@ -81,7 +81,15 @@ pub fn rebuild_snapshot(cfg: &Config) -> Value {
     let meta = Meta::load(&cfg.data_dir);
     let anchors = Anchors::load(&cfg.data_dir);
     let cursor = state::load_cursor(&cfg.data_dir);
-    let snap = state::build_snapshot_with_anchors(&events, &manual, &meta, &cursor, &anchors);
+    let candidates = crate::meta::load_quest_candidates(&cfg.data_dir);
+    let snap = state::build_snapshot_full(
+        &events,
+        &manual,
+        &meta,
+        &cursor,
+        &anchors,
+        &candidates.candidates,
+    );
     let _ = state::write_snapshot(&cfg.data_dir, &snap);
     snap
 }
@@ -287,6 +295,81 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
     Ok(rebuild_snapshot(cfg))
 }
 
+fn parse_quest_id_and_name(body: &Value) -> Result<(&str, &str), String> {
+    let quest_id = body
+        .get("quest_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| crate::parser::is_24hex(s))
+        .ok_or_else(|| "invalid or missing quest_id".to_string())?;
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing name".to_string())?;
+    if name.chars().count() > 128 {
+        return Err("name too long".to_string());
+    }
+    Ok((quest_id, name))
+}
+
+fn handle_confirm_quest_mapping(cfg: &Config, body: &Value) -> Result<Value, String> {
+    let (quest_id, name) = parse_quest_id_and_name(body)?;
+    let trader = match body.get("trader") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else if t.chars().count() > 64 {
+                return Err("trader too long".to_string());
+            } else {
+                Some(t)
+            }
+        }
+        Some(_) => return Err("invalid trader".to_string()),
+    };
+    let raw_ocr = match body.get("raw_ocr") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let r = s.trim();
+            if r.is_empty() {
+                None
+            } else if r.chars().count() > 512 {
+                return Err("raw_ocr too long".to_string());
+            } else {
+                Some(r)
+            }
+        }
+        Some(_) => return Err("invalid raw_ocr".to_string()),
+    };
+    let now = timeutil::iso(timeutil::now());
+    crate::meta::confirm_quest_mapping(&cfg.data_dir, quest_id, name, trader, raw_ocr, &now)
+        .map_err(|e| e.to_string())?;
+    Ok(rebuild_snapshot(cfg))
+}
+
+fn handle_reject_quest_mapping(cfg: &Config, body: &Value) -> Result<Value, String> {
+    let (quest_id, name) = parse_quest_id_and_name(body)?;
+    let now = timeutil::iso(timeutil::now());
+    crate::meta::reject_quest_mapping(&cfg.data_dir, quest_id, name, &now)
+        .map_err(|e| e.to_string())?;
+    Ok(rebuild_snapshot(cfg))
+}
+
+fn read_json_body(req: &mut tiny_http::Request) -> Result<Value, (u16, String)> {
+    let mut body = Vec::new();
+    req.as_reader()
+        .take((MAX_MANUAL_BODY_BYTES + 1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|e| (400, e.to_string()))?;
+    if body.len() > MAX_MANUAL_BODY_BYTES {
+        return Err((413, "body too large".to_string()));
+    }
+    serde_json::from_slice::<Value>(&body).map_err(|e| (400, e.to_string()))
+}
+
 pub fn serve(cfg: Config) -> Result<(), String> {
     let addr = format!("127.0.0.1:{}", cfg.port);
     let server = Server::http(&addr).map_err(|e| format!("bind {} failed: {}", addr, e))?;
@@ -313,58 +396,44 @@ pub fn serve(cfg: Config) -> Result<(), String> {
                 Ok(v) => json_response(200, &v),
                 Err(e) => json_response(500, &json!({ "error": e.to_string() })),
             },
-            (Method::Patch, "/api/capture") => {
-                let mut body = Vec::new();
-                let read_res = req
-                    .as_reader()
-                    .take((MAX_MANUAL_BODY_BYTES + 1) as u64)
-                    .read_to_end(&mut body)
-                    .map_err(|e| e.to_string());
-                match read_res {
+            (Method::Patch, "/api/capture") => match read_json_body(&mut req) {
+                Err((status, msg)) => json_response(status, &json!({ "error": msg })),
+                Ok(v) => match v
+                    .get("enabled")
+                    .and_then(|x| x.as_bool())
+                    .ok_or_else(|| "missing boolean 'enabled'".to_string())
+                    .and_then(|enabled| capture.set_enabled(enabled))
+                    .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string()))
+                {
+                    Ok(v) => json_response(200, &v),
                     Err(e) => json_response(400, &json!({ "error": e })),
-                    Ok(_) if body.len() > MAX_MANUAL_BODY_BYTES => {
-                        json_response(413, &json!({ "error": "body too large" }))
-                    }
-                    Ok(_) => match serde_json::from_slice::<Value>(&body)
-                        .map_err(|e| e.to_string())
-                        .and_then(|v| {
-                            v.get("enabled")
-                                .and_then(|x| x.as_bool())
-                                .ok_or_else(|| "missing boolean 'enabled'".to_string())
-                        })
-                        .and_then(|enabled| capture.set_enabled(enabled))
-                        .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string()))
-                    {
-                        Ok(v) => json_response(200, &v),
-                        Err(e) => json_response(400, &json!({ "error": e })),
-                    },
-                }
-            }
+                },
+            },
             (Method::Post, "/api/refresh") => match state::run_digest(&cfg) {
                 Ok(_) => json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture)),
                 Err(e) => json_response(500, &json!({ "error": e })),
             },
-            (Method::Patch, "/api/manual") => {
-                let mut body = Vec::new();
-                let read_res = req
-                    .as_reader()
-                    .take((MAX_MANUAL_BODY_BYTES + 1) as u64)
-                    .read_to_end(&mut body)
-                    .map_err(|e| e.to_string());
-                match read_res {
+            (Method::Patch, "/api/manual") => match read_json_body(&mut req) {
+                Err((status, msg)) => json_response(status, &json!({ "error": msg })),
+                Ok(b) => match patch_manual(&cfg, &b) {
+                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
                     Err(e) => json_response(400, &json!({ "error": e })),
-                    Ok(_) if body.len() > MAX_MANUAL_BODY_BYTES => {
-                        json_response(413, &json!({ "error": "body too large" }))
-                    }
-                    Ok(_) => match serde_json::from_slice::<Value>(&body)
-                        .map_err(|e| e.to_string())
-                        .and_then(|b| patch_manual(&cfg, &b))
-                    {
-                        Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
-                        Err(e) => json_response(400, &json!({ "error": e })),
-                    },
-                }
-            }
+                },
+            },
+            (Method::Post, "/api/quest-mapping/confirm") => match read_json_body(&mut req) {
+                Err((status, msg)) => json_response(status, &json!({ "error": msg })),
+                Ok(body) => match handle_confirm_quest_mapping(&cfg, &body) {
+                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
+                    Err(e) => json_response(400, &json!({ "error": e })),
+                },
+            },
+            (Method::Post, "/api/quest-mapping/reject") => match read_json_body(&mut req) {
+                Err((status, msg)) => json_response(status, &json!({ "error": msg })),
+                Ok(body) => match handle_reject_quest_mapping(&cfg, &body) {
+                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
+                    Err(e) => json_response(400, &json!({ "error": e })),
+                },
+            },
             (Method::Get, "/favicon.ico") => text_response(404, "text/plain", ""),
             (Method::Get, p) if p.starts_with("/assets/") => match embedded_asset(p) {
                 Some((ct, bytes)) => binary_response(200, ct, bytes),

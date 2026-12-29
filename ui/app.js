@@ -123,6 +123,7 @@ let selectedMap = null;
 let lens = "all";
 let bgOpen = false;
 let unidOpen = false;
+let unidHasAutoOpened = false;
 let dailiesOpen = false;
 let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
@@ -137,6 +138,7 @@ let capturePollInFlight = false;
 const expandedOppKeys = new Set();
 const packedItems = new Set();
 const pendingKeys = new Set();
+const pendingMappingKeys = new Set();
 const pendingRepTraders = new Set();
 
 const $ = (sel) => document.querySelector(sel);
@@ -894,6 +896,56 @@ async function patchNeedRep(trader, nextVal) {
   }
 }
 
+async function confirmQuestMapping(questId, name, trader, rawOcr) {
+  const key = String(questId || "");
+  if (!key || pendingMappingKeys.has(key)) return;
+  pendingMappingKeys.add(key);
+  render();
+  try {
+    const nextSnap = await fetchSnapshot("/api/quest-mapping/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        quest_id: key,
+        name: String(name || ""),
+        trader: String(trader || ""),
+        raw_ocr: String(rawOcr || ""),
+      }),
+    });
+    S = nextSnap;
+    showError("");
+  } catch (err) {
+    showError(`Failed to confirm quest mapping: ${err.message}`);
+  } finally {
+    pendingMappingKeys.delete(key);
+    render();
+  }
+}
+
+async function rejectQuestMapping(questId, name) {
+  const key = String(questId || "");
+  if (!key || pendingMappingKeys.has(key)) return;
+  pendingMappingKeys.add(key);
+  render();
+  try {
+    const nextSnap = await fetchSnapshot("/api/quest-mapping/reject", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        quest_id: key,
+        name: String(name || ""),
+      }),
+    });
+    S = nextSnap;
+    showError("");
+  } catch (err) {
+    showError(`Failed to reject quest mapping: ${err.message}`);
+  } finally {
+    pendingMappingKeys.delete(key);
+    render();
+  }
+}
+
 // ---------- Rendering ----------
 function renderLastUpdate() {
   const subject = typeof S?.last_update === "string" ? S.last_update.trim() : "";
@@ -1169,34 +1221,142 @@ function renderGlobalWatchFor() {
 function renderUnidentifiedSection(idPrefix) {
   const unids = unidentifiedQuests();
   if (!unids.length) return "";
+  const proposalCount = unids.filter((q) => q && q.proposal).length;
+  if (!unidHasAutoOpened && proposalCount > 0) {
+    unidOpen = true;
+    unidHasAutoOpened = true;
+  }
   const sorted = [...unids].sort((a, b) => {
     const ta = a.started_utc || "";
     const tb = b.started_utc || "";
     return tb.localeCompare(ta) || shortQuestId(a).localeCompare(shortQuestId(b));
   });
+  const proposalBadge = proposalCount > 0
+    ? ` <span class="unid-proposal-count">· <span class="num">${proposalCount}</span> ${proposalCount === 1 ? "proposal" : "proposals"}</span>`
+    : "";
   const hintHtml = `<div class="unid-hint">Named once identified in-game — these light up automatically once mapped.</div>`;
   const rowsHtml = unidOpen
     ? `<div class="unid-body">${sorted.map((q) => {
         const sid = shortQuestId(q);
         const picked = q.started_utc ? `picked up ${fmtLocalDateTime(q.started_utc)}` : "pickup time unknown";
-        return `<div class="unid-row">
-          <span class="unid-trader">${q.trader ? renderTraderBadge(q.trader) : `<span class="faint">Unknown trader</span>`}</span>
-          <span class="unid-picked">${esc(picked)}</span>
-          <span class="unid-tags">
-            <span class="unmapped-tag">Unmapped seasonal</span>
-            <span class="unid-sid num">${esc(sid)}</span>
-          </span>
+        let extraHtml = "";
+        if (q.proposal) {
+          const p = q.proposal;
+          const pQuestId = String(p.quest_id || q.id || q.key || "");
+          const pName = String(p.name || "");
+          const pTrader = String(p.trader || q.trader || "");
+          const pOcr = String(p.raw_ocr || "");
+          const seenText = (p.seen_utc ? fmtLocalDateTime(p.seen_utc) : "") || p.seen_utc || "unknown time";
+          const fromText = pTrader || "unknown trader";
+          const isPending = pendingMappingKeys.has(pQuestId);
+          const disabledAttr = isPending ? "disabled" : "";
+          extraHtml = `<div class="unid-proposal">
+            <div class="unid-proposal-msg">Looks like this is '<strong>${esc(pName)}</strong>' (from ${esc(fromText)}, seen ${esc(seenText)})</div>
+            <div class="unid-proposal-ocr"><span class="unid-ocr-label">raw OCR:</span> <code>${esc(pOcr || "—")}</code></div>
+            <div class="unid-proposal-actions">
+              <button type="button" class="unid-btn-confirm" data-map-confirm data-quest-id="${esc(pQuestId)}" data-map-name="${esc(pName)}" data-map-trader="${esc(pTrader)}" data-map-ocr="${esc(pOcr)}" ${disabledAttr}>${isPending ? "Saving…" : "Confirm"}</button>
+              <button type="button" class="unid-btn-reject" data-map-reject data-quest-id="${esc(pQuestId)}" data-map-name="${esc(pName)}" ${disabledAttr}>Reject</button>
+            </div>
+          </div>`;
+        } else if (Array.isArray(q.candidates) && q.candidates.length > 0) {
+          const candQuestId = String(q.id || q.key || "");
+          const isPending = pendingMappingKeys.has(candQuestId);
+          const disabledAttr = isPending ? "disabled" : "";
+          const candRows = q.candidates.map((c, idx) => {
+            const cName = String(c?.name || "");
+            const cTrader = String(c?.trader || q.trader || "");
+            const cOcr = String(c?.raw_ocr || "");
+            const seenText = (c?.seen_utc ? fmtLocalDateTime(c.seen_utc) : "") || c?.seen_utc || "unknown time";
+            const metaParts = [cTrader, `seen ${seenText}`].filter(Boolean).join(" · ");
+            return `<div class="unid-cand-row">
+              <div class="unid-cand-info">
+                <div class="unid-cand-head">
+                  <span class="unid-cand-name">${esc(cName)}</span>
+                  <span class="unid-cand-meta">${esc(metaParts)}</span>
+                </div>
+                <div class="unid-proposal-ocr"><span class="unid-ocr-label">raw OCR:</span> <code>${esc(cOcr || "—")}</code></div>
+              </div>
+              <button type="button" class="unid-btn-pick" data-map-pick data-quest-id="${esc(candQuestId)}" data-cand-idx="${idx}" data-map-name="${esc(cName)}" data-map-trader="${esc(cTrader)}" data-map-ocr="${esc(cOcr)}" ${disabledAttr}>${isPending ? "Saving…" : "This is it"}</button>
+            </div>`;
+          }).join("");
+          extraHtml = `<div class="unid-candidates">${candRows}</div>`;
+        }
+        return `<div class="unid-entry">
+          <div class="unid-row">
+            <span class="unid-trader">${q.trader ? renderTraderBadge(q.trader) : `<span class="faint">Unknown trader</span>`}</span>
+            <span class="unid-picked">${esc(picked)}</span>
+            <span class="unid-tags">
+              <span class="unmapped-tag">Unmapped seasonal</span>
+              <span class="unid-sid num">${esc(sid)}</span>
+            </span>
+          </div>
+          ${extraHtml}
         </div>`;
       }).join("")}</div>`
     : "";
   return `<div class="panel band unid-band ${unidOpen ? "open" : ""}">
     <button type="button" class="bg-toggle" data-unid-toggle="${esc(idPrefix)}" aria-expanded="${unidOpen ? "true" : "false"}">
-      <span>Unmapped seasonal — needs mapping (<span class="num">${sorted.length}</span>)</span>
+      <span>Unmapped seasonal — needs mapping (<span class="num">${sorted.length}</span>)${proposalBadge}</span>
       <span>${unidOpen ? "Hide ▾" : "Show ▸"}</span>
     </button>
     ${hintHtml}
     ${rowsHtml}
   </div>`;
+}
+
+function wireUnidentifiedEvents(container) {
+  if (!container) return;
+  container.querySelectorAll("[data-unid-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      unidOpen = !unidOpen;
+      renderDispatch();
+      renderTasks();
+    });
+  });
+
+  container.querySelectorAll("[data-map-confirm]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const questId = btn.dataset.questId || "";
+      const q = unidentifiedQuests().find((x) => String(x.proposal?.quest_id || x.id || x.key || "") === questId);
+      const p = q?.proposal;
+      confirmQuestMapping(
+        questId,
+        p ? p.name : (btn.dataset.mapName || ""),
+        p ? (p.trader || q.trader || "") : (btn.dataset.mapTrader || ""),
+        p ? (p.raw_ocr || "") : (btn.dataset.mapOcr || "")
+      );
+    });
+  });
+
+  container.querySelectorAll("[data-map-reject]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const questId = btn.dataset.questId || "";
+      const q = unidentifiedQuests().find((x) => String(x.proposal?.quest_id || x.id || x.key || "") === questId);
+      const p = q?.proposal;
+      rejectQuestMapping(
+        questId,
+        p ? p.name : (btn.dataset.mapName || "")
+      );
+    });
+  });
+
+  container.querySelectorAll("[data-map-pick]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const questId = btn.dataset.questId || "";
+      const idx = Number(btn.dataset.candIdx);
+      const q = unidentifiedQuests().find((x) => String(x.id || x.key || "") === questId);
+      const c = Number.isInteger(idx) && Array.isArray(q?.candidates) ? q.candidates[idx] : null;
+      confirmQuestMapping(
+        questId,
+        c ? c.name : (btn.dataset.mapName || ""),
+        c ? (c.trader || q.trader || "") : (btn.dataset.mapTrader || ""),
+        c ? (c.raw_ocr || "") : (btn.dataset.mapOcr || "")
+      );
+    });
+  });
 }
 
 function renderDailiesSection() {
@@ -1782,13 +1942,7 @@ function wireDispatchEvents() {
     });
   }
 
-  document.querySelectorAll('#raid-brief [data-unid-toggle="dispatch"]').forEach((btn) => {
-    btn.addEventListener("click", () => {
-      unidOpen = !unidOpen;
-      renderDispatch();
-      renderTasks();
-    });
-  });
+  wireUnidentifiedEvents($("#raid-brief"));
 }
 
 function renderTaskRow(q) {
@@ -1867,13 +2021,7 @@ function renderTasks() {
   const unidWrap = $("#tasks-unidentified");
   if (unidWrap) {
     unidWrap.innerHTML = renderUnidentifiedSection("tasks");
-    unidWrap.querySelectorAll('[data-unid-toggle="tasks"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        unidOpen = !unidOpen;
-        renderDispatch();
-        renderTasks();
-      });
-    });
+    wireUnidentifiedEvents(unidWrap);
   }
 
   const completedWrap = $("#tasks-completed");

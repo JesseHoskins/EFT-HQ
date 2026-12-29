@@ -1708,16 +1708,22 @@ th {
 .event-ts { color: var(--faint); font-size: 11px; }
 .event-type { color: var(--muted); font-family: var(--mono); font-size: 11px; }
 .event-msg { color: var(--text); overflow-wrap: break-word; }
+.unid-proposal-count {
+  color: var(--amber);
+  margin-left: 4px;
+}
+.unid-entry {
+  border-bottom: 1px solid var(--line-soft);
+}
+.unid-entry:last-child { border-bottom: 0; }
 .unid-row {
   display: grid;
   grid-template-columns: minmax(140px, 220px) minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   padding: 7px 16px;
-  border-bottom: 1px solid var(--line-soft);
   font-size: 12.5px;
 }
-.unid-row:last-child { border-bottom: 0; }
 .unid-picked { color: var(--muted); }
 .unid-sid {
   color: var(--faint);
@@ -1725,6 +1731,140 @@ th {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   padding: 1px 6px;
+}
+.unid-proposal {
+  margin: 2px 16px 10px;
+  padding: 9px 12px;
+  background: var(--surf-raised);
+  background-image: linear-gradient(90deg, var(--amber-soft), transparent 45%);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.unid-proposal-msg {
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.unid-proposal-msg strong {
+  color: var(--amber);
+  font-weight: 600;
+}
+.unid-proposal-ocr {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.unid-proposal-ocr code {
+  font-family: inherit;
+  color: var(--text);
+}
+.unid-ocr-label {
+  color: var(--faint);
+  user-select: none;
+}
+.unid-proposal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.unid-btn-confirm,
+.unid-btn-reject,
+.unid-btn-pick {
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.unid-btn-confirm {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+.unid-btn-confirm:hover:not(:disabled) {
+  background: rgba(229, 169, 59, 0.22);
+  border-color: var(--amber);
+  color: var(--text);
+}
+.unid-btn-reject {
+  color: var(--muted);
+  background: var(--surf-2);
+  border-color: var(--line);
+}
+.unid-btn-reject:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--muted);
+}
+.unid-btn-confirm:disabled,
+.unid-btn-reject:disabled,
+.unid-btn-pick:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+.unid-candidates {
+  margin: 2px 16px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  overflow: hidden;
+}
+.unid-cand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.unid-cand-row:last-child { border-bottom: 0; }
+.unid-cand-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.unid-cand-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.unid-cand-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.unid-cand-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.unid-btn-pick {
+  flex-shrink: 0;
+  color: var(--text);
+  background: var(--surf-2);
+  border-color: var(--line);
+}
+.unid-btn-pick:hover:not(:disabled) {
+  color: var(--amber);
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
 }
 .daily-row {
   display: grid;
@@ -2071,4 +2211,7 @@ th {
   .daily-time, .daily-rewards { grid-column: 1 / -1; }
   .unid-row { grid-template-columns: 1fr auto; }
   .unid-picked { grid-column: 1 / -1; order: 3; }
+  .unid-proposal, .unid-candidates { margin-left: 12px; margin-right: 12px; }
+  .unid-cand-row { flex-direction: column; align-items: stretch; }
+  .unid-btn-pick { align-self: flex-start; }
 }

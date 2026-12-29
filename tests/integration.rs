@@ -2769,6 +2769,8 @@ fn v18_updater_protected_files_swap() {
         ("snapshot.json", r#"{"snap":"keep"}"#),
         ("capture.json", r#"{"enabled":false}"#),
         ("capture.log", "keep-capture-log\n"),
+        ("user_overrides.json", r#"{"quests":{"aaaaaaaaaaaaaaaaaaaaaaaa":{"name":"Keep Me"}}}"#),
+        ("quest_candidates.json", r#"{"candidates":[{"name":"Pending","trader":"Prapor","seen_utc":"2026-12-29T00:00:00Z"}]}"#),
     ];
     for (name, content) in &protected_sentinels {
         fs::write(data_dir.join(name), content.as_bytes()).unwrap();
@@ -2869,4 +2871,226 @@ fn v18_server_shutdown_endpoint() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn v20_capture_assisted_quest_identification_e2e() {
+    use eft_hq::capture::ScreenKind;
+    use eft_hq::recognition::{apply_task_readings_to_dir, QuestNameConfirmer, QuestNameReading};
+    use std::io::Cursor;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let root = tmpdir("v20-e2e");
+    let logs = root.join("logs");
+    let sess = logs.join("log_2026.12.29_10-00-00_1.4.0.0.49581");
+    let data = root.join("data");
+    fs::create_dir_all(&sess).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    seed_data(&data);
+
+    // Unknown 24-hex quest IDs from Peacekeeper (5935c25fb3acc3127c3d8cd9).
+    let qid_1 = "abcdef0123456789abcdef01";
+    let qid_2 = "abcdef0123456789abcdef02";
+    let notif_path = sess.join("2026.12.29_10-00-00_1.4.0.0.49581 push-notifications_000.log");
+    let q1_line = format!(
+        "2026-12-29 10:01:00.000|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived\n\
+{{\n  \"type\": \"new_message\",\n  \"eventId\": \"000000000000000000000001\",\n  \"dialogId\": \"5935c25fb3acc3127c3d8cd9\",\n  \"message\": {{\n    \"_id\": \"000000000000000000000001\",\n    \"uid\": \"5935c25fb3acc3127c3d8cd9\",\n    \"type\": 10,\n    \"dt\": 1798556460,\n    \"text\": \"quest started\",\n    \"templateId\": \"{} description\",\n    \"hasRewards\": false,\n    \"maxStorageTime\": 604800\n  }}\n}}\n",
+        qid_1
+    );
+    fs::write(&notif_path, &q1_line).unwrap();
+
+    // Seed initial digest: 1 unidentified Peacekeeper quest.
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let snap0: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    let u0 = snap0["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid_1).unwrap();
+    assert_eq!(u0["unidentified"], true);
+    assert_eq!(u0["trader"], "Peacekeeper");
+    assert!(u0.get("proposal").is_none());
+
+    // Capture flicker discipline: single frame read must NOT persist or propose.
+    let mut confirmer = QuestNameConfirmer::new();
+    let reading1 = QuestNameReading {
+        name: "Winter Signal".to_string(),
+        trader: "Peacekeeper".to_string(),
+        raw_ocr: "WINTER SIGNAL".to_string(),
+        screen: ScreenKind::TaskDetail,
+    };
+    let o1 = apply_task_readings_to_dir(&data, ScreenKind::TaskDetail, &[reading1.clone()], Some("WINTER SIGNAL"), "2026-12-29T15:02:00Z", &mut confirmer);
+    assert!(!o1.accepted);
+    assert!(!data.join("quest_candidates.json").exists());
+
+    // Second consecutive read confirms and records candidate.
+    let o2 = apply_task_readings_to_dir(&data, ScreenKind::TaskDetail, &[reading1], Some("WINTER SIGNAL"), "2026-12-29T15:02:02Z", &mut confirmer);
+    assert!(o2.accepted);
+    assert!(o2.updated);
+
+    // Re-digest -> 1-and-1 rule generates proposal!
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let snap1: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    let u1 = snap1["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid_1).unwrap();
+    assert_eq!(u1["proposal"]["quest_id"], qid_1);
+    assert_eq!(u1["proposal"]["trader"], "Peacekeeper");
+    assert_eq!(u1["proposal"]["name"], "Winter Signal");
+    assert_eq!(u1["proposal"]["raw_ocr"], "WINTER SIGNAL");
+
+    // Smoke 2a: Adding a SECOND candidate for Peacekeeper removes proposal & surfaces both unproposed.
+    let reading2 = QuestNameReading {
+        name: "Frozen Relay".to_string(),
+        trader: "Peacekeeper".to_string(),
+        raw_ocr: "FROZEN RELAY".to_string(),
+        screen: ScreenKind::TasksList,
+    };
+    let _ = apply_task_readings_to_dir(&data, ScreenKind::TasksList, &[reading2.clone()], Some("FROZEN RELAY"), "2026-12-29T15:03:00Z", &mut confirmer);
+    let o3 = apply_task_readings_to_dir(&data, ScreenKind::TasksList, &[reading2], Some("FROZEN RELAY"), "2026-12-29T15:03:02Z", &mut confirmer);
+    assert!(o3.accepted);
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let snap2: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    let u2 = snap2["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid_1).unwrap();
+    assert!(u2.get("proposal").is_none(), "must NOT propose with 2 candidates");
+    assert_eq!(u2["candidates"].as_array().unwrap().len(), 2);
+
+    // Smoke 2b: Restore single candidate, add a SECOND unknown quest -> NO proposal, candidate surfaced on both.
+    let cands_single = eft_hq::meta::QuestCandidatesFile {
+        candidates: vec![eft_hq::meta::QuestCandidate {
+            name: "Winter Signal".to_string(),
+            trader: "Peacekeeper".to_string(),
+            raw_ocr: "WINTER SIGNAL".to_string(),
+            seen_utc: "2026-12-29T15:02:02Z".to_string(),
+            screen: "TASK_DETAIL".to_string(),
+            known: false,
+        }],
+    };
+    eft_hq::meta::save_quest_candidates(&data, &cands_single).unwrap();
+    let q2_line = format!(
+        "2026-12-29 10:04:00.000|1.4.0.0.49581|Info|push-notifications|Got notification | ChatMessageReceived\n\
+{{\n  \"type\": \"new_message\",\n  \"eventId\": \"000000000000000000000002\",\n  \"dialogId\": \"5935c25fb3acc3127c3d8cd9\",\n  \"message\": {{\n    \"_id\": \"000000000000000000000002\",\n    \"uid\": \"5935c25fb3acc3127c3d8cd9\",\n    \"type\": 10,\n    \"dt\": 1798556640,\n    \"text\": \"quest started\",\n    \"templateId\": \"{} description\",\n    \"hasRewards\": false,\n    \"maxStorageTime\": 604800\n  }}\n}}\n",
+        qid_2
+    );
+    fs::write(&notif_path, format!("{}{}", q1_line, q2_line)).unwrap();
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let snap3: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    for qid in [qid_1, qid_2] {
+        let u = snap3["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid).unwrap();
+        assert!(u.get("proposal").is_none(), "must NOT propose with 2 unknown quests");
+        assert_eq!(u["candidates"].as_array().unwrap().len(), 1);
+    }
+
+    // Smoke 3 & 5 via live HTTP server endpoints: Reject & Confirm.
+    let port = 47995u16;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--logs-dir",
+            logs.to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/snapshot", None)) {
+            Ok((200, _)) => break,
+            _ => {
+                assert!(Instant::now() < deadline, "server did not start in time");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    // Reject (qid_2, "Winter Signal") -> leaves qid_2 without candidate/proposal.
+    let reject_body = format!(r#"{{"quest_id":"{}","name":"Winter Signal"}}"#, qid_2);
+    let (st, body) = http(port, "POST", "/api/quest-mapping/reject", Some(&reject_body));
+    assert_eq!(st, 200, "reject failed: {}", body);
+    let rej_snap: Value = serde_json::from_str(&body).unwrap();
+    let r_q2 = rej_snap["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid_2).unwrap();
+    assert!(r_q2.get("proposal").is_none());
+    assert!(r_q2.get("candidates").is_none());
+
+    // Confirm (qid_1, "Winter Signal") -> writes user_overrides.json and resolves qid_1.
+    let confirm_body = format!(
+        r#"{{"quest_id":"{}","name":"Winter Signal","trader":"Peacekeeper","raw_ocr":"WINTER SIGNAL"}}"#,
+        qid_1
+    );
+    let (st, body) = http(port, "POST", "/api/quest-mapping/confirm", Some(&confirm_body));
+    assert_eq!(st, 200, "confirm failed: {}", body);
+    let conf_snap: Value = serde_json::from_str(&body).unwrap();
+    let c_q1 = conf_snap["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid_1).unwrap();
+    assert_eq!(c_q1["name"], "Winter Signal");
+    assert!(c_q1.get("unidentified").is_none());
+
+    let (sh_st, _) = http(port, "POST", "/api/shutdown", None);
+    assert_eq!(sh_st, 200);
+    let _ = child.wait();
+
+    // Verify user_overrides.json exists & a fresh re-digest resolves qid_1 by name.
+    let uo_bytes_before = fs::read(data.join("user_overrides.json")).expect("user_overrides.json must exist");
+    let uo_json: Value = serde_json::from_slice(&uo_bytes_before).unwrap();
+    assert_eq!(uo_json["quests"][qid_1]["name"], "Winter Signal");
+    assert_eq!(uo_json["rejections"][0]["quest_id"], qid_2);
+    assert_eq!(uo_json["rejections"][0]["name"], "Winter Signal");
+
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let redigest_snap: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    let rd_q1 = redigest_snap["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid_1).unwrap();
+    assert_eq!(rd_q1["name"], "Winter Signal");
+    assert!(rd_q1.get("unidentified").is_none());
+    let unk = redigest_snap["health"]["unknown_template_ids"].as_array().unwrap();
+    assert!(!unk.iter().any(|v| v == qid_1));
+    assert!(unk.iter().any(|v| v == qid_2));
+
+    // Verify Reject ALSO suppresses re-proposal when qid_2 becomes the ONLY remaining unknown quest!
+    let cands_other = eft_hq::meta::QuestCandidatesFile {
+        candidates: vec![eft_hq::meta::QuestCandidate {
+            name: "Winter Signal".to_string(),
+            trader: "Peacekeeper".to_string(),
+            raw_ocr: "WINTER SIGNAL".to_string(),
+            seen_utc: "2026-12-29T15:02:02Z".to_string(),
+            screen: "TASK_DETAIL".to_string(),
+            known: false,
+        }],
+    };
+    // Because "Winter Signal" is now mapped in user_overrides, it's also known — test a fresh rejected pair!
+    eft_hq::meta::reject_quest_mapping(&data, qid_2, "Phantom Task", "2026-12-29T15:05:00Z").unwrap();
+    let mut cands_rej = cands_other;
+    cands_rej.candidates.push(eft_hq::meta::QuestCandidate {
+        name: "Phantom Task".to_string(),
+        trader: "Peacekeeper".to_string(),
+        raw_ocr: "PHANTOM TASK".to_string(),
+        seen_utc: "2026-12-29T15:05:02Z".to_string(),
+        screen: "TASK_DETAIL".to_string(),
+        known: false,
+    });
+    eft_hq::meta::save_quest_candidates(&data, &cands_rej).unwrap();
+    run_digest(&cfg(&logs, &data)).unwrap();
+    let rej2_snap: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    let rd_q2 = rej2_snap["quests"].as_array().unwrap().iter().find(|q| q["id"] == qid_2).unwrap();
+    assert!(rd_q2.get("proposal").is_none(), "rejected (qid_2, Phantom Task) must NEVER re-propose");
+    assert!(rd_q2.get("candidates").is_none());
+
+    // Smoke 4: Simulated update leaves user_overrides.json byte-identical.
+    let uo_bytes_pre_update = fs::read(data.join("user_overrides.json")).unwrap();
+    let app_dir = root.join("app");
+    fs::create_dir_all(app_dir.join("data")).unwrap();
+    fs::write(app_dir.join("eft-hq.exe"), b"OLD").unwrap();
+    fs::write(app_dir.join("data/user_overrides.json"), &uo_bytes_pre_update).unwrap();
+    let mut zip_buf = Vec::new();
+    {
+        let mut zw = ZipWriter::new(Cursor::new(&mut zip_buf));
+        let opts = SimpleFileOptions::default();
+        zw.start_file("eft-hq.exe", opts).unwrap();
+        zw.write_all(b"NEW").unwrap();
+        zw.start_file("data/user_overrides.json", opts).unwrap();
+        zw.write_all(br#"{"quests":{"evil":{"name":"Clobbered"}}}"#).unwrap();
+        zw.finish().unwrap();
+    }
+    eft_hq::update::apply_update_zip(&zip_buf, &app_dir).unwrap();
+    let uo_bytes_post_update = fs::read(app_dir.join("data/user_overrides.json")).unwrap();
+    assert_eq!(uo_bytes_post_update, uo_bytes_pre_update, "simulated update altered user_overrides.json!");
 }

@@ -15,7 +15,7 @@ fn digest_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-use crate::meta::Meta;
+use crate::meta::{is_pair_rejected, Meta, QuestCandidate, QuestRejection};
 use crate::parser::{self, Event, PendingRaid};
 use crate::scoring::{self, Anchors};
 use crate::timeutil;
@@ -665,7 +665,15 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
         report.warnings.push(w);
     }
     let anchors = Anchors::load(&cfg.data_dir);
-    let snap = build_snapshot_with_anchors(&events, &manual, &meta, &cursor, &anchors);
+    let candidates = crate::meta::load_quest_candidates(&cfg.data_dir);
+    let snap = build_snapshot_full(
+        &events,
+        &manual,
+        &meta,
+        &cursor,
+        &anchors,
+        &candidates.candidates,
+    );
     write_snapshot(&cfg.data_dir, &snap).map_err(|e| e.to_string())?;
     Ok(report)
 }
@@ -775,7 +783,7 @@ pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<Strin
         }
     };
 
-    // Pass 1: collect canonical display names (meta wins over overrides).
+    // Pass 1: collect canonical display names (user_overrides > meta > overrides).
     let mut names: HashMap<String, String> = HashMap::new();
     for (slug, qm) in meta.all_overrides() {
         if !qm.name.is_empty() {
@@ -785,6 +793,11 @@ pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<Strin
     for (qid, qm) in meta.all_quests() {
         if !qm.name.is_empty() {
             names.insert(qid.clone(), qm.name.clone());
+        }
+    }
+    for (key, qm) in meta.all_user_overrides() {
+        if !qm.name.is_empty() {
+            names.insert(resolve_node(key), qm.name.clone());
         }
     }
 
@@ -861,6 +874,130 @@ pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<Strin
     out
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct QuestProposal {
+    pub quest_id: String,
+    pub trader: String,
+    pub name: String,
+    pub raw_ocr: String,
+    pub seen_utc: String,
+    pub screen: String,
+}
+
+fn candidate_rank_cmp(a: &QuestCandidate, b: &QuestCandidate) -> std::cmp::Ordering {
+    let a_detail = a.screen.eq_ignore_ascii_case("TASK_DETAIL");
+    let b_detail = b.screen.eq_ignore_ascii_case("TASK_DETAIL");
+    b_detail
+        .cmp(&a_detail)
+        .then_with(|| {
+            match (timeutil::parse_iso(&b.seen_utc), timeutil::parse_iso(&a.seen_utc)) {
+                (Some(bt), Some(at)) => bt.cmp(&at),
+                _ => b.seen_utc.cmp(&a.seen_utc),
+            }
+        })
+        .then_with(|| a.name.cmp(&b.name))
+}
+
+/// Compute proposals and unproposed candidates per unidentified quest key.
+/// Strict 1-and-1 rule per trader (case-insensitive):
+/// - Auto-propose ONLY when exactly 1 unidentified quest has that trader
+///   AND exactly 1 unmapped name candidate exists for that same trader,
+///   AND that (quest_id, name) pair is NOT rejected.
+/// - In every other case (multiple unknowns, multiple candidates, or
+///   missing trader), emit NO proposal and surface non-rejected unmapped
+///   candidates for that trader under each unidentified quest.
+pub fn compute_quest_proposals(
+    unidentified_quests: &[(String, Option<String>)],
+    candidates: &[QuestCandidate],
+    meta: &Meta,
+    rejections: &[QuestRejection],
+) -> (
+    HashMap<String, QuestProposal>,
+    HashMap<String, Vec<QuestCandidate>>,
+    Vec<QuestProposal>,
+) {
+    let mut proposals_by_quest: HashMap<String, QuestProposal> = HashMap::new();
+    let mut candidates_by_quest: HashMap<String, Vec<QuestCandidate>> = HashMap::new();
+    let mut all_proposals: Vec<QuestProposal> = Vec::new();
+
+    // Deduplicate unmapped candidates per trader by normalized name,
+    // preferring TASK_DETAIL and then newest seen_utc.
+    let mut cands_by_trader: HashMap<String, HashMap<String, QuestCandidate>> = HashMap::new();
+    for c in candidates {
+        if c.known || c.name.trim().is_empty() || meta.has_known_quest_name(&c.name) {
+            continue;
+        }
+        let trader_key = c.trader.trim().to_ascii_lowercase();
+        if trader_key.is_empty() {
+            continue;
+        }
+        let norm_name = normalize_quest_name(&c.name);
+        if norm_name.is_empty() {
+            continue;
+        }
+        let slot = cands_by_trader.entry(trader_key).or_default();
+        match slot.get(&norm_name) {
+            Some(existing) if candidate_rank_cmp(c, existing) != std::cmp::Ordering::Less => {}
+            _ => {
+                slot.insert(norm_name, c.clone());
+            }
+        }
+    }
+
+    // Group unidentified quests by lowercase trader name (skipping missing/empty trader).
+    let mut unknowns_by_trader: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (q_id, trader_opt) in unidentified_quests {
+        let Some(trader) = trader_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        unknowns_by_trader
+            .entry(trader.to_ascii_lowercase())
+            .or_default()
+            .push(q_id.clone());
+    }
+
+    for (trader_key, unknowns) in unknowns_by_trader {
+        let Some(cand_map) = cands_by_trader.get(&trader_key) else {
+            continue;
+        };
+        if cand_map.is_empty() {
+            continue;
+        }
+        let mut cands: Vec<QuestCandidate> = cand_map.values().cloned().collect();
+        cands.sort_by(candidate_rank_cmp);
+
+        if unknowns.len() == 1 && cands.len() == 1 {
+            let q_id = &unknowns[0];
+            let cand = &cands[0];
+            if !is_pair_rejected(rejections, q_id, &cand.name) {
+                let proposal = QuestProposal {
+                    quest_id: q_id.clone(),
+                    trader: cand.trader.clone(),
+                    name: cand.name.clone(),
+                    raw_ocr: cand.raw_ocr.clone(),
+                    seen_utc: cand.seen_utc.clone(),
+                    screen: cand.screen.clone(),
+                };
+                proposals_by_quest.insert(q_id.clone(), proposal.clone());
+                all_proposals.push(proposal);
+            }
+        } else {
+            for q_id in unknowns {
+                let filtered: Vec<QuestCandidate> = cands
+                    .iter()
+                    .filter(|c| !is_pair_rejected(rejections, &q_id, &c.name))
+                    .cloned()
+                    .collect();
+                if !filtered.is_empty() {
+                    candidates_by_quest.insert(q_id, filtered);
+                }
+            }
+        }
+    }
+
+    (proposals_by_quest, candidates_by_quest, all_proposals)
+}
+
 pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &Cursor) -> Value {
     build_snapshot_with_anchors(events, manual, meta, cursor, &Anchors::embedded_default())
 }
@@ -871,6 +1008,17 @@ pub fn build_snapshot_with_anchors(
     meta: &Meta,
     cursor: &Cursor,
     anchors: &Anchors,
+) -> Value {
+    build_snapshot_full(events, manual, meta, cursor, anchors, &[])
+}
+
+pub fn build_snapshot_full(
+    events: &[Event],
+    manual: &Manual,
+    meta: &Meta,
+    cursor: &Cursor,
+    anchors: &Anchors,
+    candidates: &[QuestCandidate],
 ) -> Value {
     let unlock_graph = compute_unlock_graph(meta);
 
@@ -1485,6 +1633,35 @@ pub fn build_snapshot_with_anchors(
             })
     });
 
+    // Attach strict 1-and-1 quest proposals or unproposed candidates to unidentified quests.
+    let unids: Vec<(String, Option<String>)> = quest_list
+        .iter()
+        .filter(|q| q.get("unidentified").and_then(|v| v.as_bool()) == Some(true))
+        .filter_map(|q| {
+            let key = q.get("key").and_then(|v| v.as_str())?.to_string();
+            let trader = q.get("trader").and_then(|v| v.as_str()).map(|s| s.to_string());
+            Some((key, trader))
+        })
+        .collect();
+    let (proposals_by_quest, candidates_by_quest, all_proposals) =
+        compute_quest_proposals(&unids, candidates, meta, meta.rejections());
+    for q in quest_list.iter_mut() {
+        if q.get("unidentified").and_then(|v| v.as_bool()) != Some(true) {
+            continue;
+        }
+        let Some(key) = q.get("key").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let obj = q.as_object_mut().unwrap();
+        if let Some(p) = proposals_by_quest.get(&key) {
+            obj.insert("proposal".into(), json!(p));
+        } else if let Some(cs) = candidates_by_quest.get(&key) {
+            if !cs.is_empty() {
+                obj.insert("candidates".into(), json!(cs));
+            }
+        }
+    }
+
     // Raids: pair strictly within each session using that raid's own start/end signals.
     // Never span sessions, never borrow past the next raid's connect/start, and cap at 1h
     // so orphaned match_overs/disconnects cannot create 1h-2.5h phantom durations.
@@ -1989,6 +2166,7 @@ pub fn build_snapshot_with_anchors(
         "wallet": manual.wallet,
         "standings_captured_utc": standings_captured_utc,
         "quests": quest_list,
+        "quest_proposals": all_proposals,
         "rep_toggles": rep_toggles,
         "dailies": dailies,
         "maps": maps,
@@ -2216,4 +2394,293 @@ pub fn poll_raid_state(cfg: &Config) -> RaidState {
         .map(|(name, _)| parser::session_key(&name));
     let events = load_events(&cfg.data_dir);
     raid_state_from_events_for_session(&events, current_key.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meta::{confirm_quest_mapping, record_quest_candidate, reject_quest_mapping};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static STATE_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let seq = STATE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "eft-hq-state-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_cand(name: &str, trader: &str, raw: &str, screen: &str, seen: &str) -> QuestCandidate {
+        QuestCandidate {
+            name: name.into(),
+            trader: trader.into(),
+            raw_ocr: raw.into(),
+            seen_utc: seen.into(),
+            screen: screen.into(),
+            known: false,
+        }
+    }
+
+    #[test]
+    fn proposals_one_and_one_same_trader() {
+        let dir = TestDir::new("prop-1-1");
+        let meta = Meta::load(&dir.0);
+        let qid = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(qid.clone(), Some("Mechanic".to_string()))];
+        let cands = vec![make_cand(
+            "Signal Leak",
+            "mechanic",
+            "SIGNAL LEAK",
+            "TASK_DETAIL",
+            "2026-12-29T01:00:00Z",
+        )];
+
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &[]);
+        assert_eq!(all.len(), 1);
+        assert!(cands_by_q.is_empty());
+        let p = by_q.get(&qid).unwrap();
+        assert_eq!(p.quest_id, qid);
+        assert_eq!(p.trader, "mechanic");
+        assert_eq!(p.name, "Signal Leak");
+        assert_eq!(p.raw_ocr, "SIGNAL LEAK");
+        assert_eq!(p.seen_utc, "2026-12-29T01:00:00Z");
+        assert_eq!(p.screen, "TASK_DETAIL");
+    }
+
+    #[test]
+    fn proposals_different_trader_no_match() {
+        let dir = TestDir::new("prop-diff-trader");
+        let meta = Meta::load(&dir.0);
+        let unids = vec![("aaaaaaaaaaaaaaaaaaaaaaaa".to_string(), Some("Mechanic".to_string()))];
+        let cands = vec![make_cand(
+            "Other Task",
+            "Prapor",
+            "OTHER TASK",
+            "TASK_DETAIL",
+            "2026-12-29T01:00:00Z",
+        )];
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &[]);
+        assert!(by_q.is_empty());
+        assert!(cands_by_q.is_empty());
+        assert!(all.is_empty());
+    }
+
+    #[test]
+    fn proposals_two_unknowns_one_candidate_surfaces_candidates() {
+        let dir = TestDir::new("prop-2-1");
+        let meta = Meta::load(&dir.0);
+        let q1 = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let q2 = "bbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        let unids = vec![
+            (q1.clone(), Some("Mechanic".to_string())),
+            (q2.clone(), Some("Mechanic".to_string())),
+        ];
+        let cands = vec![make_cand(
+            "Ambiguous Quest",
+            "Mechanic",
+            "AMBIGUOUS QUEST",
+            "TASK_DETAIL",
+            "2026-12-29T01:00:00Z",
+        )];
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &[]);
+        assert!(by_q.is_empty());
+        assert!(all.is_empty());
+        assert_eq!(cands_by_q.get(&q1).unwrap().len(), 1);
+        assert_eq!(cands_by_q.get(&q2).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn proposals_one_unknown_two_candidates_surfaces_both() {
+        let dir = TestDir::new("prop-1-2");
+        let meta = Meta::load(&dir.0);
+        let q1 = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(q1.clone(), Some("Mechanic".to_string()))];
+        let cands = vec![
+            make_cand("Alpha", "Mechanic", "ALPHA", "TASKS_LIST", "2026-12-29T01:00:00Z"),
+            make_cand("Beta", "Mechanic", "BETA", "TASK_DETAIL", "2026-12-29T02:00:00Z"),
+        ];
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &[]);
+        assert!(by_q.is_empty());
+        assert!(all.is_empty());
+        let list = cands_by_q.get(&q1).unwrap();
+        assert_eq!(list.len(), 2);
+        // TASK_DETAIL sorted first
+        assert_eq!(list[0].name, "Beta");
+        assert_eq!(list[1].name, "Alpha");
+    }
+
+    #[test]
+    fn proposals_ignores_known_names_and_flagged_candidates() {
+        let dir = TestDir::new("prop-known");
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            r#"{"quests":{"m1":{"name":"Already Mapped"}}}"#,
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let q1 = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(q1.clone(), Some("Mechanic".to_string()))];
+        let mut flagged = make_cand(
+            "Flagged Task",
+            "Mechanic",
+            "FLAGGED",
+            "TASK_DETAIL",
+            "2026-12-29T01:00:00Z",
+        );
+        flagged.known = true;
+        let cands = vec![
+            make_cand("Already Mapped", "Mechanic", "ALREADY MAPPED", "TASK_DETAIL", "2026-12-29T01:00:00Z"),
+            flagged,
+        ];
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &[]);
+        assert!(by_q.is_empty());
+        assert!(cands_by_q.is_empty());
+        assert!(all.is_empty());
+    }
+
+    #[test]
+    fn proposals_rejection_suppresses_pair_only() {
+        let dir = TestDir::new("prop-reject");
+        let meta = Meta::load(&dir.0);
+        let q1 = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let q2 = "bbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        let unids = vec![
+            (q1.clone(), Some("Mechanic".to_string())),
+            (q2.clone(), Some("Prapor".to_string())),
+        ];
+        let cands = vec![
+            make_cand("Wrong Name", "Mechanic", "WRONG", "TASK_DETAIL", "2026-12-29T01:00:00Z"),
+            make_cand("Good Name", "Prapor", "GOOD", "TASK_DETAIL", "2026-12-29T01:00:00Z"),
+        ];
+        let rejections = vec![QuestRejection {
+            quest_id: q1.clone(),
+            name: "wrong-name!".into(),
+            rejected_utc: Some("2026-12-29T02:00:00Z".into()),
+        }];
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &rejections);
+        assert!(!by_q.contains_key(&q1));
+        assert!(!cands_by_q.contains_key(&q1));
+        assert_eq!(by_q.get(&q2).unwrap().name, "Good Name");
+        assert_eq!(all.len(), 1);
+    }
+
+    #[test]
+    fn snapshot_proposal_confirm_roundtrip() {
+        let dir = TestDir::new("snap-e2e");
+        let qid = "deadbeefdeadbeefdeadbeef";
+        let trader_id = "5a7c2eca46aef81a7ca2145d";
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": { trader_id: "Mechanic" },
+                "quests": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let ev = Event {
+            id: "ev1".into(),
+            v: 1,
+            ts: 1735434000,
+            kind: "quest.started".into(),
+            session: Some("s1".into()),
+            data: json!({ "quest": qid, "trader": trader_id }),
+        };
+        record_quest_candidate(
+            &dir.0,
+            make_cand(
+                "Cold Wire",
+                "Mechanic",
+                "COLD WIRE",
+                "TASK_DETAIL",
+                "2026-12-29T01:00:00Z",
+            ),
+        )
+        .unwrap();
+
+        let meta = Meta::load(&dir.0);
+        let cf = crate::meta::load_quest_candidates(&dir.0);
+        let snap1 = build_snapshot_full(
+            &[ev.clone()],
+            &Manual::default(),
+            &meta,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &cf.candidates,
+        );
+        let q1 = snap1["quests"].as_array().unwrap().iter().find(|q| q["key"] == qid).unwrap();
+        assert_eq!(q1["unidentified"], true);
+        assert_eq!(q1["proposal"]["name"], "Cold Wire");
+        assert_eq!(snap1["quest_proposals"].as_array().unwrap().len(), 1);
+        assert!(snap1["health"]["unknown_template_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == qid));
+
+        // Reject suppresses proposal on rebuild
+        reject_quest_mapping(&dir.0, qid, "Cold Wire", "2026-12-29T02:00:00Z").unwrap();
+        let meta_rej = Meta::load(&dir.0);
+        let snap_rej = build_snapshot_full(
+            &[ev.clone()],
+            &Manual::default(),
+            &meta_rej,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &cf.candidates,
+        );
+        let q_rej = snap_rej["quests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["key"] == qid)
+            .unwrap();
+        assert!(q_rej.get("proposal").is_none());
+        assert!(snap_rej["quest_proposals"].as_array().unwrap().is_empty());
+
+        // Confirm writes user_overrides.json, clears rejection, and resolves quest
+        confirm_quest_mapping(
+            &dir.0,
+            qid,
+            "Cold Wire",
+            Some("Mechanic"),
+            Some("COLD WIRE"),
+            "2026-12-29T03:00:00Z",
+        )
+        .unwrap();
+        let meta2 = Meta::load(&dir.0);
+        assert!(meta2.rejections().is_empty());
+        let snap2 = build_snapshot_full(
+            &[ev],
+            &Manual::default(),
+            &meta2,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &cf.candidates,
+        );
+        let q2 = snap2["quests"].as_array().unwrap().iter().find(|q| q["key"] == qid).unwrap();
+        assert_eq!(q2["name"], "Cold Wire");
+        assert!(q2.get("unidentified").is_none());
+        assert!(q2.get("proposal").is_none());
+        assert!(snap2["quest_proposals"].as_array().unwrap().is_empty());
+        assert!(!snap2["health"]["unknown_template_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == qid));
+    }
 }

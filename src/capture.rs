@@ -55,6 +55,10 @@ pub const CONSECUTIVE_FRAMES_REQUIRED: u32 = 2;
 pub enum ScreenKind {
     #[serde(rename = "TRADING")]
     Trading,
+    #[serde(rename = "TASKS_LIST")]
+    TasksList,
+    #[serde(rename = "TASK_DETAIL")]
+    TaskDetail,
     #[serde(rename = "STASH")]
     Stash,
 }
@@ -63,6 +67,8 @@ impl ScreenKind {
     pub fn as_str(self) -> &'static str {
         match self {
             ScreenKind::Trading => "TRADING",
+            ScreenKind::TasksList => "TASKS_LIST",
+            ScreenKind::TaskDetail => "TASK_DETAIL",
             ScreenKind::Stash => "STASH",
         }
     }
@@ -431,8 +437,133 @@ fn matches_stash_fullframe(t: &Thumbnail) -> bool {
     (0.01..=0.22).contains(&frac)
 }
 
-/// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::Stash)`,
-/// or `None` using a single compact thumbnail downscale.
+/// Shared fraction of pixels inside `[x0, x1) x [y0, y1)` whose luminance
+/// exceeds `threshold`.
+fn region_bright_frac(
+    t: &Thumbnail,
+    band_y0: f32,
+    band_y1: f32,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    threshold: f32,
+) -> f32 {
+    let band_h = (band_y1 - band_y0).max(0.01);
+    let ix0 = ((x0 * t.w as f32) as usize).min(t.w.saturating_sub(1));
+    let ix1 = ((x1 * t.w as f32) as usize).max(ix0 + 1).min(t.w);
+    let iy0 = (((band_y0 + y0 * band_h) * t.h as f32) as usize).min(t.h.saturating_sub(1));
+    let iy1 = (((band_y0 + y1 * band_h) * t.h as f32) as usize).max(iy0 + 1).min(t.h);
+    let mut bright = 0usize;
+    let mut total = 0usize;
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            total += 1;
+            if t.lum(x, y) > threshold {
+                bright += 1;
+            }
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        bright as f32 / total as f32
+    }
+}
+
+/// Checks whether the top tab strip shows `TASKS` markedly brighter than both
+/// `TRADING` and `SERVICES`, accompanied by a cool slate header bar across the
+/// middle-right top row.
+fn matches_tasks_tab_header(t: &Thumbnail) -> bool {
+    let trading_tab = region_avg_rgb(t, 0.0, 1.0, 0.005, 0.085, 0.01, 0.045);
+    let tasks_tab = region_avg_rgb(t, 0.0, 1.0, 0.095, 0.165, 0.01, 0.045);
+    let services_tab = region_avg_rgb(t, 0.0, 1.0, 0.175, 0.245, 0.01, 0.045);
+    let trading_lum = avg_lum(trading_tab);
+    let tasks_lum = avg_lum(tasks_tab);
+    let services_lum = avg_lum(services_tab);
+    if tasks_lum < 55.0
+        || (tasks_lum - trading_lum) < 25.0
+        || (tasks_lum - services_lum) < 25.0
+    {
+        return false;
+    }
+
+    let header_mid = region_avg_rgb(t, 0.0, 1.0, 0.26, 0.72, 0.01, 0.045);
+    let header_lum = avg_lum(header_mid);
+    if !(15.0..=145.0).contains(&header_lum) || header_mid.2 < header_mid.0 + 6.0 {
+        return false;
+    }
+
+    true
+}
+
+/// Conservative full-frame heuristic for the trader `TASK_DETAIL` screen:
+/// active `TASKS` tab, dark-slate task list on the left (`x=0.03..0.44`),
+/// and a calmer dark-slate detail card on the right (`x=0.45..0.95`) with a
+/// distinctly brighter title banner/line near the top (`x=0.46..0.88, y=0.22..0.34`).
+fn matches_task_detail_fullframe(t: &Thumbnail) -> bool {
+    if !matches_tasks_tab_header(t) {
+        return false;
+    }
+
+    let left_list = region_avg_rgb(t, 0.0, 1.0, 0.03, 0.44, 0.20, 0.88);
+    let left_lum = avg_lum(left_list);
+    if !(12.0..=90.0).contains(&left_lum) || left_list.2 + 4.0 < left_list.0 {
+        return false;
+    }
+
+    let right_card = region_avg_rgb(t, 0.0, 1.0, 0.45, 0.95, 0.20, 0.85);
+    let card_lum = avg_lum(right_card);
+    let card_std = region_lum_stddev(t, 0.0, 1.0, 0.45, 0.95, 0.20, 0.85);
+    if !(14.0..=95.0).contains(&card_lum)
+        || card_std > 46.0
+        || right_card.2 + 4.0 < right_card.0
+    {
+        return false;
+    }
+
+    let title_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.46, 0.88, 0.22, 0.34));
+    let body_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.46, 0.92, 0.38, 0.82));
+    if !(12.0..=85.0).contains(&body_lum) {
+        return false;
+    }
+    let title_std = region_lum_stddev(t, 0.0, 1.0, 0.46, 0.88, 0.22, 0.34);
+    let bright_thresh = (body_lum + 38.0).max(90.0);
+    let title_bright = region_bright_frac(t, 0.0, 1.0, 0.46, 0.88, 0.22, 0.34, bright_thresh);
+    let body_bright = region_bright_frac(t, 0.0, 1.0, 0.46, 0.92, 0.38, 0.82, bright_thresh);
+
+    let has_banner = title_lum >= 45.0 && (title_lum - body_lum) >= 12.0;
+    let has_title_text =
+        title_std >= 12.0 && title_bright >= 0.015 && title_bright > body_bright + 0.01;
+    has_banner || has_title_text
+}
+
+/// Conservative full-frame heuristic for the `TASKS_LIST` screen:
+/// active `TASKS` tab without a strong right-side `TASK_DETAIL` title contrast,
+/// and a structured dark-slate task list band on `x=0.03..0.52, y=0.20..0.88`.
+fn matches_tasks_list_fullframe(t: &Thumbnail) -> bool {
+    if !matches_tasks_tab_header(t) {
+        return false;
+    }
+
+    let list_rgb = region_avg_rgb(t, 0.0, 1.0, 0.03, 0.52, 0.20, 0.88);
+    let list_lum = avg_lum(list_rgb);
+    let list_std = region_lum_stddev(t, 0.0, 1.0, 0.03, 0.52, 0.20, 0.88);
+    if !(12.0..=92.0).contains(&list_lum)
+        || list_std > 48.0
+        || list_rgb.2 + 4.0 < list_rgb.0
+    {
+        return false;
+    }
+
+    // Require some list-row structure so a flat empty screen with a tab bar won't match.
+    let list_bright = region_bright_frac(t, 0.0, 1.0, 0.03, 0.52, 0.20, 0.88, list_lum + 22.0);
+    list_std >= 4.0 || list_bright >= 0.01
+}
+
+/// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::TaskDetail)`,
+/// `Some(ScreenKind::TasksList)`, `Some(ScreenKind::Stash)`, or `None` using a single
+/// compact thumbnail downscale.
 ///
 /// Handles both full-frame captures (aspect ratio < 3.5) and cropped trader-strip
 /// banners (aspect ratio >= 3.5, matching the real fixture crops).
@@ -463,6 +594,12 @@ pub fn classify_thumbnail(thumb: &Thumbnail, orig_w: u32, orig_h: u32) -> Option
         if matches_trading_band(thumb, y0, y1) {
             return Some(ScreenKind::Trading);
         }
+    }
+    if matches_task_detail_fullframe(thumb) {
+        return Some(ScreenKind::TaskDetail);
+    }
+    if matches_tasks_list_fullframe(thumb) {
+        return Some(ScreenKind::TasksList);
     }
     if matches_stash_fullframe(thumb) {
         return Some(ScreenKind::Stash);
@@ -555,11 +692,49 @@ fn hash_text_mask(
     }
 }
 
+/// Hash the 9-column trader strip selection highlight band (`x=0.00..0.644, y=0.14..0.20`)
+/// so switching trader tabs always changes the region hash.
+fn hash_trader_strip_selection(h: &mut u64, frame: &CapturedFrame) {
+    let w = frame.width as usize;
+    let fh = frame.height as usize;
+    if w == 0 || fh == 0 || frame.bgra.len() < w * fh * 4 {
+        return;
+    }
+    let col_w = 0.644 / 9.0;
+    let py0 = (0.14 * fh as f32) as usize;
+    let py1 = ((0.20 * fh as f32) as usize).max(py0 + 1).min(fh);
+    for i in 0..9 {
+        let cx0 = ((i as f32 * col_w + 0.008) * w as f32) as usize;
+        let cx1 = (((i as f32 + 1.0) * col_w - 0.008) * w as f32)
+            .max((cx0 + 1) as f32) as usize;
+        let cx1 = cx1.min(w);
+        let mut sum = 0u64;
+        let mut cnt = 0u64;
+        let y_step = ((py1 - py0) / 4).max(1);
+        let x_step = ((cx1 - cx0) / 8).max(1);
+        let mut y = py0;
+        while y < py1 {
+            let mut x = cx0;
+            while x < cx1 {
+                sum += pixel_lum(&frame.bgra, w, x, y) as u64;
+                cnt += 1;
+                x += x_step;
+            }
+            y += y_step;
+        }
+        let bucket = if cnt > 0 { ((sum / cnt) / 16) as u8 } else { 0 };
+        fnv1a_update(h, bucket);
+    }
+    hash_text_mask(h, frame, 0.0, 1.0, 0.0, 0.644, 0.14, 0.20, 72, 6);
+}
+
 /// Compute a 64-bit hash covering ONLY the OCR target regions for `screen`.
 ///
 /// For `TRADING`: hashes the LL badge band, the rep value row (explicitly
 /// excluding the ticking reset timer row below y=0.86), and the wallet digits
 /// row (excluding the selected-trader attitude block below y=0.60).
+/// For `TASK_DETAIL`: hashes the trader strip selection band and the detail title ROI.
+/// For `TASKS_LIST`: hashes the trader strip selection band and the task list ROI.
 /// For `STASH`: hashes the top-right currency row.
 pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -586,6 +761,14 @@ pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
             }
             // Wallet currency totals (0.42..0.56 on right panel)
             hash_text_mask(&mut h, frame, 0.0, band_h, 0.73, 0.96, 0.42, 0.56, 96, 14);
+        }
+        ScreenKind::TaskDetail => {
+            hash_trader_strip_selection(&mut h, frame);
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.45, 0.92, 0.20, 0.36, 96, 16);
+        }
+        ScreenKind::TasksList => {
+            hash_trader_strip_selection(&mut h, frame);
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.52, 0.20, 0.88, 96, 32);
         }
         ScreenKind::Stash => {
             // Top-right currency totals band on stash screen
@@ -862,6 +1045,7 @@ impl CaptureController {
         let stop = Arc::new(AtomicBool::new(false));
         let slot = Arc::new(LatestSlot::new());
         let wallet_unconfirmed = Arc::new(AtomicBool::new(false));
+        let quest_unconfirmed = Arc::new(AtomicBool::new(false));
 
         if let Ok(mut s) = self.status.lock() {
             s.running = true;
@@ -876,20 +1060,26 @@ impl CaptureController {
         let ocr_stop = Arc::clone(&stop);
         let ocr_status = Arc::clone(&self.status);
         let ocr_wallet_unconfirmed = Arc::clone(&wallet_unconfirmed);
+        let ocr_quest_unconfirmed = Arc::clone(&quest_unconfirmed);
         let ocr_thread = std::thread::Builder::new()
             .name("eft-hq-ocr".to_string())
             .spawn(move || {
                 let mut wallet_confirmer = recognition::WalletConfirmer::new();
+                let mut quest_confirmer = recognition::QuestNameConfirmer::new();
                 while let Some(item) = ocr_slot.take_blocking() {
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let outcome = recognition::process_capture_item_with_confirmer(
+                    let outcome = recognition::process_capture_item_with_confirmers(
                         &ocr_cfg.data_dir,
                         &item,
                         &mut wallet_confirmer,
+                        &mut quest_confirmer,
                     );
+                    let is_quest_unconfirmed = outcome.reason.as_deref()
+                        == Some(recognition::QUEST_NAME_NOT_CONFIRMED_REASON);
                     ocr_wallet_unconfirmed.store(outcome.wallet_unconfirmed, Ordering::Release);
+                    ocr_quest_unconfirmed.store(is_quest_unconfirmed, Ordering::Release);
                     if outcome.updated {
                         let _ = crate::server::rebuild_snapshot(&ocr_cfg);
                     }
@@ -913,7 +1103,7 @@ impl CaptureController {
                             if let Some(reason) = outcome.reason {
                                 s.last_error = Some(reason);
                             }
-                        } else if !outcome.wallet_unconfirmed {
+                        } else if !outcome.wallet_unconfirmed && !is_quest_unconfirmed {
                             if let Some(reason) = outcome.reason {
                                 s.last_note = Some(reason);
                             }
@@ -929,6 +1119,7 @@ impl CaptureController {
         let cap_slot = Arc::clone(&slot);
         let cap_status = Arc::clone(&self.status);
         let cap_wallet_unconfirmed = Arc::clone(&wallet_unconfirmed);
+        let cap_quest_unconfirmed = Arc::clone(&quest_unconfirmed);
         let capture_thread = std::thread::Builder::new()
             .name("eft-hq-capture".to_string())
             .spawn(move || {
@@ -938,6 +1129,7 @@ impl CaptureController {
                     cap_slot,
                     cap_status,
                     cap_wallet_unconfirmed,
+                    cap_quest_unconfirmed,
                 );
             })
             .ok();
@@ -990,6 +1182,7 @@ mod platform {
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
         _wallet_unconfirmed: Arc<AtomicBool>,
+        _quest_unconfirmed: Arc<AtomicBool>,
     ) {
         log_lifecycle(&cfg.data_dir, "worker started");
         if let Ok(mut s) = status.lock() {
@@ -1414,6 +1607,7 @@ mod platform {
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
         wallet_unconfirmed: Arc<AtomicBool>,
+        quest_unconfirmed: Arc<AtomicBool>,
     ) {
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         log_lifecycle(&cfg.data_dir, "worker started");
@@ -1426,6 +1620,7 @@ mod platform {
         let mut had_window = false;
         let mut last_screen_class: Option<Option<ScreenKind>> = None;
         let mut wallet_retry_hash: Option<u64> = None;
+        let mut quest_retry_hash: Option<u64> = None;
 
         while !stop.load(Ordering::Acquire) {
             if last_raid_poll.elapsed() >= RAID_POLL_INTERVAL {
@@ -1437,14 +1632,18 @@ mod platform {
                         stability = ScreenStability::new();
                         last_screen_class = None;
                         wallet_retry_hash = None;
+                        quest_retry_hash = None;
                         wallet_unconfirmed.store(false, Ordering::Release);
+                        quest_unconfirmed.store(false, Ordering::Release);
                         log_lifecycle(&cfg.data_dir, "capture suspended: raid active");
                     }
                     GateTransition::Resumed => {
                         stability = ScreenStability::new();
                         last_screen_class = None;
                         wallet_retry_hash = None;
+                        quest_retry_hash = None;
                         wallet_unconfirmed.store(false, Ordering::Release);
+                        quest_unconfirmed.store(false, Ordering::Release);
                         log_lifecycle(&cfg.data_dir, "capture resumed: raid ended");
                     }
                     GateTransition::None => {}
@@ -1555,10 +1754,13 @@ mod platform {
 
                     if let Some(screen) = stability.observe(screen_opt) {
                         let hash = region_hash(&frame, screen);
-                        let retry_once = wallet_unconfirmed.swap(false, Ordering::AcqRel)
+                        let retry_wallet = wallet_unconfirmed.swap(false, Ordering::AcqRel)
                             && wallet_retry_hash != Some(hash);
-                        if stability.should_submit(screen, hash) || retry_once {
-                            wallet_retry_hash = if retry_once { Some(hash) } else { None };
+                        let retry_quest = quest_unconfirmed.swap(false, Ordering::AcqRel)
+                            && quest_retry_hash != Some(hash);
+                        if stability.should_submit(screen, hash) || retry_wallet || retry_quest {
+                            wallet_retry_hash = if retry_wallet { Some(hash) } else { None };
+                            quest_retry_hash = if retry_quest { Some(hash) } else { None };
                             stability.mark_submitted(screen, hash);
                             slot.publish(CaptureWorkItem {
                                 screen,
@@ -1852,5 +2054,133 @@ mod tests {
         };
         assert_eq!(gate.update_from_log(&ended), GateTransition::Resumed);
         assert!(!gate.is_suspended());
+    }
+
+    fn fill_rect(f: &mut CapturedFrame, x0: u32, y0: u32, x1: u32, y1: u32, r: u8, g: u8, b: u8) {
+        let w = f.width;
+        let x1 = x1.min(w);
+        let y1 = y1.min(f.height);
+        for y in y0.min(f.height)..y1 {
+            for x in x0.min(w)..x1 {
+                let idx = ((y * w + x) * 4) as usize;
+                f.bgra[idx] = b;
+                f.bgra[idx + 1] = g;
+                f.bgra[idx + 2] = r;
+                f.bgra[idx + 3] = 255;
+            }
+        }
+    }
+
+    fn synthetic_tasks_frame(detail: bool, selected_col: usize, title_variant: u8) -> CapturedFrame {
+        let (w, h) = (1920u32, 1080u32);
+        let mut f = solid_frame(w, h, 20, 26, 34);
+        // Top tabs: TRADING inactive, TASKS active, SERVICES inactive
+        fill_rect(&mut f, 10, 10, 163, 48, 30, 38, 46);
+        fill_rect(&mut f, 182, 10, 316, 48, 155, 162, 168);
+        fill_rect(&mut f, 336, 10, 470, 48, 30, 38, 46);
+        // Cool slate-blue header bar across middle-right
+        fill_rect(&mut f, 499, 10, 1382, 48, 36, 52, 68);
+        // 9-trader portrait strip footer band (y=0.14..0.20)
+        let col_w = (0.644 * w as f32) / 9.0;
+        for i in 0..9 {
+            let cx0 = (i as f32 * col_w) as u32 + 4;
+            let cx1 = ((i + 1) as f32 * col_w) as u32 - 4;
+            fill_rect(&mut f, cx0, 62, cx1, 152, 56, 64, 74);
+            if i == selected_col {
+                fill_rect(&mut f, cx0, 152, cx1, 212, 195, 192, 175);
+            } else {
+                fill_rect(&mut f, cx0, 152, cx1, 212, 34, 40, 48);
+            }
+        }
+        // Left task list area (x=0.03..0.44, y=0.20..0.88)
+        fill_rect(&mut f, 58, 216, 845, 950, 24, 30, 38);
+        for row in 0..6 {
+            let ry = 240 + row * 95;
+            fill_rect(&mut f, 75, ry, 760, ry + 34, 42, 50, 60);
+            fill_rect(&mut f, 90, ry + 10, 360, ry + 24, 175, 180, 186);
+        }
+        if detail {
+            // Calm dark-slate detail card on the right with bright title banner
+            fill_rect(&mut f, 864, 216, 1824, 918, 28, 36, 44);
+            fill_rect(&mut f, 883, 238, 1690, 367, 68, 78, 90);
+            let bar_x1 = if title_variant == 0 { 1320 } else { 1540 };
+            fill_rect(&mut f, 910, 280, bar_x1, 322, 225, 228, 232);
+        }
+        f
+    }
+
+    #[test]
+    fn classify_synthetic_task_detail_and_tasks_list_without_false_positives() {
+        let detail = synthetic_tasks_frame(true, 0, 0);
+        let list = synthetic_tasks_frame(false, 0, 0);
+        assert_eq!(classify_frame(&detail), Some(ScreenKind::TaskDetail));
+        assert_eq!(classify_frame(&list), Some(ScreenKind::TasksList));
+
+        // Ensure Tasks header on a flat featureless screen does NOT classify as TasksList.
+        let mut flat_hdr = solid_frame(1920, 1080, 20, 26, 34);
+        fill_rect(&mut flat_hdr, 10, 10, 163, 48, 30, 38, 46);
+        fill_rect(&mut flat_hdr, 182, 10, 316, 48, 155, 162, 168);
+        fill_rect(&mut flat_hdr, 336, 10, 470, 48, 30, 38, 46);
+        fill_rect(&mut flat_hdr, 499, 10, 1382, 48, 36, 52, 68);
+        assert_eq!(classify_frame(&flat_hdr), None);
+
+        // Ensure TRADING-style active tab does NOT classify as TASKS_*.
+        let mut trading_like = synthetic_tasks_frame(true, 0, 0);
+        fill_rect(&mut trading_like, 10, 10, 163, 48, 175, 180, 185);
+        fill_rect(&mut trading_like, 182, 10, 316, 48, 30, 38, 46);
+        assert_ne!(classify_frame(&trading_like), Some(ScreenKind::TaskDetail));
+        assert_ne!(classify_frame(&trading_like), Some(ScreenKind::TasksList));
+
+        // Ensure STASH still classifies as STASH.
+        let mut stash = solid_frame(1600, 900, 22, 23, 25);
+        for y in 52..82 {
+            for x in 1240..1500 {
+                if (x / 12) % 3 == 0 && (y / 8) % 2 == 0 {
+                    let idx = ((y * stash.width + x) * 4) as usize;
+                    stash.bgra[idx..idx + 4].copy_from_slice(&[210, 210, 210, 255]);
+                }
+            }
+        }
+        assert_eq!(classify_frame(&stash), Some(ScreenKind::Stash));
+    }
+
+    #[test]
+    fn region_hash_for_tasks_changes_on_title_and_selected_trader_switch() {
+        let d_a = synthetic_tasks_frame(true, 0, 0);
+        let d_title = synthetic_tasks_frame(true, 0, 1);
+        let d_trader = synthetic_tasks_frame(true, 3, 0);
+        let h_a = region_hash(&d_a, ScreenKind::TaskDetail);
+        assert_eq!(h_a, region_hash(&d_a, ScreenKind::TaskDetail));
+        assert_ne!(h_a, region_hash(&d_title, ScreenKind::TaskDetail));
+        assert_ne!(h_a, region_hash(&d_trader, ScreenKind::TaskDetail));
+
+        let l_a = synthetic_tasks_frame(false, 0, 0);
+        let l_trader = synthetic_tasks_frame(false, 2, 0);
+        assert_ne!(
+            region_hash(&l_a, ScreenKind::TasksList),
+            region_hash(&l_trader, ScreenKind::TasksList)
+        );
+        assert_ne!(h_a, region_hash(&l_a, ScreenKind::TasksList));
+    }
+
+    #[test]
+    fn stability_requires_two_consecutive_frames_for_tasks_screens() {
+        let mut st = ScreenStability::new();
+        assert_eq!(st.observe(Some(ScreenKind::TaskDetail)), None);
+        assert_eq!(
+            st.observe(Some(ScreenKind::TaskDetail)),
+            Some(ScreenKind::TaskDetail)
+        );
+        assert_eq!(st.observe(Some(ScreenKind::TasksList)), None);
+        assert_eq!(
+            st.observe(Some(ScreenKind::TasksList)),
+            Some(ScreenKind::TasksList)
+        );
+        // Switching back resets streak
+        assert_eq!(st.observe(Some(ScreenKind::TaskDetail)), None);
+        assert_eq!(
+            st.observe(Some(ScreenKind::TaskDetail)),
+            Some(ScreenKind::TaskDetail)
+        );
     }
 }
