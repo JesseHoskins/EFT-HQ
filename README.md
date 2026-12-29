@@ -43,13 +43,22 @@ no daemon phoning home.
 1. Download `eft-hq-windows.zip` from the
    [latest release](https://github.com/JesseHoskins/eft-hq/releases/tag/latest)
    and unzip it anywhere.
-2. Run **`eft-hq.bat`**. The launcher checks for the newest release,
-   updates in place if one exists (your data files are always preserved),
-   digests your logs, and opens the hub at
+2. Double-click **`eft-hq.exe`**. It runs in the system tray — no window,
+   no console — and starts the hub in the background. Double-click the
+   tray icon (or right-click it → **Open hub**) to open the hub at
    [http://127.0.0.1:47812](http://127.0.0.1:47812).
 
-That's the whole install — one folder, one double-click, and updates are
-automatic from then on.
+On first run it finds the game's standard Logs folder automatically; if
+your game lives somewhere else, it asks you to pick the Logs folder once
+and remembers it.
+
+The tray menu is the whole interface: **Open hub**, **Refresh**,
+**Capture** (the optional screen reader, off by default), **Check for
+updates**, **Start with Windows** (off unless you turn it on), and
+**Quit** — quitting the tray stops the hub. Updates are checked
+automatically at startup and install in place; your data files are
+always preserved. (`eft-hq.bat` is still in the folder as a fallback
+launcher.)
 
 ## How it works
 
