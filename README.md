@@ -1,97 +1,161 @@
-# eft-hq — Tarkov Season 2 progress hub
+# EFT HQ
 
-A single Rust binary that tracks Escape from Tarkov Season 2 (PvP Season)
-progress from the game's local log files. No daemon, no cloud, no account.
+A local progress hub for **Escape from Tarkov — Season 2 (PvP Season)**.
 
-## Modes
+EFT HQ is a single Rust binary that reads the game's own log files and turns
+them into a decision surface for the one question that matters between raids:
+**where do I go next, and what do I bring?** It tracks your quests, raids,
+trader standings and cash, ranks your maps by what they unlock, and tells you
+which items are worth keeping — all on your own machine. No account, no cloud,
+no daemon phoning home.
+
+## Features
+
+- **Dispatch view** — maps ranked by runnable quests and downstream value.
+  Each map's brief shows what to bring, the top-3 quests that should decide
+  the raid (with a one-line reason for each), and everything else as compact
+  opportunistic rows.
+- **Leverage scoring** — quests are scored by what they *lead to*: storage
+  cases, purchase unlocks, and trader loyalty breakpoints pull score through
+  their prerequisite chains, so a quest that unlocks a Medicine Case outranks
+  a quest that merely unlocks four more quests. Every score prints its reason.
+- **Tactical states** — mark quests Ready / Almost / Blocked / Turn in.
+  Blocked quests mute themselves out of map rankings; ready turn-ins collect
+  in a pre-raid strip.
+- **Item check** — search any item from the top bar and get an instant
+  verdict: keep (with counts and which quests need it) or safe to sell. A
+  global Watch-For strip lists every found-in-raid item your active quests
+  still need.
+- **Tasks view** — active quests, daily/operational tasks (tracked as events
+  with their rewards), unidentified seasonal quests held in a quarantine
+  group until they're mapped, and completed quests.
+- **Session view** — every raid parsed from your logs with its duration,
+  plus parser health (events, parse errors, unidentified quests).
+- **Need Rep tracking** — per-trader toggles that boost rep quests when
+  you're close to a loyalty breakpoint. The auto rule works off each
+  trader's *actual* next loyalty level and rep gap.
+- **Optional screen capture** (off by default) — reads your trader standings
+  and wallet from the Trading and Stash screens so they stay current on
+  their own. See *Screen capture* below.
+
+## Install
+
+1. Download `eft-hq-windows.zip` from the
+   [latest release](https://github.com/JesseHoskins/eft-hq/releases/tag/latest)
+   and unzip it anywhere.
+2. Run **`eft-hq.bat`**. The launcher checks for the newest release,
+   updates in place if one exists (your data files are always preserved),
+   digests your logs, and opens the hub at
+   [http://127.0.0.1:47812](http://127.0.0.1:47812).
+
+That's the whole install — one folder, one double-click, and updates are
+automatic from then on.
+
+## How it works
+
+EFT HQ parses the log files the game already writes to
+`C:\Battlestate Games\Escape from Tarkov\Logs`. A one-shot **digest** reads
+only the new bytes since the last run (tracked by a cursor), appends
+normalized events, and rebuilds a compact snapshot the UI renders.
+
+| Log file | What it's used for |
+|---|---|
+| `push-notifications` | Quest started / failed / finished, flea and insurance signals, daily-task rewards |
+| `application` | Session mode, raid starts and map |
+| `network-connection` | Raid connect/disconnect boundaries (raid durations) |
+| `output` | Character level observations |
+| `backend` | **Never opened** — it contains a tokenized session URL |
+
+Quest, item and trader metadata comes from the
+[tarkov.dev](https://tarkov.dev) PvP Season dataset
+(`scripts/fetch_meta.py`, cached locally). Seasonal quests the dataset
+doesn't carry yet can be defined in `data/season_overrides.json`; when the
+dataset adds them, its entries take over automatically.
+
+### Commands
 
 ```
 eft-hq digest [--logs-dir DIR] [--data-dir DIR] [--config FILE]
 eft-hq serve  [--logs-dir DIR] [--data-dir DIR] [--port 47812] [--config FILE]
 ```
 
-- **digest** — one-shot: reads only new log bytes since the saved cursor,
-  appends normalized events to `events.ndjson`, rebuilds `snapshot.json`, exits.
-- **serve** — binds **127.0.0.1 only** (default port 47812) and serves the UI
-  plus `GET /api/snapshot`, `POST /api/refresh`, `PATCH /api/manual`.
+- **digest** — one-shot parse and snapshot rebuild, then exit.
+- **serve** — binds **127.0.0.1 only** (default port 47812) and serves the
+  UI and a small local API (`GET /api/snapshot`, `POST /api/refresh`,
+  `PATCH /api/manual`, `GET/PATCH /api/capture`).
 
-Config file (JSON, flags override it):
-`{"logs_dir": "...", "data_dir": "...", "port": 47812, "utc_offset_minutes": -300}`
+## Screen capture
 
-The data dir defaults to `data/` next to the exe. The logs dir is the game's
-`Logs` folder (per-launch `log_YYYY.MM.DD_H-MM-SS_<build>` subfolders) — never
-hard-coded; pass `--logs-dir` or set it in the config.
+Capture is **opt-in and off by default** (Session tab → Capture toggle).
+When enabled, it uses **Windows Graphics Capture** — the same compositor
+API as OBS and Discord — to read two screens:
 
-## What it reads (and never reads)
+- **Trading** — every trader's loyalty level and rep, plus your wallet
+  (₽ / € / $), written into your standings automatically.
+- **Stash** — wallet totals.
 
-| File | Use |
-|---|---|
-| `*notifications*.log` | Quest started/failed/finished (message types 10/11/12), flea sales/expiry, insurance purchase/return/failure |
-| `application_*.log` | Session mode, raid starts (map, shortId, PMC/Scav heuristic), reconnect dedupe |
-| `network-connection_*.log` | Raid connect/disconnect boundaries (fallback durations) |
-| `output_*.log` | Substring pre-filter only: `payloadType=userMatchOver` raid ends, `"Level": N` observations |
-| `backend_*.log` | **Never opened** — it contains a tokenized session URL |
+The safety properties are structural, not promises:
 
-Timestamps: log headers are local time; the digest measures the real UTC
-offset per session from the `dt` field inside trader messages (fallback:
-`utc_offset_minutes` from config) and stores all events in UTC.
+- It never opens, reads, or injects into the game process; no memory
+  access, no input simulation, no hooks. It only receives pixels of the
+  game window while that window is in the foreground.
+- Frames are classified from a 160×90 thumbnail every 2 seconds and
+  processed **in memory only** — no screenshots are ever written to disk.
+- **Capture suspends completely while a raid is active** (raid state comes
+  from the log pipeline): zero frames are pulled in-raid.
+- OCR reads are validated before anything is written (a Trading read must
+  parse at least 7 of 9 trader reps); rejected reads are discarded. Every
+  accepted and discarded read is recorded in `data/capture.log`.
 
-## Privacy (enforced by tests)
+## Privacy
 
-Events and the snapshot contain **allowlisted primitives only**: 24-hex game
-IDs, closed enums, integers, UTC timestamps. Raw log lines, IPs, profile /
-account IDs, player chat (message type 1 is skipped wholesale), nicknames and
-Windows paths can never reach `events.ndjson` or `snapshot.json` — the
-integration suite feeds all of them in as canaries and asserts none survive.
+Events and the snapshot contain **allowlisted primitives only**: game IDs,
+closed enums, integers, UTC timestamps. Raw log lines, IP addresses,
+account/profile IDs, player chat and nicknames can never reach the stored
+data — the integration test suite feeds all of them in as canaries and
+asserts none survive. Everything runs locally; the only network traffic is
+the launcher's release check and the optional metadata refresh.
 
-## State files (data dir)
+## Data files
 
-- `cursor.json` — per-file byte offsets + header hashes; cursor advances only
-  past complete (brace-balanced) records; non-newest session folders are
-  sealed after one full pass.
-- `events.ndjson` — append-only event log, deduped by `sha256(session|file|offset)`.
-- `manual.json` — hand/UI-maintained state (quest %, notes, level). Seeded
-  with Jesse's Dec 28, 2026 state.
-- `snapshot.json` — materialized view, hard-capped under 30 KB. Merge rule:
-  a log "finished" beats any older manual %; otherwise the newer of
-  (manual update, last log event) wins.
-- `tarkov-meta.json` — tarkov.dev cache built by `scripts/fetch_meta.py`
-  (465 quests / 5,780 items / 243 crafts at build time). Refresh any time:
-  `python3 scripts/fetch_meta.py`.
-- `season_overrides.json` — hand-maintained quests the dataset lacks
-  (the Season 2 UNTAR line). Takes precedence over meta.
+All state lives in `data/` next to the executable:
 
-## UI
+- `cursor.json` — per-file byte offsets; advances only past complete records.
+- `events.ndjson` — append-only, deduplicated event log (UTC).
+- `manual.json` — your maintained state: quest progress and notes, trader
+  standings, wallet. Edited by hand or through the UI.
+- `snapshot.json` — the materialized view the UI renders (< 512 KB).
+- `tarkov-meta.json` — tarkov.dev metadata cache (quests, items, crafts).
+- `season_overrides.json` — hand-mapped seasonal quests.
+- `anchors.json` — the leverage model's breakpoint anchors.
+- `capture.json` / `capture.log` — capture on/off and its read log.
 
-Four views, Next Raid default: map ranking by active-quest count with a
-loadout strip; Task Cards with inline steppers / done checkboxes (PATCH
-`/api/manual`); Keep Radar (FiR needs of active quests + one step ahead,
-with hideout-craft alternatives); Session (level, raids, flea/insurance
-signals, parser health, Refresh button).
-
-## Build & test
+## Build from source
 
 ```
 cargo build --release
-cargo test            # includes the sanitized Dec 27 golden fixture
+cargo test
 ```
 
-Windows `.exe`: built by GitHub Actions on `windows-latest`
-(`.github/workflows/build.yml`, artifact `eft-hq-windows`). Cross-building
-from Linux needs `gcc-mingw-w64-x86-64`, which this dev VM lacks.
+CI (GitHub Actions) builds and tests on Windows and Linux and publishes
+the rolling `latest` release on every push to `main`. Capture is
+Windows-only; the log pipeline and UI build and run on Linux as well.
 
-## Known limits
+## Known limitations
 
-- Logs carry events, not state: no mid-quest %, kills, loot value, trader
-  standings, skills or stash contents exist in any log file (verified against
-  the parser ecosystem). Quest % stays manual by design.
-- Raid *outcome* (survived/KIA) is not in the logs; snapshot outcomes are
-  `null` unless a future source provides them.
-- PMC vs Scav uses the GameStarting→GameStarted gap heuristic (>3 s = PMC)
-  and is tagged `inferred`; raids without a GameStarting line report `Unknown`.
-- No `network-connection_*.log` sample was available in the reference logs,
-  so that parser is tolerant-by-design and durations primarily come from
-  application start + `userMatchOver` pairing.
-- Insurance *failure* detection is a heuristic (message type 8 whose
-  template/text mentions failure); no failure notice existed in the
-  reference session to verify against.
+- Logs carry **events, not state**: kills, XP, loot value and mid-quest
+  percentages don't exist in any log file. Quest percentages stay manual;
+  raid outcomes (survived / KIA) are not recorded by the game in logs.
+- Daily quest *objectives* never appear in logs, so dailies are tracked as
+  events (trader, timing, status, rewards) rather than full quest cards.
+- Brand-new seasonal quests may appear as unidentified until they're
+  mapped in `season_overrides.json` or the dataset catches up.
+- Capture OCR is best-effort by design — that's what the validation gates
+  and the read log are for.
+
+## Disclaimer
+
+Unofficial fan project. Not affiliated with Battlestate Games.
+*Escape from Tarkov* is a trademark of Battlestate Games. EFT HQ only reads
+log files the game writes and, optionally, pixels of the game window; use
+it at your own discretion.
