@@ -3,7 +3,8 @@
     "61604635c725987e815b1a46",
     "616051e63f96cc089c1cf37f",
     "616052ea3054fc0e2c24ce6e",
-    "628f588ebb558574b2260fe5"
+    "628f588ebb558574b2260fe5",
+    "6180385770bf5a029372b9ab"
   ],
   "quests": {
     "6b082d8218435408c90b9684": {
@@ -98,7 +99,7 @@
       "map": null,
       "min_level": 15,
       "name": "Decapitate the Hydra",
-      "next": null,
+      "next": "full-disclosure",
       "note": "Seasonal case gate (Lv15): UNTAR Ammo Case.",
       "objectives": [
         "Eliminate any 3 bosses"
@@ -183,6 +184,36 @@
         "Flea Market unlocks at 8,000,000 liters community-wide"
       ],
       "trader": "Peacekeeper"
+    },
+    "6b13f16371f5d06a080fb627": {
+      "name": "Decapitate the Hydra",
+      "trader": "Peacekeeper",
+      "map": null,
+      "objectives": [
+        "Locate and neutralize any Boss (0/3)"
+      ],
+      "next": "full-disclosure",
+      "note": "Rewards (video-verified): +35,000 EXP, Euros (1,263), AFAK, Surv12, Interceptor OTV UCP (2). Seasonal case gate (Lv15): UNTAR Ammo Case."
+    },
+    "6b153bb222aeb3a13ef81306": {
+      "name": "In and Out",
+      "trader": "Skier",
+      "map": "Reserve",
+      "objectives": [
+        "Stash an RB-PSP1 or RB-PSV2 key in the lockers between the PSP warehouses on Reserve",
+        "Stash an RB-PSV1 or RB-PSV2 key in the yellow forklift near the PS2 warehouse on Reserve",
+        "Survive and extract from Reserve through the Exit to Woods"
+      ],
+      "next": "full-disclosure",
+      "note": "Rewards (video-verified): +35,000 EXP, Roubles (294,700), HighCom Trooper TFO body armor (MultiCam) (2)."
+    },
+    "full-disclosure": {
+      "name": "Full Disclosure",
+      "trader": null,
+      "map": null,
+      "objectives": [],
+      "next": null,
+      "note": "UNTAR line, after the Hydra / In and Out branch. Objectives unconfirmed."
     }
   },
   "traders": {}
