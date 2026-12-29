@@ -39,11 +39,70 @@ $ProgressPreference = 'SilentlyContinue'
 
 $repo = 'JesseHoskins/eft-hq'
 $assetName = 'eft-hq-windows.zip'
-$protected = @('manual.json', 'cursor.json', 'events.ndjson', 'snapshot.json', 'capture.json')
+$protected = @('manual.json', 'cursor.json', 'events.ndjson', 'snapshot.json', 'capture.json', 'capture.log', 'user_overrides.json', 'quest_candidates.json')
 
 $appDir = $env:EFT_HQ_DIR.TrimEnd('\')
 $versionFile = Join-Path $appDir 'version.txt'
 $exePath = Join-Path $appDir 'eft-hq.exe'
+$logFile = Join-Path $appDir 'eft-hq.log'
+
+function Write-UpdateLog([string]$msg) {
+    try {
+        $ts = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $clean = ($msg -replace '[\r\n\t]+', ' ').Trim()
+        if ($clean.Length -gt 400) { $clean = $clean.Substring(0, 400) }
+        [IO.File]::AppendAllText($logFile, "$ts [update] $clean`r`n", [Text.Encoding]::UTF8)
+    } catch {
+        # Best-effort logging only
+    }
+}
+
+function Move-FileWithRetry([string]$src, [string]$dst) {
+    $lastErr = $null
+    for ($i = 1; $i -le 5; $i++) {
+        try {
+            if (Test-Path -LiteralPath $dst) {
+                Remove-Item -LiteralPath $dst -Force -ErrorAction Stop
+            }
+            Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+            return
+        } catch {
+            $lastErr = $_
+            if ($i -lt 5) {
+                Start-Sleep -Milliseconds (100 * $i)
+            }
+        }
+    }
+    throw $lastErr
+}
+
+function Replace-ExeAtomic([string]$srcExe, [string]$dstExe, [string]$dir) {
+    $tag = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $staged = Join-Path $dir "eft-hq.exe.new.$tag"
+    $backup = Join-Path $dir "eft-hq.exe.old.$tag"
+    Copy-Item -LiteralPath $srcExe -Destination $staged -Force
+    $hadExisting = Test-Path -LiteralPath $dstExe -PathType Leaf
+    if ($hadExisting) {
+        try {
+            Move-Item -LiteralPath $dstExe -Destination $backup -Force -ErrorAction Stop
+        } catch {
+            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+            throw
+        }
+    }
+    try {
+        Move-FileWithRetry -src $staged -dst $dstExe
+    } catch {
+        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+        if ($hadExisting -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
+            Move-Item -LiteralPath $backup -Destination $dstExe -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
+    if ($hadExisting -and (Test-Path -LiteralPath $backup -PathType Leaf)) {
+        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+    }
+}
 
 function ConvertTo-UtcOffset($val) {
     if ($null -eq $val) { return $null }
@@ -167,17 +226,21 @@ try {
             $fs = [IO.File]::Open($exePath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
             $fs.Close()
         } catch [System.IO.IOException] {
+            Write-UpdateLog 'launcher update skipped: exe in use'
             Write-Host "update check skipped: exe in use"
             exit 20
         } catch [System.UnauthorizedAccessException] {
+            Write-UpdateLog 'launcher update skipped: exe in use'
             Write-Host "update check skipped: exe in use"
             exit 20
         }
     }
 
     if ($localShort) {
+        Write-UpdateLog "launcher updating $localShort -> $remoteShort"
         Write-Host "update check: updating $localShort -> $remoteShort"
     } else {
+        Write-UpdateLog "launcher updating to $remoteShort"
         Write-Host "update check: updating to $remoteShort"
     }
 
@@ -201,11 +264,13 @@ try {
         $srcRoot = $exeFound.DirectoryName
 
         try {
-            Copy-Item -LiteralPath $exeFound.FullName -Destination $exePath -Force
+            Replace-ExeAtomic -srcExe $exeFound.FullName -dstExe $exePath -dir $appDir
         } catch [System.IO.IOException] {
+            Write-UpdateLog 'launcher update skipped: exe in use during swap'
             Write-Host "update check skipped: exe in use"
             exit 20
         } catch [System.UnauthorizedAccessException] {
+            Write-UpdateLog 'launcher update skipped: exe in use during swap'
             Write-Host "update check skipped: exe in use"
             exit 20
         }
@@ -242,6 +307,7 @@ try {
             Copy-Item -LiteralPath $srcBat -Destination (Join-Path $appDir 'eft-hq.bat') -Force
         }
 
+        Write-UpdateLog "launcher update ok: $remoteShort"
         exit 10
     } finally {
         if (Test-Path -LiteralPath $tmpDir) {
@@ -251,6 +317,7 @@ try {
 } catch {
     $reason = $_.Exception.Message -replace '[\r\n]+', ' '
     if ($reason.Length -gt 80) { $reason = $reason.Substring(0, 80) }
+    Write-UpdateLog "launcher update skipped: $reason"
     Write-Host "update check skipped: $reason"
     exit 0
 }

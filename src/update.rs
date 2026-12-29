@@ -23,6 +23,7 @@ use crate::timeutil;
 pub const REPO: &str = "JesseHoskins/eft-hq";
 pub const ASSET_NAME: &str = "eft-hq-windows.zip";
 pub const CHANGELOG_FILE: &str = "last-update.txt";
+pub const UPDATE_LOG_FILENAME: &str = "eft-hq.log";
 pub const EXTRACTION_METHOD: &str = "zip crate (pure Rust, deflate)";
 pub const PROTECTED_FILES: &[&str] = &[
     "manual.json",
@@ -125,12 +126,72 @@ impl<G: FnOnce()> RespawnGuard<G> {
             f();
         }
     }
+
+    fn disarm(&mut self) {
+        self.func = None;
+    }
 }
 
 impl<G: FnOnce()> Drop for RespawnGuard<G> {
     fn drop(&mut self) {
         self.run_now();
     }
+}
+
+/// Format a single timestamped update log line for `eft-hq.log`.
+pub fn format_update_log_line(ts_iso: &str, msg: &str) -> String {
+    let cleaned = sanitize_single_line(msg, 400);
+    let body = if cleaned.is_empty() {
+        "event"
+    } else {
+        cleaned.as_str()
+    };
+    format!("{ts_iso} [update] {body}\n")
+}
+
+/// Append a single timestamped update log line to `log_path`.
+pub fn append_update_log_line(log_path: &Path, ts_iso: &str, msg: &str) -> io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = log_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    let line = format_update_log_line(ts_iso, msg);
+    f.write_all(line.as_bytes())?;
+    let _ = f.flush();
+    Ok(())
+}
+
+/// Silently append a timestamped updater event to `<app_dir>\eft-hq.log`.
+/// Never panics and never prints to a console.
+pub fn log_update_event(app_dir: &Path, msg: &str) {
+    let ts = timeutil::iso(timeutil::now());
+    let log_path = app_dir.join(UPDATE_LOG_FILENAME);
+    let _ = append_update_log_line(&log_path, &ts, msg);
+}
+
+fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..5u64 {
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let retryable = matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33))
+                    || e.kind() == io::ErrorKind::PermissionDenied;
+                last_err = Some(e);
+                if !retryable || attempt == 4 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100 * (attempt + 1)));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
 }
 
 fn unique_name(prefix: &str) -> String {
@@ -500,7 +561,7 @@ fn write_file_atomic(dst: &Path, data: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("write {}: {e}", dst.display()));
     }
-    if let Err(e) = fs::rename(&tmp_path, dst) {
+    if let Err(e) = rename_with_retry(&tmp_path, dst) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("rename {}: {e}", dst.display()));
     }
@@ -526,7 +587,7 @@ fn copy_file_atomic(src: &Path, dst: &Path) -> Result<(), String> {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("copy {}: {e}", dst.display()));
     }
-    if let Err(e) = fs::rename(&tmp_path, dst) {
+    if let Err(e) = rename_with_retry(&tmp_path, dst) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("rename {}: {e}", dst.display()));
     }
@@ -627,16 +688,16 @@ fn replace_exe(src_exe: &Path, app_dir: &Path) -> Result<(), String> {
 
     let had_existing = dst_exe.exists();
     if had_existing {
-        if let Err(e) = fs::rename(&dst_exe, &backup) {
+        if let Err(e) = rename_with_retry(&dst_exe, &backup) {
             let _ = fs::remove_file(&staged_new);
             return Err(format!("move existing eft-hq.exe: {e}"));
         }
     }
 
-    if let Err(e) = fs::rename(&staged_new, &dst_exe) {
+    if let Err(e) = rename_with_retry(&staged_new, &dst_exe) {
         let _ = fs::remove_file(&staged_new);
         if had_existing {
-            let _ = fs::rename(&backup, &dst_exe);
+            let _ = rename_with_retry(&backup, &dst_exe);
         }
         return Err(format!("install new eft-hq.exe: {e}"));
     }
@@ -739,18 +800,66 @@ where
     F: FnOnce(),
     G: FnOnce(),
 {
-    match check_and_update_inner(app_dir, stop_child, respawn_child) {
+    match check_and_update_inner(app_dir, stop_child, respawn_child, false) {
         Ok(res) => res,
-        Err(reason) => UpdateCheckResult::Skipped {
-            reason: sanitize_reason(&reason),
-        },
+        Err(reason) => {
+            let clean = sanitize_reason(&reason);
+            log_update_event(app_dir, &format!("update skipped: {clean}"));
+            UpdateCheckResult::Skipped { reason: clean }
+        }
     }
+}
+
+/// Like `check_and_update`, except `respawn_on_failure` is only invoked if
+/// applying the update fails or unwinds. When an update succeeds, the caller
+/// takes responsibility for relaunching onto the new executable (or falling
+/// back to respawning the child if relaunch fails).
+pub fn check_and_update_defer_respawn_on_success<F, G>(
+    app_dir: &Path,
+    stop_child: F,
+    respawn_on_failure: G,
+) -> UpdateCheckResult
+where
+    F: FnOnce(),
+    G: FnOnce(),
+{
+    match check_and_update_inner(app_dir, stop_child, respawn_on_failure, true) {
+        Ok(res) => res,
+        Err(reason) => {
+            let clean = sanitize_reason(&reason);
+            log_update_event(app_dir, &format!("update skipped: {clean}"));
+            UpdateCheckResult::Skipped { reason: clean }
+        }
+    }
+}
+
+fn execute_swap_with_guard<F, G, S>(
+    stop_child: F,
+    respawn_child: G,
+    defer_respawn_on_success: bool,
+    swap_fn: S,
+) -> Result<(), String>
+where
+    F: FnOnce(),
+    G: FnOnce(),
+    S: FnOnce() -> Result<(), String>,
+{
+    stop_child();
+    let mut respawn = RespawnGuard::new(respawn_child);
+    let swap_res = swap_fn();
+    if swap_res.is_ok() && defer_respawn_on_success {
+        respawn.disarm();
+    } else {
+        respawn.run_now();
+    }
+    swap_res
 }
 
 fn check_and_update_inner<F, G>(
     app_dir: &Path,
     stop_child: F,
     respawn_child: G,
+    defer_respawn_on_success: bool,
 ) -> Result<UpdateCheckResult, String>
 where
     F: FnOnce(),
@@ -798,6 +907,15 @@ where
         return Ok(UpdateCheckResult::UpToDate { current });
     }
 
+    log_update_event(
+        app_dir,
+        &format!(
+            "update available: {} -> {}",
+            local_short.as_deref().unwrap_or("unknown"),
+            remote_short
+        ),
+    );
+
     // Download and fully extract/validate BEFORE stopping the running child.
     let zip_bytes = http_get(
         &asset.url,
@@ -813,29 +931,42 @@ where
     let src_root = find_src_root(&tmp.path)
         .ok_or_else(|| "eft-hq.exe missing in archive".to_string())?;
 
-    // Child is now stopped; ensure respawn_child runs even if swapping errors or unwinds.
-    stop_child();
-    let mut respawn = RespawnGuard::new(respawn_child);
-
-    let swap_res = (|| -> Result<(), String> {
-        swap_extracted_dir(&src_root, app_dir)?;
-        if find_file_in_dir_ci(&src_root, "version.txt").is_none() {
-            if let Some(ref sha) = remote_ver.sha {
-                let text = match remote_ver.ts {
-                    Some(ts) => format!("{sha} {}", timeutil::iso(ts)),
-                    None => sha.clone(),
-                };
-                write_file_atomic(&app_dir.join("version.txt"), text.as_bytes())?;
+    // Child is now stopped; ensure respawn_child runs if swapping errors or unwinds
+    // (and always when `defer_respawn_on_success` is false).
+    let swap_res = execute_swap_with_guard(
+        stop_child,
+        respawn_child,
+        defer_respawn_on_success,
+        || -> Result<(), String> {
+            swap_extracted_dir(&src_root, app_dir)?;
+            if find_file_in_dir_ci(&src_root, "version.txt").is_none() {
+                if let Some(ref sha) = remote_ver.sha {
+                    let text = match remote_ver.ts {
+                        Some(ts) => format!("{sha} {}", timeutil::iso(ts)),
+                        None => sha.clone(),
+                    };
+                    write_file_atomic(&app_dir.join("version.txt"), text.as_bytes())?;
+                }
             }
-        }
-        if let Some(ref subject) = changelog_subject {
-            write_file_atomic(&app_dir.join(CHANGELOG_FILE), subject.as_bytes())?;
-        }
-        Ok(())
-    })();
-
-    respawn.run_now();
+            if let Some(ref subject) = changelog_subject {
+                write_file_atomic(&app_dir.join(CHANGELOG_FILE), subject.as_bytes())?;
+            }
+            Ok(())
+        },
+    );
+    if let Err(ref e) = swap_res {
+        log_update_event(app_dir, &format!("update swap failed: {}", sanitize_reason(e)));
+    }
     swap_res?;
+
+    log_update_event(
+        app_dir,
+        &format!(
+            "update swap ok: {} -> {}",
+            local_short.as_deref().unwrap_or("unknown"),
+            remote_short
+        ),
+    );
 
     Ok(UpdateCheckResult::Updated {
         from: local_short,
@@ -1505,5 +1636,70 @@ mod tests {
             fs::read(app_data.join("quest_candidates.json")).unwrap(),
             b"{\"candidates\":[]}"
         );
+    }
+
+    #[test]
+    fn update_log_line_format_and_append() {
+        assert_eq!(
+            format_update_log_line("2026-12-29T19:40:00Z", "swap ok\nline 2"),
+            "2026-12-29T19:40:00Z [update] swap ok line 2\n"
+        );
+        assert_eq!(
+            format_update_log_line("2026-12-29T19:40:00Z", "   "),
+            "2026-12-29T19:40:00Z [update] event\n"
+        );
+        let dir = TempDirGuard::new("eft-hq-upd-log").unwrap();
+        let log_path = dir.path.join(UPDATE_LOG_FILENAME);
+        append_update_log_line(&log_path, "2026-12-29T19:40:00Z", "first").unwrap();
+        append_update_log_line(&log_path, "2026-12-29T19:40:01Z", "second").unwrap();
+        let content = fs::read_to_string(&log_path).unwrap();
+        assert_eq!(
+            content,
+            "2026-12-29T19:40:00Z [update] first\n2026-12-29T19:40:01Z [update] second\n"
+        );
+    }
+
+    #[test]
+    fn execute_swap_with_guard_semantics() {
+        use std::cell::Cell;
+
+        // Non-deferred: always respawns on success and failure.
+        let stopped = Cell::new(false);
+        let respawned = Cell::new(false);
+        let res = execute_swap_with_guard(
+            || stopped.set(true),
+            || respawned.set(true),
+            false,
+            || Ok(()),
+        );
+        assert!(res.is_ok());
+        assert!(stopped.get());
+        assert!(respawned.get());
+
+        // Deferred: does NOT respawn on success (caller relaunches new tray).
+        stopped.set(false);
+        respawned.set(false);
+        let res = execute_swap_with_guard(
+            || stopped.set(true),
+            || respawned.set(true),
+            true,
+            || Ok(()),
+        );
+        assert!(res.is_ok());
+        assert!(stopped.get());
+        assert!(!respawned.get());
+
+        // Deferred: DOES respawn on failure so hub stays running.
+        stopped.set(false);
+        respawned.set(false);
+        let res = execute_swap_with_guard(
+            || stopped.set(true),
+            || respawned.set(true),
+            true,
+            || Err("boom".to_string()),
+        );
+        assert_eq!(res.unwrap_err(), "boom");
+        assert!(stopped.get());
+        assert!(respawned.get());
     }
 }

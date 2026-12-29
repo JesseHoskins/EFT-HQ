@@ -161,4 +161,121 @@ Assert-True ($r4.Output -eq 'update check skipped: offline') "Case 4 output mism
 Assert-True ($r4.Exe -eq 'OLD') "Case 4 exe should not be replaced"
 Write-Host "PASS case 4: API error skips cleanly and prints reason"
 
+# Case 5: All protected files (including capture.log, user_overrides.json, quest_candidates.json) are preserved.
+$appDir5 = Join-Path ([IO.Path]::GetTempPath()) ("eft-hq-test5-" + [Guid]::NewGuid().ToString('N'))
+$fakeZip5 = Join-Path $appDir5 'remote.zip'
+$runDir5 = Join-Path $appDir5 'app'
+$stage5 = Join-Path $appDir5 'stage'
+$harness5 = Join-Path $appDir5 'harness.ps1'
+try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $runDir5 'data') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage5 'data') | Out-Null
+    Set-Content -LiteralPath (Join-Path $runDir5 'eft-hq.exe') -Value 'OLD' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $runDir5 'version.txt') -Value 'd97467a 2026-12-28T18:00:00Z' -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $runDir5 'data\manual.json') -Value '{"player":true}' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $runDir5 'data\capture.log') -Value 'PLAYER_CAP_LOG' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $runDir5 'data\user_overrides.json') -Value '{"uo":"player"}' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $runDir5 'data\quest_candidates.json') -Value '{"cand":"player"}' -Encoding ascii -NoNewline
+
+    Set-Content -LiteralPath (Join-Path $stage5 'eft-hq.exe') -Value 'NEW' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $stage5 'version.txt') -Value 'b1d3c65 2026-12-28T19:25:56Z' -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $stage5 'data\manual.json') -Value '{"seed":true}' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $stage5 'data\capture.log') -Value 'SEED_CAP_LOG' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $stage5 'data\user_overrides.json') -Value '{"uo":"seed"}' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $stage5 'data\quest_candidates.json') -Value '{"cand":"seed"}' -Encoding ascii -NoNewline
+    Compress-Archive -Path (Join-Path $stage5 '*') -DestinationPath $fakeZip5 -Force
+
+    $harnessSrc5 = @"
+`$env:EFT_HQ_DIR = '$($runDir5.Replace("'","''"))'
+`$env:GH_TOKEN = 'test-token'
+`$script:fakeZip = '$($fakeZip5.Replace("'","''"))'
+function Invoke-RestMethod {
+    param(`$Uri, `$Headers, `$TimeoutSec)
+    if (`$Uri -like '*/releases/latest') {
+        return [PSCustomObject]@{
+            tag_name         = 'latest'
+            target_commitish = 'b1d3c65591efc69ccfab63db29ae75c4117cfb7a'
+            published_at     = '2026-12-28T19:26:00Z'
+            assets           = @([PSCustomObject]@{
+                name       = 'eft-hq-windows.zip'
+                url        = 'https://api.github.com/fake/asset'
+                updated_at = '2026-12-28T19:26:00Z'
+            })
+        }
+    }
+    if (`$Uri -like '*/commits/latest') {
+        return [PSCustomObject]@{ sha = 'b1d3c65591efc69ccfab63db29ae75c4117cfb7a' }
+    }
+    throw "unexpected URI: `$Uri"
+}
+function Invoke-WebRequest {
+    param(`$Uri, `$Headers, `$OutFile, `$TimeoutSec, [switch]`$UseBasicParsing)
+    Copy-Item -LiteralPath `$script:fakeZip -Destination `$OutFile -Force
+}
+$ps1Code
+"@
+    Set-Content -LiteralPath $harness5 -Value $harnessSrc5 -Encoding utf8
+    $out5 = & powershell -NoProfile -ExecutionPolicy Bypass -File $harness5 2>&1 | Out-String
+    $code5 = $LASTEXITCODE
+    Assert-True ($code5 -eq 10) "Case 5 expected exit 10, got $code5 ($out5)"
+    Assert-True ([IO.File]::ReadAllText((Join-Path $runDir5 'eft-hq.exe')) -eq 'NEW') "Case 5 exe not updated"
+    Assert-True ([IO.File]::ReadAllText((Join-Path $runDir5 'data\capture.log')) -eq 'PLAYER_CAP_LOG') "Case 5 capture.log overwritten"
+    Assert-True ([IO.File]::ReadAllText((Join-Path $runDir5 'data\user_overrides.json')) -eq '{"uo":"player"}') "Case 5 user_overrides.json overwritten"
+    Assert-True ([IO.File]::ReadAllText((Join-Path $runDir5 'data\quest_candidates.json')) -eq '{"cand":"player"}') "Case 5 quest_candidates.json overwritten"
+    $log5 = [IO.File]::ReadAllText((Join-Path $runDir5 'eft-hq.log'))
+    Assert-True ($log5 -match '\[update\] launcher update ok: b1d3c65') "Case 5 missing update ok log entry: $log5"
+    Write-Host "PASS case 5: all protected files preserved and update logged"
+} finally {
+    Remove-Item -LiteralPath $appDir5 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# Case 6: Locked exe returns exit 20, leaves exe untouched, and logs reason.
+$appDir6 = Join-Path ([IO.Path]::GetTempPath()) ("eft-hq-test6-" + [Guid]::NewGuid().ToString('N'))
+$runDir6 = Join-Path $appDir6 'app'
+$harness6 = Join-Path $appDir6 'harness.ps1'
+$lockHandle = $null
+try {
+    New-Item -ItemType Directory -Force -Path $runDir6 | Out-Null
+    $exe6 = Join-Path $runDir6 'eft-hq.exe'
+    Set-Content -LiteralPath $exe6 -Value 'OLD' -Encoding ascii -NoNewline
+    Set-Content -LiteralPath (Join-Path $runDir6 'version.txt') -Value 'd97467a 2026-12-28T18:00:00Z' -Encoding ascii
+    $lockHandle = [IO.File]::Open($exe6, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+
+    $harnessSrc6 = @"
+`$env:EFT_HQ_DIR = '$($runDir6.Replace("'","''"))'
+`$env:GH_TOKEN = 'test-token'
+function Invoke-RestMethod {
+    param(`$Uri, `$Headers, `$TimeoutSec)
+    if (`$Uri -like '*/releases/latest') {
+        return [PSCustomObject]@{
+            tag_name         = 'latest'
+            target_commitish = 'b1d3c65591efc69ccfab63db29ae75c4117cfb7a'
+            published_at     = '2026-12-28T19:26:00Z'
+            assets           = @([PSCustomObject]@{
+                name       = 'eft-hq-windows.zip'
+                url        = 'https://api.github.com/fake/asset'
+                updated_at = '2026-12-28T19:26:00Z'
+            })
+        }
+    }
+    if (`$Uri -like '*/commits/latest') {
+        return [PSCustomObject]@{ sha = 'b1d3c65591efc69ccfab63db29ae75c4117cfb7a' }
+    }
+    throw "unexpected URI: `$Uri"
+}
+$ps1Code
+"@
+    Set-Content -LiteralPath $harness6 -Value $harnessSrc6 -Encoding utf8
+    $out6 = & powershell -NoProfile -ExecutionPolicy Bypass -File $harness6 2>&1 | Out-String
+    $code6 = $LASTEXITCODE
+    Assert-True ($code6 -eq 20) "Case 6 expected exit 20, got $code6 ($out6)"
+    Assert-True ($out6.Trim() -eq 'update check skipped: exe in use') "Case 6 output mismatch: '$($out6.Trim())'"
+    $log6 = [IO.File]::ReadAllText((Join-Path $runDir6 'eft-hq.log'))
+    Assert-True ($log6 -match '\[update\] launcher update skipped: exe in use') "Case 6 missing log entry: $log6"
+    Write-Host "PASS case 6: locked exe skips with exit 20 and logs reason"
+} finally {
+    if ($lockHandle) { $lockHandle.Close() }
+    Remove-Item -LiteralPath $appDir6 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host "ALL LAUNCHER TESTS PASSED"
