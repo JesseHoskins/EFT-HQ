@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tiny_http::{Header, Method, Response, Server};
 
@@ -85,10 +86,19 @@ pub fn rebuild_snapshot(cfg: &Config) -> Value {
     snap
 }
 
+fn install_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
 fn enrich_snapshot(mut snap: Value, capture: &CaptureController) -> Value {
     if let Value::Object(ref mut map) = snap {
         if let Ok(cap_val) = serde_json::to_value(capture.status()) {
             map.insert("capture".to_string(), cap_val);
+        }
+        if let Some(subject) = install_dir().and_then(|d| crate::update::read_last_update_subject(&d)) {
+            map.insert("last_update".to_string(), json!(subject));
         }
     }
     snap

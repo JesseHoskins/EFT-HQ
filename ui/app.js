@@ -895,9 +895,38 @@ async function patchNeedRep(trader, nextVal) {
 }
 
 // ---------- Rendering ----------
+function renderLastUpdate() {
+  const subject = typeof S?.last_update === "string" ? S.last_update.trim() : "";
+  let el = $("#last-update-line");
+  if (!subject) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "last-update-line";
+    el.style.cssText =
+      "padding:3px 16px;font-size:11px;line-height:1.3;color:var(--faint);background:var(--surf);border-bottom:1px solid var(--line-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+    const errBar = $("#err-bar");
+    const topbar = document.querySelector("header.topbar");
+    if (topbar && topbar.parentNode) {
+      topbar.parentNode.insertBefore(el, errBar || topbar.nextSibling);
+    } else if (errBar && errBar.parentNode) {
+      errBar.parentNode.insertBefore(el, errBar);
+    } else {
+      return;
+    }
+  }
+  const text = `Updated \u2014 ${subject}`;
+  el.textContent = text;
+  el.title = text;
+  el.classList.remove("hidden");
+}
+
 function render() {
   if (!S) return;
   renderTopBar();
+  renderLastUpdate();
   renderHealthChip();
   renderRepToggleBar();
   renderGlobalWatchFor();

@@ -8,3 +8,4 @@ pub mod state;
 pub mod timeutil;
 pub mod tray;
 pub mod update;
+pub mod window;

@@ -11,6 +11,7 @@ tiny_http = "0.12"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.34"
 windows = { version = "0.58", features = [
     "Foundation",
     "Foundation_Collections",
@@ -27,6 +28,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_Com",
     "Win32_System_Console",

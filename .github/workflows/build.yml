@@ -51,12 +51,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ver = (Get-Content dist/version.txt -Raw).Trim()
+          $subject = (git log -1 --format=%s).Trim()
+          $notes = if ($subject) { "$ver`n$subject" } else { $ver }
           gh release view latest | Out-Null
           if ($LASTEXITCODE -eq 0) {
             gh release delete latest --yes --cleanup-tag
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          gh release create latest eft-hq-windows.zip --title "Latest build (main)" --notes "$ver" --target "$env:GITHUB_SHA"
+          gh release create latest eft-hq-windows.zip --title "Latest build (main)" --notes "$notes" --target "$env:GITHUB_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:

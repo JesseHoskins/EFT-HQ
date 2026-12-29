@@ -22,6 +22,7 @@ use crate::timeutil;
 
 pub const REPO: &str = "JesseHoskins/eft-hq";
 pub const ASSET_NAME: &str = "eft-hq-windows.zip";
+pub const CHANGELOG_FILE: &str = "last-update.txt";
 pub const EXTRACTION_METHOD: &str = "zip crate (pure Rust, deflate)";
 pub const PROTECTED_FILES: &[&str] = &[
     "manual.json",
@@ -38,6 +39,7 @@ const API_TIMEOUT_MS: i32 = 5_000;
 const DOWNLOAD_TIMEOUT_MS: i32 = 30_000;
 const MAX_REDIRECTS: usize = 10;
 const MAX_REASON_LEN: usize = 120;
+const MAX_CHANGELOG_LEN: usize = 200;
 const ASSET_NEWER_GRACE_SECS: i64 = 60;
 const MAX_ZIP_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ZIP_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
@@ -154,12 +156,11 @@ pub fn short_sha(sha: &str) -> &str {
     }
 }
 
-/// Strip newlines/control whitespace and truncate a reason string for logs/UI.
-pub fn sanitize_reason(s: &str) -> String {
-    let mut out = String::with_capacity(s.len().min(MAX_REASON_LEN));
+fn sanitize_single_line(s: &str, max_len: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max_len));
     let mut last_was_space = false;
     for ch in s.chars() {
-        let normalized = if ch == '\r' || ch == '\n' || ch == '\t' {
+        let normalized = if ch == '\r' || ch == '\n' || ch == '\t' || ch.is_control() {
             ' '
         } else {
             ch
@@ -175,10 +176,48 @@ pub fn sanitize_reason(s: &str) -> String {
         }
     }
     let trimmed = out.trim();
-    if trimmed.chars().count() <= MAX_REASON_LEN {
+    if trimmed.chars().count() <= max_len {
         trimmed.to_string()
     } else {
-        trimmed.chars().take(MAX_REASON_LEN).collect()
+        trimmed.chars().take(max_len).collect()
+    }
+}
+
+/// Strip newlines/control whitespace and truncate a reason string for logs/UI.
+pub fn sanitize_reason(s: &str) -> String {
+    sanitize_single_line(s, MAX_REASON_LEN)
+}
+
+/// Extract the commit subject line from a GitHub release body.
+///
+/// Skips line 1 (the `<short_sha> <iso8601_utc>` version line), finds the
+/// first non-empty line after it, sanitizes control chars/whitespace, and caps
+/// length cleanly at `MAX_CHANGELOG_LEN` characters.
+pub fn extract_changelog_subject(body: Option<&str>) -> Option<String> {
+    let body = body?;
+    let line = body
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    let cleaned = sanitize_single_line(line, MAX_CHANGELOG_LEN);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Read the last saved update changelog subject from `app_dir/last-update.txt`.
+///
+/// Returns `None` if the file is missing, unreadable, or blank after sanitizing.
+pub fn read_last_update_subject(app_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(app_dir.join(CHANGELOG_FILE)).ok()?;
+    let cleaned = sanitize_single_line(&raw, MAX_CHANGELOG_LEN);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
     }
 }
 
@@ -225,7 +264,8 @@ pub fn parse_utc_ts(s: &str) -> Option<i64> {
 
 /// Parse a `version.txt`-style string (`<sha> [<iso-timestamp>]`).
 pub fn parse_version(raw: &str) -> VersionInfo {
-    let mut parts = raw.split_whitespace();
+    let first_line = raw.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
     let sha = parts
         .next()
         .filter(|tok| is_hex_sha(tok))
@@ -740,6 +780,7 @@ where
         asset.updated_at.as_deref(),
         release.published_at.as_deref(),
     );
+    let changelog_subject = extract_changelog_subject(release.body.as_deref());
 
     let local_short = local_ver.sha.as_deref().map(short_sha).map(str::to_string);
     let remote_short = remote_ver
@@ -784,6 +825,9 @@ where
                 };
                 write_file_atomic(&app_dir.join("version.txt"), text.as_bytes())?;
             }
+        }
+        if let Some(ref subject) = changelog_subject {
+            write_file_atomic(&app_dir.join(CHANGELOG_FILE), subject.as_bytes())?;
         }
         Ok(())
     })();
@@ -1344,5 +1388,79 @@ mod tests {
         assert!(!cleaned.contains("  "));
         assert!(cleaned.starts_with("line1 line2 "));
         assert_eq!(cleaned.chars().count(), MAX_REASON_LEN);
+    }
+
+    #[test]
+    fn extract_changelog_subject_cases() {
+        // LF two-line body
+        assert_eq!(
+            extract_changelog_subject(Some("a4e56f4 2026-12-28T20:10:00Z\nfeat: add changelog line")),
+            Some("feat: add changelog line".to_string())
+        );
+        // CRLF two-line body
+        assert_eq!(
+            extract_changelog_subject(Some("a4e56f4 2026-12-28T20:10:00Z\r\nfix: handle crlf")),
+            Some("fix: handle crlf".to_string())
+        );
+        // Single-line body
+        assert_eq!(
+            extract_changelog_subject(Some("a4e56f4 2026-12-28T20:10:00Z")),
+            None
+        );
+        // Empty / None body
+        assert_eq!(extract_changelog_subject(None), None);
+        assert_eq!(extract_changelog_subject(Some("")), None);
+        assert_eq!(extract_changelog_subject(Some("   \r\n   \n")), None);
+        // Blank line 2, text on line 3
+        assert_eq!(
+            extract_changelog_subject(Some("a4e56f4 2026-12-28T20:10:00Z\n\n  third line  ")),
+            Some("third line".to_string())
+        );
+        // Long / whitespace-heavy subject
+        let long_subj = format!("prefix\t\t  {}", "y".repeat(250));
+        let body = format!("a4e56f4 2026-12-28T20:10:00Z\n{long_subj}");
+        let extracted = extract_changelog_subject(Some(&body)).unwrap();
+        assert!(extracted.starts_with("prefix "));
+        assert!(!extracted.contains('\t'));
+        assert!(!extracted.contains("  "));
+        assert_eq!(extracted.chars().count(), MAX_CHANGELOG_LEN);
+    }
+
+    #[test]
+    fn parse_version_two_line_body() {
+        let v = parse_version("a4e56f4 2026-12-28T20:10:00Z\nfeat: changelog");
+        assert_eq!(v.sha.as_deref(), Some("a4e56f4"));
+        assert_eq!(v.ts, timeutil::parse_iso("2026-12-28T20:10:00Z"));
+
+        let v_sha_only = parse_version("a4e56f4\n2026-12-28T20:10:00Z");
+        assert_eq!(v_sha_only.sha.as_deref(), Some("a4e56f4"));
+        assert_eq!(v_sha_only.ts, None);
+    }
+
+    #[test]
+    fn read_last_update_subject_lifecycle() {
+        let dir = TempDirGuard::new("eft-hq-changelog").unwrap();
+        let app_dir = &dir.path;
+        assert_eq!(read_last_update_subject(app_dir), None);
+
+        write_file_atomic(&app_dir.join(CHANGELOG_FILE), b"   \n\t  ").unwrap();
+        assert_eq!(read_last_update_subject(app_dir), None);
+
+        write_file_atomic(&app_dir.join(CHANGELOG_FILE), b"feat: first update\n").unwrap();
+        assert_eq!(
+            read_last_update_subject(app_dir),
+            Some("feat: first update".to_string())
+        );
+
+        write_file_atomic(&app_dir.join(CHANGELOG_FILE), b"fix: second update").unwrap();
+        assert_eq!(
+            read_last_update_subject(app_dir),
+            Some("fix: second update".to_string())
+        );
+    }
+
+    #[test]
+    fn changelog_file_not_protected() {
+        assert!(!PROTECTED_FILES.iter().any(|p| p.eq_ignore_ascii_case(CHANGELOG_FILE)));
     }
 }

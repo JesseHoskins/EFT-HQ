@@ -1,8 +1,9 @@
-//! Windows system tray host for eft-hq (v1.8).
+//! Windows system tray host for eft-hq.
 //!
 //! Manages a hidden `serve` child process (zero console windows), single-instance
-//! mutex, custom tray icon, context menu, optional HKCU autostart (OFF by default),
-//! first-run EFT logs folder detection/picker, and startup/manual auto-updates.
+//! mutex, custom tray icon, context menu, native WebView2 app window (with
+//! browser fallback), optional HKCU autostart (OFF by default), first-run EFT
+//! logs folder detection/picker, and startup/manual auto-updates.
 
 use crate::state::Config;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ pub fn run(cfg: Config, config_path: PathBuf) -> Result<(), String> {
 mod win {
     use crate::state::{self, Config};
     use crate::update::{self, UpdateCheckResult};
+    use crate::window;
     use serde_json::{json, Map, Value};
     use std::fs;
     use std::io::{Read, Write};
@@ -52,14 +54,14 @@ mod win {
         NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, SIGDN_FILESYSPATH,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-        GetSystemMetrics, LoadIconW, PostMessageW, PostQuitMessage, RegisterWindowMessageW,
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+        DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
+        GetSystemMetrics, PostMessageW, PostQuitMessage, RegisterWindowMessageW,
         SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu, TranslateMessage, HCURSOR, HICON,
-        IDI_APPLICATION, LR_DEFAULTCOLOR, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR,
-        MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
-        TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-        WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDPROC, WS_OVERLAPPED,
+        MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+        SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
+        WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP,
+        WNDPROC, WS_OVERLAPPED,
     };
 
     // Thin Win32 shims for APIs gated behind optional `windows` features
@@ -104,6 +106,12 @@ mod win {
     const WM_TRAYICON: u32 = WM_APP + 1;
     const WM_BALLOON: u32 = WM_APP + 2;
     const WM_TOOLTIP: u32 = WM_APP + 3;
+    const WM_OPEN_WINDOW: u32 = WM_APP + 4;
+    const WM_RELOAD_WINDOW: u32 = WM_APP + 5;
+
+    const OPEN_HUB_MSG_NAME: &str = "EftHqOpenHub";
+    const TRAY_WINDOW_CLASS: &str = "EftHqTrayWindow";
+    const HUB_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
     const TOOLTIP_DEFAULT: &str = "EFT HQ";
     const TOOLTIP_UPDATE_UNAVAILABLE: &str = "EFT HQ — update check unavailable";
@@ -114,10 +122,22 @@ mod win {
     const IDM_CHECK_UPDATES: usize = 1004;
     const IDM_AUTOSTART: usize = 1005;
     const IDM_QUIT: usize = 1006;
+    const IDM_OPEN_BROWSER: usize = 1007;
 
     const ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
 
     static TRAY_STATE: Mutex<Option<Arc<TrayState>>> = Mutex::new(None);
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
 
     struct HandleGuard(HANDLE);
     impl Drop for HandleGuard {
@@ -139,13 +159,16 @@ mod win {
         hwnd: isize,
         icon_handle: isize,
         wm_taskbar_created: u32,
+        wm_open_hub: u32,
         exe_path: PathBuf,
         app_dir: PathBuf,
         config_path: PathBuf,
+        config_file_lock: Arc<Mutex<()>>,
         port: u16,
         cfg: Mutex<Config>,
         child: Mutex<Option<Child>>,
         child_op_lock: Mutex<()>,
+        opening_hub: AtomicBool,
         updating: AtomicBool,
         quitting: AtomicBool,
         pending_balloon: Mutex<Option<(String, String, bool)>>,
@@ -153,6 +176,112 @@ mod win {
     }
 
     impl TrayState {
+        fn is_child_running(&self) -> bool {
+            let Ok(mut guard) = self.child.lock() else {
+                return false;
+            };
+            let Some(child) = guard.as_mut() else {
+                return false;
+            };
+            matches!(child.try_wait(), Ok(None))
+        }
+
+        fn wait_for_hub(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if self.quitting.load(Ordering::SeqCst) {
+                    return false;
+                }
+                if http_get_capture(self.port, Duration::from_millis(350)).is_ok() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            false
+        }
+
+        fn schedule_reload_if_visible(self: &Arc<Self>) {
+            if self.quitting.load(Ordering::SeqCst) || !window::is_visible() {
+                return;
+            }
+            let s = Arc::clone(self);
+            std::thread::spawn(move || {
+                if !s.wait_for_hub(HUB_READY_TIMEOUT) {
+                    return;
+                }
+                if s.quitting.load(Ordering::SeqCst) || !window::is_visible() {
+                    return;
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(s.hwnd as *mut _),
+                        WM_RELOAD_WINDOW,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+        }
+
+        fn request_open_hub(self: &Arc<Self>) {
+            if self.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            if self
+                .opening_hub
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                if window::is_visible() {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(self.hwnd as *mut _),
+                            WM_OPEN_WINDOW,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                return;
+            }
+            let s = Arc::clone(self);
+            std::thread::spawn(move || {
+                let _flag = FlagGuard(&s.opening_hub);
+                if s.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                let child_up = s.is_child_running();
+                let http_up = http_get_capture(s.port, Duration::from_millis(250)).is_ok();
+                if !child_up || !http_up {
+                    let spawn_err = {
+                        let _op = s.child_op_lock.lock();
+                        if s.quitting.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if !s.is_child_running() {
+                            s.spawn_child().err()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(e) = spawn_err {
+                        s.queue_balloon("EFT HQ", &format!("Failed to start hub: {}", e), true);
+                    } else {
+                        let _ = s.wait_for_hub(HUB_READY_TIMEOUT);
+                    }
+                }
+                if !s.quitting.load(Ordering::SeqCst) {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(s.hwnd as *mut _),
+                            WM_OPEN_WINDOW,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            });
+        }
         fn spawn_child(&self) -> Result<(), String> {
             let cfg = self
                 .cfg
@@ -212,13 +341,16 @@ mod win {
             }
         }
 
-        fn restart_child(&self) {
-            let _op = self.child_op_lock.lock();
-            if self.quitting.load(Ordering::SeqCst) {
-                return;
+        fn restart_child(self: &Arc<Self>) {
+            {
+                let _op = self.child_op_lock.lock();
+                if self.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                self.stop_child();
+                self.respawn_child();
             }
-            self.stop_child();
-            self.respawn_child();
+            self.schedule_reload_if_visible();
         }
 
         fn queue_balloon(&self, title: &str, body: &str, is_error: bool) {
@@ -255,7 +387,7 @@ mod win {
             }
         }
 
-        fn run_update_check(&self, manual: bool) {
+        fn run_update_check(self: &Arc<Self>, manual: bool) {
             if self
                 .updating
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -264,15 +396,20 @@ mod win {
                 return;
             }
             let _flag = FlagGuard(&self.updating);
-            let _op = self.child_op_lock.lock();
-            if self.quitting.load(Ordering::SeqCst) {
-                return;
+            let res = {
+                let _op = self.child_op_lock.lock();
+                if self.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                update::check_and_update(
+                    &self.app_dir,
+                    || self.stop_child(),
+                    || self.respawn_child(),
+                )
+            };
+            if matches!(res, UpdateCheckResult::Updated { .. }) {
+                self.schedule_reload_if_visible();
             }
-            let res = update::check_and_update(
-                &self.app_dir,
-                || self.stop_child(),
-                || self.respawn_child(),
-            );
             let (tooltip, balloon) = format_update_outcome(&res, manual);
             self.set_tooltip(tooltip);
             if let Some((title, body)) = balloon {
@@ -295,6 +432,7 @@ mod win {
                 let path = default_logs.to_path_buf();
                 let cur_cfg = self.cfg.lock().ok().map(|c| c.clone());
                 if let Some(cfg) = cur_cfg {
+                    let _guard = self.config_file_lock.lock();
                     let _ = update_config_file(&self.config_path, &cfg, Some(&path), None);
                 }
                 if let Ok(mut c) = self.cfg.lock() {
@@ -319,6 +457,7 @@ mod win {
                 }
                 let cur_cfg = state.cfg.lock().ok().map(|c| c.clone());
                 if let Some(cfg) = cur_cfg {
+                    let _guard = state.config_file_lock.lock();
                     let _ = update_config_file(
                         &state.config_path,
                         &cfg,
@@ -370,74 +509,8 @@ mod win {
         unsafe {
             let target_w = GetSystemMetrics(SM_CXSMICON).max(16);
             let target_h = GetSystemMetrics(SM_CYSMICON).max(16);
-            if let Some(slice) = select_ico_image(ICON_BYTES, target_w) {
-                if let Ok(icon) = CreateIconFromResourceEx(
-                    slice,
-                    true,
-                    0x0003_0000,
-                    target_w,
-                    target_h,
-                    LR_DEFAULTCOLOR,
-                ) {
-                    if !icon.is_invalid() {
-                        return Some(icon);
-                    }
-                }
-            }
-            LoadIconW(None, IDI_APPLICATION).ok()
+            window::load_icon_from_bytes(ICON_BYTES, target_w, target_h)
         }
-    }
-
-    /// Parses a raw `.ico` file directory (`ICONDIR` + `ICONDIRENTRY[]`) and
-    /// returns the byte slice of the best matching image entry for `target_w`.
-    fn select_ico_image(ico: &[u8], target_w: i32) -> Option<&[u8]> {
-        if ico.len() < 6 {
-            return None;
-        }
-        let reserved = u16::from_le_bytes([ico[0], ico[1]]);
-        let icon_type = u16::from_le_bytes([ico[2], ico[3]]);
-        let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
-        if reserved != 0 || icon_type != 1 || count == 0 {
-            return None;
-        }
-        let mut best: Option<(i32, bool, &[u8])> = None;
-        for idx in 0..count {
-            let entry_off = 6usize.checked_add(idx.checked_mul(16)?)?;
-            let entry_end = entry_off.checked_add(16)?;
-            if entry_end > ico.len() {
-                break;
-            }
-            let raw_w = ico[entry_off] as i32;
-            let w = if raw_w == 0 { 256 } else { raw_w };
-            let size = u32::from_le_bytes([
-                ico[entry_off + 8],
-                ico[entry_off + 9],
-                ico[entry_off + 10],
-                ico[entry_off + 11],
-            ]) as usize;
-            let offset = u32::from_le_bytes([
-                ico[entry_off + 12],
-                ico[entry_off + 13],
-                ico[entry_off + 14],
-                ico[entry_off + 15],
-            ]) as usize;
-            let end = offset.checked_add(size)?;
-            if size == 0 || end > ico.len() {
-                continue;
-            }
-            let diff = (w - target_w).abs();
-            let larger_or_eq = w >= target_w;
-            let replace = match best {
-                None => true,
-                Some((best_diff, best_ge, _)) => {
-                    diff < best_diff || (diff == best_diff && larger_or_eq && !best_ge)
-                }
-            };
-            if replace {
-                best = Some((diff, larger_or_eq, &ico[offset..end]));
-            }
-        }
-        best.map(|(_, _, slice)| slice)
     }
 
     fn base_nid(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -799,6 +872,7 @@ mod win {
             };
             let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN_HUB, w!("Open hub"));
             let _ = SetMenuDefaultItem(menu, IDM_OPEN_HUB as u32, 0);
+            let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN_BROWSER, w!("Open in browser"));
             let _ = AppendMenuW(menu, MF_STRING, IDM_REFRESH, w!("Refresh"));
             let cap_flags = MF_STRING | if capture_on { MF_CHECKED } else { MF_UNCHECKED };
             let _ = AppendMenuW(menu, cap_flags, IDM_CAPTURE, w!("Capture"));
@@ -828,7 +902,8 @@ mod win {
 
     fn handle_command(hwnd: HWND, id: usize, state: &Arc<TrayState>) {
         match id {
-            IDM_OPEN_HUB => open_browser(state.port),
+            IDM_OPEN_HUB => state.request_open_hub(),
+            IDM_OPEN_BROWSER => open_browser(state.port),
             IDM_REFRESH => {
                 let port = state.port;
                 std::thread::spawn(move || {
@@ -854,6 +929,7 @@ mod win {
             }
             IDM_QUIT => {
                 state.quitting.store(true, Ordering::SeqCst);
+                window::destroy();
                 remove_tray_icon(hwnd);
                 {
                     let _op = state.child_op_lock.lock();
@@ -883,14 +959,35 @@ mod win {
                 }
                 return LRESULT(0);
             }
+            if state.wm_open_hub != 0 && msg == state.wm_open_hub {
+                state.request_open_hub();
+                return LRESULT(0);
+            }
             match msg {
                 WM_TRAYICON => {
                     let ev = (lparam.0 & 0xFFFF) as u32;
                     match ev {
-                        WM_LBUTTONDBLCLK => open_browser(state.port),
+                        WM_LBUTTONDBLCLK => state.request_open_hub(),
                         WM_RBUTTONUP | WM_CONTEXTMENU => show_context_menu(hwnd, &state),
                         _ => {}
                     }
+                    return LRESULT(0);
+                }
+                WM_OPEN_WINDOW => {
+                    if let Some(cfg) = state.cfg.lock().ok().map(|c| c.clone()) {
+                        window::open_or_focus(
+                            state.port,
+                            &state.app_dir,
+                            &state.config_path,
+                            &cfg,
+                            Arc::clone(&state.config_file_lock),
+                            Arc::new(open_browser),
+                        );
+                    }
+                    return LRESULT(0);
+                }
+                WM_RELOAD_WINDOW => {
+                    window::reload();
                     return LRESULT(0);
                 }
                 WM_BALLOON => {
@@ -935,7 +1032,10 @@ mod win {
             .unwrap_or_else(|| PathBuf::from("."));
         let port = cfg.port;
 
-        // Single-instance guard: if another tray instance is running, open the hub and exit.
+        // Single-instance guard: if another tray instance is running, notify it
+        // to open the hub window (falling back to the browser if not found) and exit.
+        let open_hub_msg_name = to_wide(OPEN_HUB_MSG_NAME);
+        let wm_open_hub = unsafe { RegisterWindowMessageW(PCWSTR(open_hub_msg_name.as_ptr())) };
         let mutex_name = to_wide(MUTEX_NAME);
         let mutex_handle = unsafe {
             CreateMutexW(core::ptr::null(), 0, PCWSTR(mutex_name.as_ptr()))
@@ -946,9 +1046,24 @@ mod win {
         let already_exists = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
         let _mutex_guard = HandleGuard(mutex_handle);
         if already_exists {
-            open_browser(port);
+            let class_w = to_wide(TRAY_WINDOW_CLASS);
+            let notified = unsafe {
+                match FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) {
+                    Ok(existing) if !existing.is_invalid() && wm_open_hub != 0 => {
+                        PostMessageW(existing, wm_open_hub, WPARAM(0), LPARAM(0)).is_ok()
+                    }
+                    _ => false,
+                }
+            };
+            if !notified {
+                open_browser(port);
+            }
             return Ok(());
         }
+
+        // Initialize STA COM on the tray UI thread before creating WebView2.
+        let co_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let _com_guard = ComGuard(co_hr.is_ok());
 
         update::cleanup_old_exe(&app_dir);
 
@@ -995,13 +1110,16 @@ mod win {
             hwnd: hwnd.0 as isize,
             icon_handle: icon.0 as isize,
             wm_taskbar_created,
+            wm_open_hub,
             exe_path,
             app_dir,
             config_path,
+            config_file_lock: Arc::new(Mutex::new(())),
             port,
             cfg: Mutex::new(cfg),
             child: Mutex::new(None),
             child_op_lock: Mutex::new(()),
+            opening_hub: AtomicBool::new(false),
             updating: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             pending_balloon: Mutex::new(None),
@@ -1025,15 +1143,8 @@ mod win {
         let bg = Arc::clone(&state);
         std::thread::spawn(move || {
             bg.handle_first_run_logs();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
-                if bg.quitting.load(Ordering::SeqCst) {
-                    return;
-                }
-                if http_get_capture(bg.port, Duration::from_millis(350)).is_ok() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(150));
+            if !bg.wait_for_hub(HUB_READY_TIMEOUT) && bg.quitting.load(Ordering::SeqCst) {
+                return;
             }
             if !bg.quitting.load(Ordering::SeqCst) {
                 bg.run_update_check(false);
@@ -1050,7 +1161,9 @@ mod win {
         }
 
         // Ensure cleanup on exit regardless of how the loop terminated.
+        // Destroy WebView2 window before `_com_guard` calls CoUninitialize.
         state.quitting.store(true, Ordering::SeqCst);
+        window::destroy();
         remove_tray_icon(hwnd);
         {
             let _op = state.child_op_lock.lock();
