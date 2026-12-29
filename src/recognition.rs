@@ -1422,8 +1422,8 @@ fn normalize_numeric_char(c: char) -> char {
     match c {
         'Ø' | 'ø' | 'O' | 'o' | 'Q' | 'D' | 'Θ' | 'θ' => '0',
         'l' | 'I' | '|' => '1',
-        // Tarkov's flat-bottomed '9' occasionally OCRs as lowercase 'q' in rep crops (e.g. "øqø" -> "090").
-        'q' => '9',
+        // Tarkov's flat-bottomed '9' occasionally OCRs as lowercase 'q' or 'g' in rep crops (e.g. "øqø", "ø.gø" -> "0.90").
+        'q' | 'g' => '9',
         ',' => '.',
         _ => c,
     }
@@ -2936,6 +2936,7 @@ fn recognize_bgra_with_engine(
             let mut lls_count = 0usize;
 
             // 1. LL badge classification + padlock check + collect rep crops for single-pass OCR.
+            let mut rep_rects: Vec<Rect> = Vec::with_capacity(TRADERS.len());
             let mut rep_crops: Vec<(Vec<u8>, u32, u32)> = Vec::with_capacity(TRADERS.len());
             let mut rep_row_trader_idx: Vec<usize> = Vec::with_capacity(TRADERS.len());
 
@@ -2963,8 +2964,12 @@ fn recognize_bgra_with_engine(
                         w: (68.0 * s).round().max(16.0) as u32,
                         h: (24.0 * s).round().max(10.0) as u32,
                     };
-                    let crop = preprocess_crop_for_ocr(bgra, width, height, rep_rect, 2, 4, 55, 185);
+                    // Contrast window (48, 158) keeps anti-aliased edges and inner loops of '8'/'9'
+                    // intact on dark unselected trader cards (bg~10..15); previously (55, 185) caused
+                    // WinRT OCR to drop Therapist's 0.80 ~94% of the time and misread Prapor's 0.90.
+                    let crop = preprocess_crop_for_ocr(bgra, width, height, rep_rect, 2, 4, 48, 158);
                     if crop.1 > 0 && crop.2 > 0 {
+                        rep_rects.push(rep_rect);
                         rep_crops.push(crop);
                         rep_row_trader_idx.push(i);
                     }
@@ -2979,11 +2984,20 @@ fn recognize_bgra_with_engine(
             }
 
             // 2. Single-pass WinRT OCR on stacked rep crops, mapped back to traders by Y coordinate.
+            //    If any unlocked trader still fails to parse, retry ONLY those missed crops once
+            //    with the legacy (55, 185) stretch window so normal frames incur zero extra OCR work.
             let mut reps_count = 0usize;
             if !rep_crops.is_empty() {
                 let gap = 16u32;
-                let (canvas, cw, ch, row_stride) = stack_crops_vertically(&rep_crops, gap);
-                if cw > 0 && ch > 0 {
+                let run_rep_pass = |crops: &[(Vec<u8>, u32, u32)],
+                                    trader_indices: &[usize],
+                                    traders: &mut [TraderReading],
+                                    reps_count: &mut usize|
+                 -> Result<(), RecognizeError> {
+                    let (canvas, cw, ch, row_stride) = stack_crops_vertically(crops, gap);
+                    if cw == 0 || ch == 0 {
+                        return Ok(());
+                    }
                     let lines = engine
                         .recognize_bgra_lines(&canvas, cw, ch)
                         .map_err(RecognizeError::worker)?;
@@ -2993,17 +3007,34 @@ fn recognize_bgra_with_engine(
                             continue;
                         }
                         let slot = (rel_y / row_stride as f32).floor() as usize;
-                        if slot < rep_row_trader_idx.len() {
-                            let ti = rep_row_trader_idx[slot];
-                            let parsed_rep = parse_rep_token(&line.text);
-                            if let Some(v) = parsed_rep {
-                                if traders[ti].rep.is_none() {
+                        if slot < trader_indices.len() {
+                            let ti = trader_indices[slot];
+                            if traders[ti].rep.is_none() {
+                                if let Some(v) = parse_rep_token(&line.text) {
                                     traders[ti].rep = Some(v);
-                                    reps_count += 1;
+                                    *reps_count += 1;
                                 }
                             }
                         }
                     }
+                    Ok(())
+                };
+
+                run_rep_pass(&rep_crops, &rep_row_trader_idx, &mut traders, &mut reps_count)?;
+
+                let mut fb_crops = Vec::new();
+                let mut fb_indices = Vec::new();
+                for (&rect, &ti) in rep_rects.iter().zip(rep_row_trader_idx.iter()) {
+                    if traders[ti].rep.is_none() {
+                        let crop = preprocess_crop_for_ocr(bgra, width, height, rect, 2, 4, 55, 185);
+                        if crop.1 > 0 && crop.2 > 0 {
+                            fb_crops.push(crop);
+                            fb_indices.push(ti);
+                        }
+                    }
+                }
+                if !fb_crops.is_empty() {
+                    run_rep_pass(&fb_crops, &fb_indices, &mut traders, &mut reps_count)?;
                 }
             }
 
@@ -4944,8 +4975,13 @@ mod tests {
     fn parse_rep_handles_slashed_zeros_and_bounds() {
         assert_eq!(parse_rep_token("0.70"), Some(0.70));
         assert_eq!(parse_rep_token("ø.7ø"), Some(0.70));
+        assert_eq!(parse_rep_token("0.80"), Some(0.80));
+        assert_eq!(parse_rep_token("Ø.8Ø"), Some(0.80)); // live Therapist 0.80 with calibrated (48, 158) stretch
+        assert_eq!(parse_rep_token("Ø8Ø"), Some(0.80));
         assert_eq!(parse_rep_token("øqø"), Some(0.90)); // live Prapor 0.90 misread
         assert_eq!(parse_rep_token("0.q0"), Some(0.90));
+        assert_eq!(parse_rep_token("ø.gø"), Some(0.90)); // Prapor 0.90 with calibrated (48, 158) stretch
+        assert_eq!(parse_rep_token("øgø"), Some(0.90));
         assert_eq!(parse_rep_token("Ø.SØ"), None); // ambiguous S should not be guessed as 6/5
         assert_eq!(parse_rep_token("0,60"), Some(0.60));
         assert_eq!(parse_rep_token("O.40"), Some(0.40));
@@ -4956,6 +4992,32 @@ mod tests {
         assert_eq!(parse_rep_token("99.0"), None);
         assert_eq!(parse_rep_token("—"), None);
         assert_eq!(parse_rep_token(""), None);
+    }
+
+    #[test]
+    fn preprocess_crop_dark_rep_window_preserves_mid_tones_better_than_legacy() {
+        // An anti-aliased edge pixel at luma=52 on dark unselected card bg=10
+        // and a curve pixel at luma=160 should stay clearly visible / solid ink
+        // under the calibrated (48, 158) rep stretch window.
+        let (w, h) = (4u32, 2u32);
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let lums = [10u8, 10, 52, 160, 10, 10, 120, 200];
+        for (i, &lum) in lums.iter().enumerate() {
+            bgra[i * 4] = lum;
+            bgra[i * 4 + 1] = lum;
+            bgra[i * 4 + 2] = lum;
+            bgra[i * 4 + 3] = 255;
+        }
+        let rect = Rect { x: 0, y: 0, w, h };
+        let (cal, cw, ch) = preprocess_crop_for_ocr(&bgra, w, h, rect, 1, 0, 48, 158);
+        let (old, _, _) = preprocess_crop_for_ocr(&bgra, w, h, rect, 1, 0, 55, 185);
+        assert_eq!((cw, ch), (4, 2));
+        // luma=52: clipped to pure white (255) under old (55, 185), retained (<255) under (48, 158).
+        assert_eq!(old[2 * 4], 255);
+        assert!(cal[2 * 4] < 255);
+        // luma=160: solid ink (0) under (48, 158), washed out gray (>0) under old (55, 185).
+        assert_eq!(cal[3 * 4], 0);
+        assert!(old[3 * 4] > 40);
     }
 
     #[test]
