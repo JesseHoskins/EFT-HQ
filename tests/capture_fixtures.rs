@@ -411,21 +411,73 @@ mod fixture_tests {
         );
     }
 
-    fn build_synthetic_hideout_frame(station: &str, level_text: &str) -> (u32, u32, Vec<u8>) {
+    fn build_synthetic_hideout_frame(station: &str, badge_text: &str, footer_text: &str) -> (u32, u32, Vec<u8>) {
         let (w, h) = (1920u32, 1080u32);
         let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
         // Dim hideout 3D viewport background
-        fill_rect_bgra(&mut bgra, w, h, 0, 0, w, h, 36, 34, 30);
-        // Dark top chrome and bottom toolbar
-        fill_rect_bgra(&mut bgra, w, h, 0, 0, w, 56, 18, 22, 26);
-        fill_rect_bgra(&mut bgra, w, h, 0, 972, w, h, 16, 20, 24);
-        // Left-side dark-slate station detail panel
-        fill_rect_bgra(&mut bgra, w, h, 38, 108, 768, 820, 24, 32, 42);
-        fill_rect_bgra(&mut bgra, w, h, 46, 116, 760, 340, 32, 42, 54);
-        // Station title inside title_rect (x=0.02..0.42, y=0.10..0.22 => y=108..237)
-        draw_text_5x7(&mut bgra, w, h, 76, 152, 5, station, 235, 238, 242);
-        // Level text inside level_rect (x=0.02..0.42, y=0.20..0.34 => y=216..367)
-        draw_text_5x7(&mut bgra, w, h, 76, 256, 5, level_text, 230, 234, 240);
+        fill_rect_bgra(&mut bgra, w, h, 0, 0, w, h, 16, 15, 11);
+        // Dark neutral top chrome bar
+        fill_rect_bgra(&mut bgra, w, h, 0, 0, w, 58, 22, 20, 15);
+        // Top-left HIDEOUT hexagon emblem + title anchor
+        fill_rect_bgra(&mut bgra, w, h, 20, 22, 62, 82, 220, 215, 200);
+        fill_rect_bgra(&mut bgra, w, h, 76, 40, 195, 66, 215, 210, 195);
+        // Bottom station-cards strip
+        fill_rect_bgra(&mut bgra, w, h, 0, 960, w, 1044, 24, 22, 18);
+        for i in 0..6 {
+            let x = 120 + i * 280;
+            fill_rect_bgra(&mut bgra, w, h, x, 982, x + 110, 1004, 210, 205, 195);
+            fill_rect_bgra(&mut bgra, w, h, x + 10, 1012, x + 80, 1026, 155, 150, 140);
+        }
+        // Bottom nav bar: inactive MAIN MENU, bright HIDEOUT, inactive CHARACTER
+        fill_rect_bgra(&mut bgra, w, h, 10, 1046, 140, 1078, 36, 36, 33);
+        fill_rect_bgra(&mut bgra, w, h, 154, 1046, 268, 1078, 128, 126, 116);
+        fill_rect_bgra(&mut bgra, w, h, 786, 1046, 940, 1078, 36, 36, 33);
+        // Right-side EFT station detail panel (matching real 2558x1439 normalized geometry)
+        let (px0, py0, px1, py1) = (952u32, 82u32, 1898u32, 928u32);
+        fill_rect_bgra(&mut bgra, w, h, px0, py0, px1, py1, 12, 12, 12);
+        fill_rect_bgra(&mut bgra, w, h, px0 + 1, py0 + 1, px1, py0 + 142, 28, 28, 28);
+        // 1px neutral-gray outer border (matching real EFT panel border lum=92)
+        fill_rect_bgra(&mut bgra, w, h, px0, py0, px1 + 1, py0 + 1, 92, 92, 92);
+        fill_rect_bgra(&mut bgra, w, h, px0, py1, px1 + 1, py1 + 1, 92, 92, 92);
+        fill_rect_bgra(&mut bgra, w, h, px0, py0, px0 + 1, py1 + 1, 92, 92, 92);
+        fill_rect_bgra(&mut bgra, w, h, px1, py0, px1 + 1, py1 + 1, 92, 92, 92);
+        // Red close X button at top-right of panel header
+        fill_rect_bgra(&mut bgra, w, h, px1 - 26, py0 + 8, px1 - 10, py0 + 24, 120, 32, 32);
+        // Station title inside header title_rect (x=px0+0.112*pw, y=py0+0.025*pw)
+        draw_text_5x7(&mut bgra, w, h, px0 + 124, py0 + 48, 5, station, 235, 238, 242);
+        // Icon badge numeral inside badge_rect (x=px0+0.055*pw..0.109*pw, y=py0+0.076*pw..0.118*pw).
+        // Use unslashed '0' matching EFT's actual badge font (the 5x7 test font slashes '0').
+        let mut bx = px0 + 62;
+        let by = py0 + 82;
+        for ch in badge_text.chars() {
+            let rows = if ch == '0' {
+                [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]
+            } else {
+                glyph_5x7(ch)
+            };
+            let sc = 3u32;
+            for (ry, &bits) in rows.iter().enumerate() {
+                for rx in 0..5u32 {
+                    if (bits >> (4 - rx)) & 1 == 1 {
+                        fill_rect_bgra(
+                            &mut bgra,
+                            w,
+                            h,
+                            bx + rx * sc,
+                            by + ry as u32 * sc,
+                            bx + (rx + 1) * sc,
+                            by + (ry as u32 + 1) * sc,
+                            235,
+                            238,
+                            242,
+                        );
+                    }
+                }
+            }
+            bx += 6 * sc;
+        }
+        // Decoy footer "LEVEL N" (viewed/next tab — MUST NEVER be recorded!)
+        draw_text_5x7(&mut bgra, w, h, px0 + 360, py1 - 40, 4, footer_text, 230, 234, 240);
         (w, h, bgra)
     }
 
@@ -439,11 +491,12 @@ mod fixture_tests {
         };
         use eft_hq::state;
 
-        let (hw, hh, hbgra) = build_synthetic_hideout_frame("HEATING", "LEVEL 2");
+        // Heating badge 02 with decoy footer LEVEL 3 -> must record 2, NEVER 3.
+        let (hw, hh, hbgra) = build_synthetic_hideout_frame("HEATING", "02", "LEVEL 3");
         let hframe = CapturedFrame { width: hw, height: hh, bgra: hbgra.clone() };
         assert_eq!(classify_frame(&hframe), Some(ScreenKind::Hideout));
         let h_res = recognize_hideout_frame(hw, hh, &hbgra);
-        println!("SYNTHETIC HIDEOUT (Heating 2) WinRT OCR result: {:?}", h_res);
+        println!("SYNTHETIC HIDEOUT (Heating badge=02 footer=LEVEL 3) WinRT OCR result: {:?}", h_res);
         if h_res.is_err() {
             let dbg_dir = std::env::temp_dir().join(format!("eft-hq-hideout-dbg-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dbg_dir);
@@ -464,11 +517,12 @@ mod fixture_tests {
         assert_eq!(readings[0].station, "Heating");
         assert_eq!(readings[0].level, 2);
 
-        let (mw, mh, mbgra) = build_synthetic_hideout_frame("MEDSTATION", "LEVEL 1");
+        // Medstation badge 01 with decoy footer LEVEL 2 -> must record 1, NEVER 2.
+        let (mw, mh, mbgra) = build_synthetic_hideout_frame("MEDSTATION", "01", "LEVEL 2");
         let mframe = CapturedFrame { width: mw, height: mh, bgra: mbgra.clone() };
         assert_eq!(classify_frame(&mframe), Some(ScreenKind::Hideout));
         let m_res = recognize_hideout_frame(mw, mh, &mbgra);
-        println!("SYNTHETIC HIDEOUT (Medstation 1) WinRT OCR result: {:?}", m_res);
+        println!("SYNTHETIC HIDEOUT (Medstation badge=01 footer=LEVEL 2) WinRT OCR result: {:?}", m_res);
         let m_readings = m_res.expect("WinRT OCR should parse synthetic HIDEOUT Medstation frame");
         assert_eq!(m_readings.len(), 1);
         assert_eq!(m_readings[0].station, "Medstation");
@@ -642,6 +696,396 @@ mod fixture_tests {
             Some(HIDEOUT_STATUS_LOCKED)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hideout_detail_real_fixtures_read_badge_not_footer() {
+        use eft_hq::capture::{
+            classify_frame, find_hideout_detail_panel_rect, is_hideout_detail_frame,
+            CaptureWorkItem, CapturedFrame, ScreenKind,
+        };
+        use eft_hq::recognition::{
+            process_capture_item_with_all_confirmers, recognize_hideout_detail_panel,
+            recognize_hideout_frame_full, HideoutLevelConfirmer, QuestNameConfirmer,
+            WalletConfirmer,
+        };
+        use eft_hq::state;
+
+        // 1. Rest Space detail panel crop: badge 02 / footer LEVEL 3 -> record 2.
+        let rs_path = Path::new("tests/capture-fixtures/hideout-detail-rest-space-crop-1270x734.png");
+        if rs_path.exists() {
+            let (w, h, bgra) = load_png_bgra(rs_path);
+            let rs = recognize_hideout_detail_panel(w, h, &bgra)
+                .expect("should parse Rest Space detail panel header + badge");
+            println!("REAL REST SPACE PANEL: {:?}", rs);
+            assert_eq!(rs.station, "Rest Space");
+            assert_eq!(rs.level, 2, "must record badge 02, NEVER footer LEVEL 3");
+        } else {
+            println!("SKIP (fixture absent): {:?}", rs_path);
+        }
+
+        // 2. Intelligence Center detail panel crop: badge 01 / footer LEVEL 2 -> record 1.
+        let ic_path = Path::new("tests/capture-fixtures/hideout-detail-intel-center-crop-1270x1133.png");
+        if ic_path.exists() {
+            let (w, h, bgra) = load_png_bgra(ic_path);
+            let ic = recognize_hideout_detail_panel(w, h, &bgra)
+                .expect("should parse Intelligence Center detail panel header + badge");
+            println!("REAL INTEL CENTER PANEL: {:?}", ic);
+            assert_eq!(ic.station, "Intelligence Center");
+            assert_eq!(ic.level, 1, "must record badge 01, NEVER footer LEVEL 2");
+        } else {
+            println!("SKIP (fixture absent): {:?}", ic_path);
+        }
+
+        // 3. Full-screen Intelligence Center frame (2558x1439): full pipeline!
+        let full_path = Path::new("tests/capture-fixtures/hideout-detail-intel-center-full-2558x1439.png");
+        if !full_path.exists() {
+            println!("SKIP (fixture absent): {:?}", full_path);
+            return;
+        }
+        let (w, h, bgra) = load_png_bgra(full_path);
+        let frame = CapturedFrame {
+            width: w,
+            height: h,
+            bgra: bgra.clone(),
+        };
+        assert_eq!(classify_frame(&frame), Some(ScreenKind::Hideout));
+        assert!(is_hideout_detail_frame(&frame));
+        let panel_rect = find_hideout_detail_panel_rect(w, h, &bgra)
+            .expect("should locate right-side detail panel rect");
+        println!("REAL INTEL CENTER FULL PANEL RECT: {:?}", panel_rect);
+        assert!(panel_rect.0 >= 1250 && panel_rect.0 <= 1290);
+        assert!(panel_rect.1 >= 95 && panel_rect.1 <= 125);
+
+        let read = recognize_hideout_frame_full(w, h, &bgra)
+            .expect("should parse full-screen Intelligence Center frame");
+        println!("REAL INTEL CENTER FULL READ: {:?}", read);
+        assert_eq!(read.levels.len(), 1);
+        assert_eq!(read.levels[0].station, "Intelligence Center");
+        assert_eq!(read.levels[0].level, 1, "must record badge 01, NEVER footer LEVEL 2");
+        assert!(
+            read.statuses.is_empty(),
+            "built-only bottom bar must not emit fake statuses: {:?}",
+            read.statuses
+        );
+
+        let dir = std::env::temp_dir().join(format!("eft-hq-hideout-ic-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut wc = WalletConfirmer::new();
+        let mut qc = QuestNameConfirmer::new();
+        let mut hc = HideoutLevelConfirmer::new();
+        let item1 = CaptureWorkItem {
+            screen: ScreenKind::Hideout,
+            frame: frame.clone(),
+            region_hash: 42,
+            captured_utc: "2026-12-29T23:40:00Z".into(),
+        };
+        let item2 = CaptureWorkItem {
+            captured_utc: "2026-12-29T23:40:02Z".into(),
+            ..item1.clone()
+        };
+        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc);
+        assert!(!o1.accepted && !o1.updated);
+        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc);
+        assert!(o2.accepted && o2.updated);
+        let manual = state::load_manual(&dir);
+        assert_eq!(
+            manual.hideout_levels.get("Intelligence Center").map(|s| s.level),
+            Some(1)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Clone, Debug)]
+    struct WordBox {
+        text: String,
+        x0: f32,
+        x1: f32,
+        y0: f32,
+    }
+
+    fn winrt_ocr_word_boxes(bgra: &[u8], width: u32, height: u32) -> Vec<WordBox> {
+        use windows::core::HSTRING;
+        use windows::Globalization::Language;
+        use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
+        use windows::Media::Ocr::OcrEngine;
+        use windows::Storage::Streams::DataWriter;
+
+        let lang = Language::CreateLanguage(&HSTRING::from("en-US")).unwrap();
+        let engine = OcrEngine::TryCreateFromLanguage(&lang).unwrap();
+        let writer = DataWriter::new().unwrap();
+        writer.WriteBytes(bgra).unwrap();
+        let buffer = writer.DetachBuffer().unwrap();
+        let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+            &buffer,
+            BitmapPixelFormat::Bgra8,
+            width as i32,
+            height as i32,
+            BitmapAlphaMode::Ignore,
+        )
+        .unwrap();
+        let result = engine.RecognizeAsync(&bitmap).unwrap().get().unwrap();
+        let lines = result.Lines().unwrap();
+        let mut out = Vec::new();
+        for i in 0..lines.Size().unwrap() {
+            let line = lines.GetAt(i).unwrap();
+            let words = line.Words().unwrap();
+            for j in 0..words.Size().unwrap() {
+                let w = words.GetAt(j).unwrap();
+                let br = w.BoundingRect().unwrap();
+                out.push(WordBox {
+                    text: w.Text().unwrap().to_string_lossy(),
+                    x0: br.X,
+                    x1: br.X + br.Width,
+                    y0: br.Y,
+                });
+            }
+        }
+        out
+    }
+
+    fn pair_bar_words_spatially(words: &[WordBox], scale: f32) -> Vec<(String, i64)> {
+        use eft_hq::recognition::{match_hideout_station_name, parse_hideout_badge_level};
+
+        // Separate candidate badge numerals (strictly "00".."06") from station label tokens.
+        let mut badges: Vec<(f32, f32, i64)> = Vec::new();
+        let mut label_words: Vec<&WordBox> = Vec::new();
+        for wb in words {
+            let t = wb.text.trim();
+            if t.len() == 2 && t.starts_with('0') {
+                if let Some(lvl) = parse_hideout_badge_level(t) {
+                    badges.push((wb.x0, wb.y0, lvl));
+                    continue;
+                }
+            }
+            if t.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            label_words.push(wb);
+        }
+
+        // Group station label words that share the same row and have small whitespace gap.
+        label_words.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut groups: Vec<Vec<&WordBox>> = Vec::new();
+        for wb in label_words {
+            if let Some(last_g) = groups.last_mut() {
+                let prev = last_g.last().unwrap();
+                if (wb.y0 - prev.y0).abs() < 12.0 * scale
+                    && (wb.x0 - prev.x1) < 55.0 * scale
+                {
+                    last_g.push(wb);
+                    continue;
+                }
+            }
+            groups.push(vec![wb]);
+        }
+
+        let mut paired = Vec::new();
+        for g in groups {
+            let phrase = g.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            let Some(station) = match_hideout_station_name(&phrase).or_else(|| {
+                // Handle right-edge clipped "Nutrition Un" -> "Nutrition Unit"
+                if phrase.starts_with("Nutrition Un") {
+                    Some("Nutrition Unit")
+                } else if phrase.starts_with("Lava") && phrase.ends_with('y') {
+                    Some("Lavatory")
+                } else {
+                    None
+                }
+            }) else {
+                continue;
+            };
+            let nx0 = g[0].x0;
+            let ny0 = g[0].y0;
+            // Geometric offset measured from real 2558px bars: badge sits at dx ~ -36px, dy ~ +36px (1x).
+            let matched = badges.iter().find(|&&(bx, by, _)| {
+                let dx = bx - nx0;
+                let dy = by - ny0;
+                (-48.0 * scale..=-24.0 * scale).contains(&dx)
+                    && (24.0 * scale..=48.0 * scale).contains(&dy)
+            });
+            if let Some(&(_, _, lvl)) = matched {
+                paired.push((station.to_string(), lvl));
+            }
+        }
+        paired
+    }
+
+    #[test]
+    fn hideout_bottom_bar_name_numeral_pairing_both_positions() {
+        use eft_hq::recognition::{preprocess_crop_for_ocr, Rect};
+
+        let left_full = Path::new("tests/capture-fixtures/hideout-detail-intel-center-full-2558x1439.png");
+        let right_bar = Path::new("tests/capture-fixtures/hideout-bar-right-2545x143.png");
+        if !left_full.exists() || !right_bar.exists() {
+            println!("SKIP (bottom-bar fixtures absent)");
+            return;
+        }
+
+        // Left scroll position: Hall of Fame, Heating, Illumination, Intelligence Center,
+        // Lavatory, Medstation (occluded by green 39/50 badge), Nutrition Unit.
+        let (lw, lh, lbgra) = load_png_bgra(left_full);
+        let (lcrop, lcw, lch) = preprocess_crop_for_ocr(
+            &lbgra,
+            lw,
+            lh,
+            Rect { x: 0, y: 1260, w: lw, h: 136 },
+            2,
+            16,
+            65,
+            205,
+        );
+        let lwords = winrt_ocr_word_boxes(&lcrop, lcw, lch);
+        let lpairs = pair_bar_words_spatially(&lwords, 2.0);
+        println!("BAR LEFT PAIRS ({}/7): {:?}", lpairs.len(), lpairs);
+        assert_eq!(
+            lpairs,
+            vec![
+                ("Hall of Fame".to_string(), 1),
+                ("Heating".to_string(), 1),
+                ("Illumination".to_string(), 1),
+                ("Intelligence Center".to_string(), 1),
+                ("Lavatory".to_string(), 1),
+                ("Nutrition Unit".to_string(), 1),
+            ],
+            "expected 6/7 clean pairs on left scroll (Medstation occluded by green 39/50 badge)"
+        );
+
+        // Right scroll position: Lavatory, Medstation, Nutrition Unit,
+        // Rest Space (level 2 — occluded by green ! badge), Security,
+        // Shooting Range (clipped by green 39/50 badge), Vents.
+        let (rw, rh, rbgra) = load_png_bgra(right_bar);
+        let (rcrop, rcw, rch) = preprocess_crop_for_ocr(
+            &rbgra,
+            rw,
+            rh,
+            Rect { x: 0, y: 0, w: rw, h: rh },
+            2,
+            16,
+            65,
+            205,
+        );
+        let rwords = winrt_ocr_word_boxes(&rcrop, rcw, rch);
+        let rpairs = pair_bar_words_spatially(&rwords, 2.0);
+        println!("BAR RIGHT PAIRS ({}/7): {:?}", rpairs.len(), rpairs);
+        assert_eq!(
+            rpairs,
+            vec![
+                ("Lavatory".to_string(), 1),
+                ("Medstation".to_string(), 1),
+                ("Nutrition Unit".to_string(), 1),
+                ("Security".to_string(), 1),
+                ("Vents".to_string(), 1),
+            ],
+            "expected 5/7 clean pairs on right scroll (Rest Space 02 and Shooting Range 01 occluded)"
+        );
+        // Zero false readings: green 39/50 pills never produce a level.
+        for (_, lvl) in lpairs.iter().chain(rpairs.iter()) {
+            assert!((0..=6).contains(lvl));
+        }
+    }
+
+    #[test]
+    fn hideout_overview_robustness_three_pans() {
+        use eft_hq::capture::{
+            classify_frame, is_hideout_detail_frame, region_hash, CapturedFrame, ScreenKind,
+        };
+
+        let ov_path = Path::new("tests/capture-fixtures/hideout-overview-2000x1125.png");
+        let pan_paths = [
+            "tests/capture-fixtures/hideout-overview-pan1-2558x1399.png",
+            "tests/capture-fixtures/hideout-overview-pan2-2290x1148.png",
+            "tests/capture-fixtures/hideout-overview-pan3-2090x1194.png",
+        ];
+        if !ov_path.exists() || pan_paths.iter().any(|p| !Path::new(p).exists()) {
+            println!("SKIP (overview pan fixtures absent)");
+            return;
+        }
+
+        let (ow, oh, obgra) = load_png_bgra(ov_path);
+        let base = CapturedFrame {
+            width: ow,
+            height: oh,
+            bgra: obgra.clone(),
+        };
+        assert_eq!(classify_frame(&base), Some(ScreenKind::Hideout));
+        assert!(!is_hideout_detail_frame(&base));
+        let base_hash = region_hash(&base, ScreenKind::Hideout);
+
+        // 1. Raw cropped pans missing bottom bar / nav bar must NOT classify as Hideout
+        //    (proves classifier never keys on 3D icons or their numerals alone).
+        let mut pans = Vec::new();
+        for p in pan_paths {
+            let (pw, ph, pbgra) = load_png_bgra(Path::new(p));
+            let pf = CapturedFrame { width: pw, height: ph, bgra: pbgra };
+            assert_eq!(
+                classify_frame(&pf),
+                None,
+                "cropped pan {} missing bottom bar/nav must not classify on 3D icons",
+                p
+            );
+            pans.push(pf);
+        }
+
+        // 2. Replacing the ENTIRE 3D viewport (y=0.10..0.88) inside the full overview
+        //    frame with each pan's 3D scene, pure black (all icons vanished), or pure
+        //    mid-gray must keep classification = Hideout and identical region_hash.
+        let y0 = (oh as f32 * 0.10).round() as usize;
+        let y1 = (oh as f32 * 0.88).round() as usize;
+        let paste_pan = |pan: &CapturedFrame| -> CapturedFrame {
+            let mut bgra = obgra.clone();
+            for y in y0..y1 {
+                let sy = ((y - y0) * pan.height as usize) / (y1 - y0).max(1);
+                for x in 0..(ow as usize) {
+                    let sx = (x * pan.width as usize) / (ow as usize);
+                    let si = (sy * pan.width as usize + sx) * 4;
+                    let di = (y * ow as usize + x) * 4;
+                    bgra[di..di + 4].copy_from_slice(&pan.bgra[si..si + 4]);
+                }
+            }
+            CapturedFrame { width: ow, height: oh, bgra }
+        };
+        let fill_viewport = |v: u8| -> CapturedFrame {
+            let mut bgra = obgra.clone();
+            for y in y0..y1 {
+                for x in 0..(ow as usize) {
+                    let di = (y * ow as usize + x) * 4;
+                    bgra[di] = v;
+                    bgra[di + 1] = v;
+                    bgra[di + 2] = v;
+                    bgra[di + 3] = 255;
+                }
+            }
+            CapturedFrame { width: ow, height: oh, bgra }
+        };
+
+        let variants = [
+            ("pan1", paste_pan(&pans[0])),
+            ("pan2", paste_pan(&pans[1])),
+            ("pan3", paste_pan(&pans[2])),
+            ("black_no_icons", fill_viewport(0)),
+            ("gray_no_icons", fill_viewport(128)),
+        ];
+        for (label, vf) in &variants {
+            assert_eq!(
+                classify_frame(vf),
+                Some(ScreenKind::Hideout),
+                "overview variant {} must still classify as Hideout",
+                label
+            );
+            assert!(
+                !is_hideout_detail_frame(vf),
+                "overview variant {} must not misclassify as detail panel",
+                label
+            );
+            assert_eq!(
+                region_hash(vf, ScreenKind::Hideout),
+                base_hash,
+                "overview variant {} changed region_hash due to 3D viewport icons",
+                label
+            );
+        }
     }
 }
 

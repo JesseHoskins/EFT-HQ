@@ -2132,6 +2132,25 @@ fn ocr_station_skeleton(norm: &str, fold_l_to_i: bool) -> String {
         .collect()
 }
 
+fn is_trailing_level_word_value(tok: &str) -> bool {
+    let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if cleaned.is_empty() {
+        return false;
+    }
+    let upper = cleaned.to_ascii_uppercase();
+    if matches!(upper.as_str(), "I" | "II" | "III" | "IV" | "V" | "VI") {
+        return true;
+    }
+    if let Some(digits) = clean_digits(&upper) {
+        if digits.len() == 1 || (digits.len() == 2 && digits.starts_with('0')) {
+            if let Ok(v) = digits.parse::<i64>() {
+                return (MIN_HIDEOUT_LEVEL..=MAX_HIDEOUT_LEVEL).contains(&v);
+            }
+        }
+    }
+    false
+}
+
 fn strip_trailing_hideout_level_clause(norm: &str) -> &str {
     let tokens: Vec<&str> = norm.split_whitespace().collect();
     if tokens.len() < 2 {
@@ -2142,19 +2161,23 @@ fn strip_trailing_hideout_level_clause(norm: &str) -> &str {
     if tokens.len() >= 3 {
         let prev = tokens[tokens.len() - 2];
         if matches!(prev, "LEVEL" | "LVL" | "LV" | "LV1" | "LVI")
-            && parse_hideout_level_value(&format!("{} {}", prev, last)).is_some()
+            && is_trailing_level_word_value(last)
         {
             let keep_len = norm.len().saturating_sub(prev.len() + 1 + last.len());
             return norm[..keep_len].trim_end();
         }
     }
     // Handle "... LEVEL2", "... LVL2", "... LV2", "... L2"
-    if parse_hideout_level_value(last).is_some()
-        && (last.starts_with("LEVEL")
-            || last.starts_with("LVL")
-            || last.starts_with("LV")
-            || (last.len() == 2 && last.starts_with('L')))
-    {
+    for prefix in ["LEVEL", "LVL", "LV"] {
+        if let Some(rest) = last.strip_prefix(prefix) {
+            if is_trailing_level_word_value(rest) {
+                if let Some(pos) = norm.rfind(last) {
+                    return norm[..pos].trim_end();
+                }
+            }
+        }
+    }
+    if last.len() == 2 && last.starts_with('L') && is_trailing_level_word_value(&last[1..]) {
         if let Some(pos) = norm.rfind(last) {
             return norm[..pos].trim_end();
         }
@@ -2307,123 +2330,113 @@ pub fn match_hideout_station_name(text: &str) -> Option<&'static str> {
     None
 }
 
-fn parse_roman_or_digit_hideout_level(tok: &str) -> Option<i64> {
-    let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    if cleaned.is_empty() {
-        return None;
-    }
-    let upper = cleaned.to_ascii_uppercase();
-    // Check Roman numerals I..VI before single-letter OCR normalization.
-    let roman = match upper.as_str() {
-        "I" => Some(1),
-        "II" => Some(2),
-        "III" => Some(3),
-        "IV" => Some(4),
-        "V" => Some(5),
-        "VI" => Some(6),
-        _ => None,
-    };
-    if roman.is_some() {
-        return roman;
-    }
-    let digits = clean_digits(&upper)?;
-    // Reject multi-digit strings like "00" or "99" or "12".
-    if digits.len() != 1 {
-        return None;
-    }
-    let val = digits.parse::<i64>().ok()?;
-    if (MIN_HIDEOUT_LEVEL..=MAX_HIDEOUT_LEVEL).contains(&val) {
-        Some(val)
-    } else {
-        None
-    }
-}
-
-/// Parse a hideout station level (`0..=6`) from OCR text.
+/// Parse a hideout station icon **badge numeral** (`0..=6`) from OCR text.
 ///
-/// Supports `LEVEL 2`, `LVL 2`, `LV. 2`, `LV 2`, `L2`, glued variants (`LEVEL2`,
-/// `LVL2`, `LV2`), Roman numerals `I`..`VI` after `LEVEL`/`LVL`/`LV`, and a bare
-/// single digit `0`..`6`. Rejects requirement/next-level lines and out-of-range
-/// values like `7` or `99`.
-pub fn parse_hideout_level_value(text: &str) -> Option<i64> {
+/// EFT renders the station's CURRENT level as a zero-padded two-digit badge
+/// (`01`..`06`, or `00`) on the bottom-right corner of the hexagon icon in the
+/// detail-panel header. The panel footer `"LEVEL N"` shows the *viewed tab*
+/// (the NEXT level when an upgrade is pending) and MUST NEVER be recorded as
+/// the current level — any line containing `level`, `lvl`, `lv`, `require`,
+/// `next`, `need`, `bonus`, `total`, or `production` is strictly rejected.
+pub fn parse_hideout_badge_level(text: &str) -> Option<i64> {
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         let low = trimmed.to_ascii_lowercase();
-        if low.contains("require") || low.contains("next") || low.contains("need") {
+        if low.contains("level")
+            || low.contains("lvl")
+            || low.contains("require")
+            || low.contains("next")
+            || low.contains("need")
+            || low.contains("bonus")
+            || low.contains("total")
+            || low.contains("production")
+        {
             continue;
         }
-        // Standalone single digit "0".."6" (e.g. from a tight level-badge crop).
-        if trimmed.len() == 1 {
-            if let Some(v) = parse_roman_or_digit_hideout_level(trimmed) {
-                return Some(v);
-            }
-        }
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        for (i, tok) in tokens.iter().enumerate() {
-            let core = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':' && c != '.');
-            let upper = core.to_ascii_uppercase();
-            let suffix_opt = if let Some(r) = upper.strip_prefix("LEVEL") {
-                Some(r.trim_start_matches(['.', ':']))
-            } else if let Some(r) = upper.strip_prefix("LVL") {
-                Some(r.trim_start_matches(['.', ':']))
-            } else if let Some(r) = upper.strip_prefix("LV1") {
-                Some(r.trim_start_matches(['.', ':']))
-            } else if let Some(r) = upper.strip_prefix("LVI") {
-                Some(r.trim_start_matches(['.', ':']))
-            } else if let Some(r) = upper.strip_prefix("LV") {
-                Some(r.trim_start_matches(['.', ':']))
-            } else if upper.len() == 2 && upper.starts_with('L') {
-                // Only match compact "L0".."L6" (never arbitrary words starting with L).
-                let second = &upper[1..];
-                if second.chars().all(|c| matches!(c, '0'..='6' | 'O' | 'I')) {
-                    Some(second)
-                } else {
-                    None
+        // Reject lines with standalone "L" / "LV" / "LVL" prefix (footer tab phrasing).
+        if tokens.iter().any(|t| {
+            let u = t.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_uppercase();
+            matches!(u.as_str(), "L" | "LV" | "LVL" | "LV1" | "LVI")
+        }) {
+            continue;
+        }
+        for tok in tokens {
+            let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if cleaned.is_empty() || cleaned.len() > 2 {
+                continue;
+            }
+            let bytes = cleaned.as_bytes();
+            let val_opt = match bytes.len() {
+                2 => {
+                    let tens = match bytes[0] {
+                        b'0' | b'O' | b'o' => Some(0),
+                        _ => None,
+                    };
+                    let ones = match bytes[1] {
+                        b'0'..=b'6' => Some((bytes[1] - b'0') as i64),
+                        b'O' | b'o' => Some(0),
+                        b'I' | b'l' => Some(1),
+                        _ => None,
+                    };
+                    match (tens, ones) {
+                        (Some(0), Some(d)) => Some(d),
+                        _ => None,
+                    }
                 }
-            } else {
-                None
+                1 => match bytes[0] {
+                    b'0'..=b'6' => Some((bytes[0] - b'0') as i64),
+                    _ => None,
+                },
+                _ => None,
             };
-            let Some(suffix) = suffix_opt else {
-                continue;
-            };
-            let cand = if !suffix.is_empty() {
-                suffix
-            } else if let Some(next) = tokens.get(i + 1) {
-                next.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ')' | ']'))
-            } else {
-                continue;
-            };
-            if let Some(v) = parse_roman_or_digit_hideout_level(cand) {
-                return Some(v);
+            if let Some(val) = val_opt {
+                if (MIN_HIDEOUT_LEVEL..=MAX_HIDEOUT_LEVEL).contains(&val) {
+                    return Some(val);
+                }
             }
         }
     }
     None
 }
 
-/// Parse a hideout station detail panel's title and level OCR strings into a
-/// single `HideoutLevelReading`. Falls back to combined text parsing when OCR
-/// places both lines into either crop.
-pub fn parse_hideout_detail_text(title_raw: &str, level_raw: &str) -> Option<HideoutLevelReading> {
-    let mut station = title_raw.lines().find_map(match_hideout_station_name);
-    let mut level = parse_hideout_level_value(level_raw);
+/// Parse a hideout station level (`0..=6`) from icon badge OCR text.
+///
+/// Calibrated round 2: delegates strictly to [`parse_hideout_badge_level`].
+/// Footer tab strings such as `"LEVEL 3"` or `"LVL 2"` are NEVER parsed here
+/// because they represent the viewed/next upgrade tab, not the current level.
+pub fn parse_hideout_level_value(text: &str) -> Option<i64> {
+    parse_hideout_badge_level(text)
+}
 
-    let combined = if level_raw.trim().is_empty() {
+/// Parse a hideout station detail panel's title and icon-badge OCR strings into
+/// a single `HideoutLevelReading`.
+///
+/// Calibrated round 2: the level comes STRICTLY from the station icon badge
+/// numeral (`00`..`06` or `0`..`6`). Panel footer `"LEVEL N"` strings are NEVER
+/// recorded as the level, even when passed in either argument or combined text.
+pub fn parse_hideout_detail_text(title_raw: &str, badge_raw: &str) -> Option<HideoutLevelReading> {
+    let mut station = title_raw.lines().find_map(match_hideout_station_name);
+    let mut level = parse_hideout_badge_level(badge_raw);
+
+    let combined = if badge_raw.trim().is_empty() {
         title_raw.to_string()
     } else if title_raw.trim().is_empty() {
-        level_raw.to_string()
+        badge_raw.to_string()
     } else {
-        format!("{}\n{}", title_raw, level_raw)
+        format!("{}\n{}", title_raw, badge_raw)
     };
 
     if station.is_none() {
         station = combined.lines().find_map(match_hideout_station_name);
     }
-    if level.is_none() {
-        level = parse_hideout_level_value(&combined);
+    // Only fall back to title_raw when badge_raw was empty (combined header crop).
+    // Even then, parse_hideout_badge_level strictly rejects "LEVEL N" footer lines.
+    if level.is_none() && badge_raw.trim().is_empty() {
+        level = parse_hideout_badge_level(title_raw);
     }
 
     let station = station?;
@@ -3288,67 +3301,19 @@ fn recognize_bgra_with_engine(
             };
             let statuses = parse_hideout_overview_statuses(&bar_text);
 
-            // 2. Levels come ONLY from a left-side station detail panel — NEVER
-            //    from the overview's icon-corner numerals.
+            // 2. Levels come ONLY from a right-side station detail panel's header
+            //    icon badge numeral — NEVER from the panel footer "LEVEL N" tab
+            //    and NEVER from overview/bottom-bar icon numerals.
             let mut levels = Vec::new();
             let mut detail_raw = String::new();
-            if crate::capture::is_hideout_detail_bgra(width, height, bgra) {
-                let x0 = (width as f32 * 0.02).round() as u32;
-                let x1 = (width as f32 * 0.42).round().min(width as f32) as u32;
-                let title_y0 = (height as f32 * 0.10).round() as u32;
-                let title_y1 = (height as f32 * 0.22).round().min(height as f32) as u32;
-                let level_y0 = (height as f32 * 0.20).round() as u32;
-                let level_y1 = (height as f32 * 0.34).round().min(height as f32) as u32;
-
-                let title_rect = Rect {
-                    x: x0,
-                    y: title_y0,
-                    w: x1.saturating_sub(x0),
-                    h: title_y1.saturating_sub(title_y0),
-                };
-                let level_rect = Rect {
-                    x: x0,
-                    y: level_y0,
-                    w: x1.saturating_sub(x0),
-                    h: level_y1.saturating_sub(level_y0),
-                };
-
-                let (tcrop, tcw, tch) =
-                    preprocess_crop_for_ocr(bgra, width, height, title_rect, 2, 16, 70, 210);
-                let (lcrop, lcw, lch) =
-                    preprocess_crop_for_ocr(bgra, width, height, level_rect, 2, 16, 70, 210);
-                if tcw > 0 && tch > 0 && lcw > 0 && lch > 0 {
-                    let title_text = engine
-                        .recognize_bgra(&tcrop, tcw, tch)
-                        .map_err(RecognizeError::worker)?;
-                    let level_text = engine
-                        .recognize_bgra(&lcrop, lcw, lch)
-                        .map_err(RecognizeError::worker)?;
-                    detail_raw = format!("{} | {}", title_text, level_text);
-                    if let Some(reading) = parse_hideout_detail_text(&title_text, &level_text) {
-                        levels.push(reading);
-                    } else {
-                        // Fallback: single combined crop covering both title and level lines.
-                        let combo_rect = Rect {
-                            x: x0,
-                            y: title_y0,
-                            w: x1.saturating_sub(x0),
-                            h: (height as f32 * 0.36).round().min(height as f32) as u32 - title_y0,
-                        };
-                        let (ccrop, ccw, cch) =
-                            preprocess_crop_for_ocr(bgra, width, height, combo_rect, 2, 16, 70, 210);
-                        let combo_text = if ccw > 0 && cch > 0 {
-                            engine.recognize_bgra(&ccrop, ccw, cch).unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
-                        if !combo_text.trim().is_empty() {
-                            detail_raw = combo_text.clone();
-                        }
-                        if let Some(reading) = parse_hideout_detail_text(&combo_text, "") {
-                            levels.push(reading);
-                        }
-                    }
+            if let Some(panel) =
+                crate::capture::find_hideout_detail_panel_rect(width, height, bgra)
+            {
+                let (reading_opt, raw) =
+                    recognize_hideout_detail_panel_rect(bgra, width, height, panel, engine)?;
+                detail_raw = raw;
+                if let Some(reading) = reading_opt {
+                    levels.push(reading);
                 }
             }
 
@@ -3675,6 +3640,109 @@ pub fn log_hideout_miss_if_found(
     {
         let _ = (data_dir, width, height, bgra, captured_utc);
         None
+    }
+}
+
+/// Extract a station + current badge level from a Hideout detail panel rect
+/// `(px, py, pw, _ph)`.
+///
+/// Header coordinates are expressed as fractions of `pw` (NOT `ph`) because
+/// the EFT station header has fixed aspect ratio regardless of whether the body
+/// has a Production list (tall, e.g. Intelligence Center) or bonuses only
+/// (short, e.g. Rest Space). The footer `"LEVEL N"` tab is physically excluded
+/// from every crop and can NEVER be read.
+#[cfg(windows)]
+fn recognize_hideout_detail_panel_rect(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    panel: (u32, u32, u32, u32),
+    engine: &winrt_ocr::Engine,
+) -> Result<(Option<HideoutLevelReading>, String), RecognizeError> {
+    let (px, py, pw, _ph) = panel;
+    let pw_f = pw as f32;
+
+    // 1. Primary: tight station title + tight icon badge numeral crops.
+    let title_rect = Rect {
+        x: (px as f32 + pw_f * 0.112).round() as u32,
+        y: (py as f32 + pw_f * 0.025).round() as u32,
+        w: (pw_f * 0.768).round() as u32,
+        h: (pw_f * 0.080).round() as u32,
+    };
+    let badge_rect = Rect {
+        x: (px as f32 + pw_f * 0.055).round() as u32,
+        y: (py as f32 + pw_f * 0.076).round() as u32,
+        w: (pw_f * 0.054).round() as u32,
+        h: (pw_f * 0.042).round() as u32,
+    };
+
+    let (tcrop, tcw, tch) =
+        preprocess_crop_for_ocr(bgra, width, height, title_rect, 2, 16, 70, 210);
+    let (bcrop, bcw, bch) =
+        preprocess_crop_for_ocr(bgra, width, height, badge_rect, 4, 16, 70, 210);
+
+    let mut detail_raw = String::new();
+    if tcw > 0 && tch > 0 && bcw > 0 && bch > 0 {
+        let title_text = engine
+            .recognize_bgra(&tcrop, tcw, tch)
+            .map_err(RecognizeError::worker)?;
+        let badge_text = engine
+            .recognize_bgra(&bcrop, bcw, bch)
+            .map_err(RecognizeError::worker)?;
+        detail_raw = format!("{} | {}", title_text, badge_text);
+        if let Some(reading) = parse_hideout_detail_text(&title_text, &badge_text) {
+            return Ok((Some(reading), detail_raw));
+        }
+    }
+
+    // 2. Fallback: single combined HEADER-only crop (y <= py + 0.132*pw — still
+    //    physically far above the footer "LEVEL N" tab).
+    let combo_rect = Rect {
+        x: px,
+        y: py,
+        w: (pw_f * 0.72).round() as u32,
+        h: (pw_f * 0.132).round() as u32,
+    };
+    let (ccrop, ccw, cch) =
+        preprocess_crop_for_ocr(bgra, width, height, combo_rect, 2, 16, 70, 210);
+    if ccw > 0 && cch > 0 {
+        let combo_text = engine.recognize_bgra(&ccrop, ccw, cch).unwrap_or_default();
+        if !combo_text.trim().is_empty() {
+            detail_raw = combo_text.clone();
+        }
+        if let Some(reading) = parse_hideout_detail_text(&combo_text, "") {
+            return Ok((Some(reading), detail_raw));
+        }
+    }
+
+    Ok((None, detail_raw))
+}
+
+/// Run real OCR recognition on a cropped Hideout station detail panel image
+/// (e.g. a panel-only reference fixture). Reads ONLY the header station title
+/// and icon badge numeral — NEVER the panel footer `"LEVEL N"`.
+pub fn recognize_hideout_detail_panel(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<HideoutLevelReading, String> {
+    #[cfg(windows)]
+    {
+        let engine = winrt_ocr::Engine::new()?;
+        let (reading, raw) =
+            recognize_hideout_detail_panel_rect(bgra, width, height, (0, 0, width, height), &engine)
+                .map_err(|e| e.reason)?;
+        reading.ok_or_else(|| {
+            format!(
+                "could not parse hideout station title and icon badge from panel (ocr=\"{}\")",
+                format_ocr_snippet(&raw)
+            )
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (width, height, bgra);
+        Err("OCR backend unavailable on non-Windows platform".to_string())
     }
 }
 
@@ -6611,43 +6679,60 @@ REWARDS
 
     #[test]
     fn hideout_level_parsing_variants_and_bounds() {
-        assert_eq!(parse_hideout_level_value("LEVEL 2"), Some(2));
-        assert_eq!(parse_hideout_level_value("LVL 1"), Some(1));
-        assert_eq!(parse_hideout_level_value("LV. 3"), Some(3));
-        assert_eq!(parse_hideout_level_value("LV 4"), Some(4));
-        assert_eq!(parse_hideout_level_value("L4"), Some(4));
-        assert_eq!(parse_hideout_level_value("LEVEL2"), Some(2));
-        assert_eq!(parse_hideout_level_value("LVL: 5"), Some(5));
-        assert_eq!(parse_hideout_level_value("LV1 3"), Some(3));
-        assert_eq!(parse_hideout_level_value("LEVEL 0"), Some(0));
-        assert_eq!(parse_hideout_level_value("0"), Some(0));
-        assert_eq!(parse_hideout_level_value("6"), Some(6));
-        assert_eq!(parse_hideout_level_value("LEVEL I"), Some(1));
-        assert_eq!(parse_hideout_level_value("LVL II"), Some(2));
-        assert_eq!(parse_hideout_level_value("LV. III"), Some(3));
-        assert_eq!(parse_hideout_level_value("LEVEL IV"), Some(4));
-        assert_eq!(parse_hideout_level_value("LVL V"), Some(5));
-        assert_eq!(parse_hideout_level_value("LEVEL VI"), Some(6));
+        // Zero-padded icon badge numerals ("00".."06") and single digits ("0".."6")
+        assert_eq!(parse_hideout_badge_level("00"), Some(0));
+        assert_eq!(parse_hideout_badge_level("01"), Some(1));
+        assert_eq!(parse_hideout_badge_level("02"), Some(2));
+        assert_eq!(parse_hideout_badge_level("03"), Some(3));
+        assert_eq!(parse_hideout_badge_level("04"), Some(4));
+        assert_eq!(parse_hideout_badge_level("05"), Some(5));
+        assert_eq!(parse_hideout_badge_level("06"), Some(6));
+        assert_eq!(parse_hideout_badge_level("0"), Some(0));
+        assert_eq!(parse_hideout_badge_level("6"), Some(6));
+        assert_eq!(parse_hideout_badge_level("O2"), Some(2));
+        assert_eq!(parse_hideout_badge_level("0I"), Some(1));
+        assert_eq!(parse_hideout_level_value("02"), Some(2));
+        assert_eq!(parse_hideout_level_value("01"), Some(1));
 
-        // Invalid / out-of-bounds / requirement lines
-        assert_eq!(parse_hideout_level_value("LEVEL 7"), None);
-        assert_eq!(parse_hideout_level_value("LEVEL 99"), None);
-        assert_eq!(parse_hideout_level_value("L9"), None);
-        assert_eq!(parse_hideout_level_value("L20"), None);
-        assert_eq!(parse_hideout_level_value("99"), None);
-        assert_eq!(parse_hideout_level_value("Requires Generator level 2"), None);
-        assert_eq!(parse_hideout_level_value("Next level 3"), None);
-        assert_eq!(parse_hideout_level_value(""), None);
+        // Footer "LEVEL N" / "LVL N" / "LV N" MUST NEVER be parsed as current level!
+        assert_eq!(parse_hideout_badge_level("LEVEL 3"), None);
+        assert_eq!(parse_hideout_badge_level("LEVEL 2"), None);
+        assert_eq!(parse_hideout_level_value("LEVEL 2"), None);
+        assert_eq!(parse_hideout_level_value("LVL 1"), None);
+        assert_eq!(parse_hideout_level_value("LV. 3"), None);
+        assert_eq!(parse_hideout_level_value("LV 4"), None);
+        assert_eq!(parse_hideout_level_value("LEVEL2"), None);
+        assert_eq!(parse_hideout_level_value("LEVEL II"), None);
 
-        // Combined detail parsing
-        let r1 = parse_hideout_detail_text("HEATING", "LEVEL 2").unwrap();
-        assert_eq!((r1.station.as_str(), r1.level), ("Heating", 2));
-        let r2 = parse_hideout_detail_text("MEDSTATION\nLVL 3", "").unwrap();
-        assert_eq!((r2.station.as_str(), r2.level), ("Medstation", 3));
-        let r3 = parse_hideout_detail_text("WORKBENCH LV. 2", "").unwrap();
-        assert_eq!((r3.station.as_str(), r3.level), ("Workbench", 2));
-        assert!(parse_hideout_detail_text("HEATING", "LEVEL 99").is_none());
-        assert!(parse_hideout_detail_text("UNKNOWN", "LEVEL 2").is_none());
+        // Invalid / out-of-bounds / notification / requirement lines
+        assert_eq!(parse_hideout_badge_level("07"), None);
+        assert_eq!(parse_hideout_badge_level("7"), None);
+        assert_eq!(parse_hideout_badge_level("39"), None);
+        assert_eq!(parse_hideout_badge_level("50"), None);
+        assert_eq!(parse_hideout_badge_level("99"), None);
+        assert_eq!(parse_hideout_badge_level("Requires Generator level 2"), None);
+        assert_eq!(parse_hideout_badge_level("Next level 3"), None);
+        assert_eq!(parse_hideout_badge_level(""), None);
+
+        // Detail-panel badge takes priority and footer "LEVEL N" is strictly ignored:
+        // Rest Space badge 02 / footer LEVEL 3 -> record 2
+        let rs = parse_hideout_detail_text("Rest Space", "02\nLEVEL 3").unwrap();
+        assert_eq!((rs.station.as_str(), rs.level), ("Rest Space", 2));
+        assert!(parse_hideout_detail_text("Rest Space", "LEVEL 3").is_none());
+        let rs_combo = parse_hideout_detail_text("Rest Space\n02\nLEVEL 3", "").unwrap();
+        assert_eq!((rs_combo.station.as_str(), rs_combo.level), ("Rest Space", 2));
+
+        // Intelligence Center badge 01 / footer LEVEL 2 -> record 1
+        let ic = parse_hideout_detail_text("Intelligence Center", "01\nLEVEL 2").unwrap();
+        assert_eq!((ic.station.as_str(), ic.level), ("Intelligence Center", 1));
+        assert!(parse_hideout_detail_text("Intelligence Center", "LEVEL 2").is_none());
+        let ic_combo = parse_hideout_detail_text("Intelligence Center\n01\nLEVEL 2", "").unwrap();
+        assert_eq!((ic_combo.station.as_str(), ic_combo.level), ("Intelligence Center", 1));
+
+        assert!(parse_hideout_detail_text("HEATING", "09").is_none());
+        assert!(parse_hideout_detail_text("UNKNOWN", "02").is_none());
+        // Footer-only or trailing "LEVEL N" in title must NOT leak through.
+        assert!(parse_hideout_detail_text("HEATING LEVEL 2", "").is_none());
     }
 
     #[test]

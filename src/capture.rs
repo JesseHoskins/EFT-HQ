@@ -573,16 +573,13 @@ fn matches_tasks_list_fullframe(t: &Thumbnail) -> bool {
     list_std >= 4.0 || list_bright >= 0.01
 }
 
-/// Full-frame heuristic for the EFT Hideout overview screen.
+/// Full-frame heuristic for the EFT Hideout screen (overview or with right-side
+/// station detail panel open).
 ///
-/// Calibrated directly from a real 16:9 hideout overview capture (2000x1125):
-/// 1. Bright top-left `HIDEOUT` title + hexagon icon (`x=0.005..0.12, y=0.01..0.095`).
-/// 2. Dark neutral top chrome across the middle (`x=0.15..0.85, y=0.00..0.055`).
-/// 3. Bottom navigation bar with `HIDEOUT` tab (`x=0.08..0.14, y=0.968..1.00`)
-///    markedly brighter than adjacent `MAIN MENU` (`x=0.005..0.075`) and
-///    `CHARACTER` (`x=0.41..0.49`) tabs.
-/// 4. Dark neutral bottom station-cards strip (`x=0.02..0.98, y=0.89..0.965`)
-///    with sparse bright station names/icons.
+/// Keys strictly on the persistent chrome — dark neutral top chrome, top-left
+/// `HIDEOUT` hexagon + title header, bottom station-cards bar, and bottom nav
+/// bar with highlighted `HIDEOUT` tab — NEVER on the 3D scene viewport or any
+/// 3D station icons/numerals (which appear and vanish as the camera pans).
 fn matches_hideout_overview_fullframe(t: &Thumbnail) -> bool {
     // 1. Dark neutral top chrome across middle (avoids bright desktop windows).
     let top_mid = region_avg_rgb(t, 0.0, 1.0, 0.15, 0.85, 0.00, 0.055);
@@ -630,86 +627,195 @@ fn matches_hideout_overview_fullframe(t: &Thumbnail) -> bool {
         return false;
     }
 
-    // 5. Reject all-black or bright white center viewport.
-    let scene_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.45, 0.95, 0.18, 0.82));
-    if !(4.0..=165.0).contains(&scene_lum) {
-        return false;
-    }
-
     true
 }
 
-/// Conservative full-frame heuristic for the EFT Hideout station info/detail panel.
+#[inline]
+fn is_panel_border_gray(bgra: &[u8], w: usize, x: usize, y: usize) -> bool {
+    let idx = (y * w + x) * 4;
+    let b = bgra[idx] as i32;
+    let g = bgra[idx + 1] as i32;
+    let r = bgra[idx + 2] as i32;
+    let lum = (299 * r + 587 * g + 114 * b) / 1000;
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    (55..=150).contains(&lum) && (max_c - min_c) <= 16
+}
+
+/// Locate the EFT Hideout right-side station detail panel outer frame
+/// `(x, y, w, h)` in full-resolution BGRA8 pixels.
 ///
-/// Expects dark top/bottom chrome, a calm dark-slate station detail panel on the
-/// left (`x=0.02..0.38, y=0.10..0.72`) containing bright sparse station title and
-/// level text in its upper band (`x=0.03..0.36, y=0.11..0.32`), and a non-white
-/// scene on the right. Kept distinct from `TRADING`, `TASK_DETAIL`, `TASKS_LIST`,
-/// and `STASH`.
-fn matches_hideout_detail_fullframe(t: &Thumbnail) -> bool {
-    let top_bar = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.00, 0.055);
-    let top_lum = avg_lum(top_bar);
-    let top_sat =
-        top_bar.0.max(top_bar.1).max(top_bar.2) - top_bar.0.min(top_bar.1).min(top_bar.2);
-    if !(6.0..=58.0).contains(&top_lum) || top_sat > 24.0 {
-        return false;
+/// Calibrated directly against real 16:9 captures:
+/// - Intelligence Center full frame (`2558x1439`): crisp 1px neutral-gray
+///   outer border at `x=0.4957`, `x=0.9887`, `y=0.0757`, `y=0.8596` and red
+///   close `X` button at top-right of the panel header.
+/// - Works for shorter panels (e.g. Rest Space) whether top-aligned or
+///   vertically centered, and never fires on overview pans (`0.00` border hit).
+pub fn find_hideout_detail_panel_rect(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Option<(u32, u32, u32, u32)> {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 320 || h < 200 || bgra.len() < w * h * 4 {
+        return None;
     }
 
-    let bottom_bar = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.90, 0.99);
-    let bottom_lum = avg_lum(bottom_bar);
-    let bottom_sat = bottom_bar.0.max(bottom_bar.1).max(bottom_bar.2)
-        - bottom_bar.0.min(bottom_bar.1).min(bottom_bar.2);
-    if !(6.0..=62.0).contains(&bottom_lum) || bottom_sat > 26.0 {
-        return false;
+    // 1. Find strongest neutral-gray vertical left border in x=0.42..0.58.
+    let lx0 = (w * 42) / 100;
+    let lx1 = (w * 58) / 100;
+    let vy0 = (h * 20) / 100;
+    let vy1 = (h * 60) / 100;
+    let vstep = (h / 180).max(1);
+    let mut best_lx = None;
+    let mut best_lfrac = 0.0f32;
+    for x in lx0..=lx1.min(w - 1) {
+        let mut hits = 0usize;
+        let mut tot = 0usize;
+        let mut y = vy0;
+        while y < vy1 {
+            if is_panel_border_gray(bgra, w, x, y) {
+                hits += 1;
+            }
+            tot += 1;
+            y += vstep;
+        }
+        let frac = if tot > 0 { hits as f32 / tot as f32 } else { 0.0 };
+        if frac > best_lfrac {
+            best_lfrac = frac;
+            best_lx = Some(x);
+        }
+    }
+    let px0 = best_lx?;
+    if best_lfrac < 0.70 {
+        return None;
     }
 
-    // Left-side dark-slate hideout station info panel.
-    let left_panel = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.38, 0.10, 0.72);
-    let panel_lum = avg_lum(left_panel);
-    let panel_std = region_lum_stddev(t, 0.0, 1.0, 0.02, 0.38, 0.10, 0.72);
-    if !(12.0..=78.0).contains(&panel_lum)
-        || panel_std < 5.0
-        || panel_std > 52.0
-        || left_panel.2 + 4.0 < left_panel.0
-    {
-        return false;
+    // 2. Find strongest neutral-gray vertical right border in x=0.95..1.00.
+    let rx0 = (w * 95) / 100;
+    let mut best_rx = None;
+    let mut best_rfrac = 0.0f32;
+    for x in rx0..w {
+        let mut hits = 0usize;
+        let mut tot = 0usize;
+        let mut y = vy0;
+        while y < vy1 {
+            if is_panel_border_gray(bgra, w, x, y) {
+                hits += 1;
+            }
+            tot += 1;
+            y += vstep;
+        }
+        let frac = if tot > 0 { hits as f32 / tot as f32 } else { 0.0 };
+        if frac > best_rfrac {
+            best_rfrac = frac;
+            best_rx = Some(x);
+        }
+    }
+    let px1 = best_rx?;
+    if best_rfrac < 0.70 || px1 <= px0 {
+        return None;
+    }
+    let pw = px1 - px0;
+    if pw < (w * 38) / 100 || pw > (w * 56) / 100 {
+        return None;
     }
 
-    // Upper panel header must contain sparse bright station title + level text.
-    let hdr_std = region_lum_stddev(t, 0.0, 1.0, 0.03, 0.36, 0.11, 0.32);
-    let bright_thresh = (panel_lum + 45.0).max(95.0);
-    let hdr_bright = region_bright_frac(t, 0.0, 1.0, 0.03, 0.36, 0.11, 0.32, bright_thresh);
-    if hdr_std < 14.0 || !(0.015..=0.30).contains(&hdr_bright) {
-        return false;
+    // 3. Find top horizontal neutral-gray border spanning the panel width.
+    let ty0 = (h * 4) / 100;
+    let ty1 = (h * 35) / 100;
+    let hx0 = px0 + pw / 20;
+    let hx1 = px1 - pw / 20;
+    let hstep = (pw / 120).max(1);
+    let mut best_ty = None;
+    let mut best_tfrac = 0.0f32;
+    for y in ty0..=ty1.min(h - 1) {
+        let mut hits = 0usize;
+        let mut tot = 0usize;
+        let mut x = hx0;
+        while x < hx1 {
+            if is_panel_border_gray(bgra, w, x, y) {
+                hits += 1;
+            }
+            tot += 1;
+            x += hstep;
+        }
+        let frac = if tot > 0 { hits as f32 / tot as f32 } else { 0.0 };
+        if frac > best_tfrac {
+            best_tfrac = frac;
+            best_ty = Some(y);
+        }
+    }
+    let py0 = best_ty?;
+    if best_tfrac < 0.70 {
+        return None;
     }
 
-    // Reject bright desktop windows or all-black frames on the right viewport.
-    let scene_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.45, 0.95, 0.18, 0.82));
-    if !(8.0..=180.0).contains(&scene_lum) {
-        return false;
+    // 4. Confirm the panel header's red close X button in the top-right corner.
+    let close_x0 = px1.saturating_sub((pw * 5) / 100).max(px0);
+    let close_y1 = (py0 + (pw * 5) / 100).min(h);
+    let mut red_hits = 0usize;
+    for y in py0..close_y1 {
+        for x in close_x0..px1 {
+            let idx = (y * w + x) * 4;
+            let b = bgra[idx] as u32;
+            let g = bgra[idx + 1] as u32;
+            let r = bgra[idx + 2] as u32;
+            if r > 70 && r > g * 2 && r > b * 2 {
+                red_hits += 1;
+            }
+        }
+    }
+    if red_hits < 6 {
+        return None;
     }
 
-    true
+    // 5. Find bottom border if present; otherwise clamp to 0.88*h (above bottom bar).
+    let by0 = (py0 + (h * 30) / 100).min(h);
+    let by1 = (h * 88) / 100;
+    let mut best_by = by1.min(h);
+    let mut best_bfrac = 0.0f32;
+    for y in by0..=by1.min(h - 1) {
+        let mut hits = 0usize;
+        let mut tot = 0usize;
+        let mut x = hx0;
+        while x < hx1 {
+            if is_panel_border_gray(bgra, w, x, y) {
+                hits += 1;
+            }
+            tot += 1;
+            x += hstep;
+        }
+        let frac = if tot > 0 { hits as f32 / tot as f32 } else { 0.0 };
+        if frac > best_bfrac {
+            best_bfrac = frac;
+            best_by = y;
+        }
+    }
+    let py1 = if best_bfrac >= 0.70 && best_by > py0 + h / 5 {
+        best_by
+    } else {
+        by1.min(h)
+    };
+
+    Some((px0 as u32, py0 as u32, pw as u32, (py1 - py0) as u32))
 }
 
 fn matches_hideout_fullframe(t: &Thumbnail) -> bool {
-    matches_hideout_overview_fullframe(t) || matches_hideout_detail_fullframe(t)
+    matches_hideout_overview_fullframe(t)
 }
 
-/// Returns `true` when `frame` shows a left-side Hideout station detail panel
+/// Returns `true` when `frame` shows a right-side Hideout station detail panel
 /// (as opposed to the overview screen). Used to ensure station levels are read
-/// ONLY from detail panels and never from overview icon-corner numerals.
+/// ONLY from detail-panel header badges and never from overview icon numerals.
 pub fn is_hideout_detail_frame(frame: &CapturedFrame) -> bool {
     is_hideout_detail_bgra(frame.width, frame.height, &frame.bgra)
 }
 
 /// Zero-copy slice variant of `is_hideout_detail_frame`.
 pub fn is_hideout_detail_bgra(width: u32, height: u32, bgra: &[u8]) -> bool {
-    if width < 64 || height < 32 || bgra.len() < (width as usize) * (height as usize) * 4 {
-        return false;
-    }
-    let thumb = downscale_bgra_slice(width, height, bgra, THUMB_W, THUMB_H);
-    matches_hideout_detail_fullframe(&thumb)
+    find_hideout_detail_panel_rect(width, height, bgra).is_some()
 }
 
 /// Fast downscale of a BGRA8 slice to `tw x th` RGB using 2x2 sub-cell sampling.
@@ -923,8 +1029,8 @@ fn hash_trader_strip_selection(h: &mut u64, frame: &CapturedFrame) {
 /// row (excluding the selected-trader attitude block below y=0.60).
 /// For `TASK_DETAIL`: hashes the trader strip selection band and the detail title ROI.
 /// For `TASKS_LIST`: hashes the trader strip selection band and the task list ROI.
-/// For `HIDEOUT`: hashes the station title and level display ROIs on the left panel
-/// (ignoring the animated 3D hideout scene).
+/// For `HIDEOUT`: hashes the right-side station detail panel header (title + icon
+/// badge) when open and the bottom station-cards bar (ignoring the 3D scene).
 /// For `STASH`: hashes the top-right currency row.
 pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -961,10 +1067,21 @@ pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.52, 0.20, 0.88, 96, 32);
         }
         ScreenKind::Hideout => {
-            // Left-side station title + level display region (kept inside the panel border
-            // to ignore animated background scenes outside the panel).
-            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.38, 0.11, 0.22, 96, 16);
-            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.03, 0.38, 0.21, 0.35, 96, 16);
+            // Right-side station detail panel header (title + icon badge) when open;
+            // fixed marker when on overview so panning 3D scene icons never changes
+            // the hash or triggers redundant re-OCR.
+            if let Some((px, py, pw, _ph)) =
+                find_hideout_detail_panel_rect(frame.width, frame.height, &frame.bgra)
+            {
+                fnv1a_update(&mut h, 1);
+                let fx0 = (px as f32 / frame.width as f32).clamp(0.0, 1.0);
+                let fx1 = ((px as f32 + pw as f32 * 0.88) / frame.width as f32).clamp(fx0, 1.0);
+                let fy0 = (py as f32 / frame.height as f32).clamp(0.0, 1.0);
+                let fy1 = ((py as f32 + pw as f32 * 0.14) / frame.height as f32).clamp(fy0, 1.0);
+                hash_text_mask(&mut h, frame, 0.0, 1.0, fx0, fx1, fy0, fy1, 96, 20);
+            } else {
+                fnv1a_update(&mut h, 0);
+            }
             // Bottom station-cards bar so scrolling the overview bar triggers re-OCR.
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965, 128, 12);
         }
@@ -2534,19 +2651,39 @@ mod tests {
 
     fn synthetic_hideout_frame(title_variant: u8, level_variant: u8, bg_shade: u8) -> CapturedFrame {
         let (w, h) = (1920u32, 1080u32);
-        let mut f = solid_frame(w, h, 36 + bg_shade, 34 + bg_shade, 30 + bg_shade);
-        // Dark top chrome bar and bottom toolbar
-        fill_rect(&mut f, 0, 0, w, 56, 18, 22, 26);
-        fill_rect(&mut f, 0, 972, w, h, 16, 20, 24);
-        // Left-side dark-slate hideout station detail panel
-        fill_rect(&mut f, 38, 108, 768, 820, 24, 32, 42);
-        fill_rect(&mut f, 46, 116, 760, 340, 32, 42, 54);
-        // Bright station title bars (y=0.13..0.18)
-        let title_x1 = if title_variant == 0 { 420 } else { 580 };
-        fill_rect(&mut f, 78, 148, title_x1, 188, 232, 235, 238);
-        // Bright level bars (y=0.22..0.26)
-        let level_x1 = if level_variant == 0 { 290 } else { 370 };
-        fill_rect(&mut f, 78, 244, level_x1, 278, 226, 230, 234);
+        let mut f = solid_frame(w, h, 16 + bg_shade, 15 + bg_shade, 11 + bg_shade);
+        // Dark neutral top chrome bar
+        fill_rect(&mut f, 0, 0, w, 58, 22, 20, 15);
+        // Bright top-left HIDEOUT hexagon emblem + title anchor (x=0.005..0.12, y=0.01..0.095)
+        fill_rect(&mut f, 20, 22, 62, 82, 220, 215, 200);
+        fill_rect(&mut f, 76, 40, 195, 66, 215, 210, 195);
+        // Dark neutral bottom station-cards strip (y=0.89..0.965)
+        fill_rect(&mut f, 0, 960, w, 1044, 24, 22, 18);
+        for i in 0..6 {
+            let x = 120 + i * 280;
+            fill_rect(&mut f, x, 982, x + 110, 1004, 210, 205, 195);
+            fill_rect(&mut f, x + 10, 1012, x + 80, 1026, 155, 150, 140);
+        }
+        // Bottom nav bar: inactive MAIN MENU, bright HIDEOUT, inactive CHARACTER
+        fill_rect(&mut f, 10, 1046, 140, 1078, 36, 36, 33);
+        fill_rect(&mut f, 154, 1046, 268, 1078, 128, 126, 116);
+        fill_rect(&mut f, 786, 1046, 940, 1078, 36, 36, 33);
+        // Right-side dark-slate hideout station detail panel (x=952..1898, y=82..928)
+        fill_rect(&mut f, 952, 82, 1898, 928, 12, 12, 12);
+        fill_rect(&mut f, 953, 83, 1897, 222, 28, 28, 28);
+        // 1px neutral-gray outer border (matching real EFT panel border lum=92)
+        fill_rect(&mut f, 952, 82, 1899, 83, 92, 92, 92);
+        fill_rect(&mut f, 952, 928, 1899, 929, 92, 92, 92);
+        fill_rect(&mut f, 952, 82, 953, 929, 92, 92, 92);
+        fill_rect(&mut f, 1898, 82, 1899, 929, 92, 92, 92);
+        // Red X close button at top-right of panel
+        fill_rect(&mut f, 1872, 90, 1888, 106, 120, 32, 32);
+        // Bright station title bars inside panel header
+        let title_x1 = if title_variant == 0 { 1320 } else { 1520 };
+        fill_rect(&mut f, 1072, 124, title_x1, 156, 232, 235, 238);
+        // Bright badge numeral inside bottom-right of hexagon icon
+        let badge_x1 = if level_variant == 0 { 1036 } else { 1048 };
+        fill_rect(&mut f, 1016, 162, badge_x1, 180, 236, 236, 236);
         f
     }
 
