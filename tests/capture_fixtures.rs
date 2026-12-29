@@ -535,4 +535,34 @@ mod fixture_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn hideout_miss_probe_logs_station_name_on_unclassified_frame() {
+        use eft_hq::capture::{classify_frame, CapturedFrame};
+        use eft_hq::recognition::log_hideout_miss_if_found;
+
+        let (w, h) = (1280u32, 720u32);
+        let mut bgra = vec![24u8; (w as usize) * (h as usize) * 4];
+        for px in bgra.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        draw_text_5x7(&mut bgra, w, h, 180, 260, 5, "SECURITY", 235, 238, 242);
+        let frame = CapturedFrame { width: w, height: h, bgra: bgra.clone() };
+        assert_eq!(classify_frame(&frame), None);
+
+        let dir = std::env::temp_dir().join(format!("eft-hq-hideout-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let hit = log_hideout_miss_if_found(&dir, w, h, &bgra, "2026-12-29T07:05:00Z");
+        println!("HIDEOUT-MISS PROBE HIT: {:?}", hit);
+        let (station, snippet) = hit.expect("probe should detect SECURITY on unclassified frame");
+        assert_eq!(station, "Security");
+        assert!(!snippet.is_empty());
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("2026-12-29T07:05:00Z HIDEOUT-MISS station=\"Security\" ocr=\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

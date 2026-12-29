@@ -43,6 +43,8 @@ pub const EFT_PROCESS_NAME: &str = "EscapeFromTarkov.exe";
 pub const CAPTURE_INTERVAL: Duration = Duration::from_secs(2);
 /// Minimum interval between incremental log-pipeline raid-state checks.
 pub const RAID_POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// Minimum interval between unclassified-frame `HIDEOUT-MISS` OCR probes.
+pub const HIDEOUT_MISS_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 /// Compact thumbnail width used for cheap classification.
 pub const THUMB_W: usize = 160;
 /// Compact thumbnail height used for cheap classification.
@@ -973,8 +975,16 @@ fn screen_label(screen: Option<ScreenKind>) -> &'static str {
 // Async latest-slot mailbox & controller
 // ---------------------------------------------------------------------------
 
+enum WorkerTask {
+    Capture(CaptureWorkItem),
+    ProbeHideoutMiss {
+        frame: CapturedFrame,
+        captured_utc: String,
+    },
+}
+
 struct LatestSlot {
-    item: Mutex<Option<CaptureWorkItem>>,
+    item: Mutex<Option<WorkerTask>>,
     cv: Condvar,
     stop: AtomicBool,
 }
@@ -992,12 +1002,24 @@ impl LatestSlot {
     /// worker always processes the newest frame without unbounded queueing.
     fn publish(&self, item: CaptureWorkItem) {
         if let Ok(mut guard) = self.item.lock() {
-            *guard = Some(item);
+            *guard = Some(WorkerTask::Capture(item));
             self.cv.notify_one();
         }
     }
 
-    fn take_blocking(&self) -> Option<CaptureWorkItem> {
+    /// Low-priority publish for unclassified `HIDEOUT-MISS` diagnostic probes:
+    /// never overwrites a pending real capture item.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn publish_probe_if_idle(&self, frame: CapturedFrame, captured_utc: String) {
+        if let Ok(mut guard) = self.item.lock() {
+            if guard.is_none() {
+                *guard = Some(WorkerTask::ProbeHideoutMiss { frame, captured_utc });
+                self.cv.notify_one();
+            }
+        }
+    }
+
+    fn take_blocking(&self) -> Option<WorkerTask> {
         let mut guard = self.item.lock().ok()?;
         loop {
             if let Some(item) = guard.take() {
@@ -1144,10 +1166,26 @@ impl CaptureController {
                 let mut wallet_confirmer = recognition::WalletConfirmer::new();
                 let mut quest_confirmer = recognition::QuestNameConfirmer::new();
                 let mut hideout_confirmer = recognition::HideoutLevelConfirmer::new();
-                while let Some(item) = ocr_slot.take_blocking() {
+                while let Some(task) = ocr_slot.take_blocking() {
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
                     }
+                    let item = match task {
+                        WorkerTask::Capture(item) => item,
+                        WorkerTask::ProbeHideoutMiss {
+                            frame,
+                            captured_utc,
+                        } => {
+                            let _ = recognition::log_hideout_miss_if_found(
+                                &ocr_cfg.data_dir,
+                                frame.width,
+                                frame.height,
+                                &frame.bgra,
+                                &captured_utc,
+                            );
+                            continue;
+                        }
+                    };
                     let outcome = recognition::process_capture_item_with_all_confirmers(
                         &ocr_cfg.data_dir,
                         &item,
@@ -1714,6 +1752,8 @@ mod platform {
         let mut wallet_retry_hash: Option<u64> = None;
         let mut quest_retry_hash: Option<u64> = None;
         let mut hideout_retry_hash: Option<u64> = None;
+        let mut last_miss_probe = Instant::now() - HIDEOUT_MISS_PROBE_INTERVAL;
+        let mut last_miss_hash: Option<u64> = None;
 
         while !stop.load(Ordering::Acquire) {
             if last_raid_poll.elapsed() >= RAID_POLL_INTERVAL {
@@ -1850,6 +1890,7 @@ mod platform {
                     last_screen_class = Some(screen_opt);
 
                     if let Some(screen) = stability.observe(screen_opt) {
+                        last_miss_hash = None;
                         let hash = region_hash(&frame, screen);
                         let retry_wallet = wallet_unconfirmed.swap(false, Ordering::AcqRel)
                             && wallet_retry_hash != Some(hash);
@@ -1872,6 +1913,16 @@ mod platform {
                                 region_hash: hash,
                                 captured_utc: timeutil::iso(timeutil::now()),
                             });
+                        }
+                    } else if screen_opt.is_none()
+                        && last_miss_probe.elapsed() >= HIDEOUT_MISS_PROBE_INTERVAL
+                    {
+                        let mut miss_h: u64 = 0xcbf29ce484222325;
+                        hash_text_mask(&mut miss_h, &frame, 0.0, 1.0, 0.02, 0.98, 0.06, 0.94, 48, 24);
+                        if last_miss_hash != Some(miss_h) {
+                            last_miss_probe = Instant::now();
+                            last_miss_hash = Some(miss_h);
+                            slot.publish_probe_if_idle(frame, timeutil::iso(timeutil::now()));
                         }
                     }
                 }
@@ -2362,5 +2413,27 @@ mod tests {
         assert_eq!(s, "\"HIDEOUT\"");
         let back: ScreenKind = serde_json::from_str(&s).unwrap();
         assert_eq!(back, ScreenKind::Hideout);
+    }
+
+    #[test]
+    fn latest_slot_probe_never_overwrites_capture_work() {
+        let slot = LatestSlot::new();
+        let cap = CaptureWorkItem {
+            screen: ScreenKind::Trading,
+            frame: solid_frame(64, 32, 10, 20, 30),
+            region_hash: 99,
+            captured_utc: "2026-12-29T07:00:00Z".into(),
+        };
+        slot.publish(cap);
+        slot.publish_probe_if_idle(solid_frame(64, 32, 0, 0, 0), "2026-12-29T07:00:01Z".into());
+        match slot.take_blocking() {
+            Some(WorkerTask::Capture(item)) => {
+                assert_eq!(item.screen, ScreenKind::Trading);
+                assert_eq!(item.region_hash, 99);
+            }
+            _ => panic!("probe overwrote pending capture task"),
+        }
+        slot.publish_probe_if_idle(solid_frame(64, 32, 0, 0, 0), "2026-12-29T07:00:02Z".into());
+        assert!(matches!(slot.take_blocking(), Some(WorkerTask::ProbeHideoutMiss { .. })));
     }
 }

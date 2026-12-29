@@ -288,6 +288,48 @@ pub struct ParsedTrading {
     pub lls_count: usize,
 }
 
+/// Parsed subset of wallet currencies (`RUB`, `EUR`, `USD`) from an OCR read.
+/// Each currency is parsed, validated, confirmed, and persisted independently so
+/// a dropped or corrupted group in one currency never blocks another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PartialWallet {
+    pub rub: Option<u64>,
+    pub eur: Option<u64>,
+    pub usd: Option<u64>,
+}
+
+impl PartialWallet {
+    pub fn from_wallet(w: &Wallet) -> Self {
+        Self {
+            rub: Some(w.rub),
+            eur: Some(w.eur),
+            usd: Some(w.usd),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rub.is_none() && self.eur.is_none() && self.usd.is_none()
+    }
+
+    pub fn present_count(&self) -> usize {
+        usize::from(self.rub.is_some())
+            + usize::from(self.eur.is_some())
+            + usize::from(self.usd.is_some())
+    }
+
+    pub fn as_wallet(&self) -> Option<Wallet> {
+        match (self.rub, self.eur, self.usd) {
+            (Some(rub), Some(eur), Some(usd)) => Some(Wallet {
+                rub,
+                eur,
+                usd,
+                captured_utc: None,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Returns `true` when `candidate` equals `confirmed` with one or more trailing
 /// 3-digit groups stripped (e.g., `6,960 -> 6`, `5,249,736 -> 5` or `5,249`).
 pub fn is_leading_digit_group_prefix(confirmed: u64, candidate: u64) -> bool {
@@ -313,6 +355,19 @@ pub fn is_magnitude_drop_90pct(confirmed: u64, candidate: u64) -> bool {
     (candidate as u128) * 10 <= (confirmed as u128)
 }
 
+/// Check whether a single currency `candidate` is a suspected OCR truncation
+/// relative to its own last confirmed/persisted `confirmed` value.
+/// Returns `Some("prefix")` or `Some("magnitude")` when rejected.
+pub fn check_currency_truncation(confirmed: u64, candidate: u64) -> Option<&'static str> {
+    if is_leading_digit_group_prefix(confirmed, candidate) {
+        return Some("prefix");
+    }
+    if is_magnitude_drop_90pct(confirmed, candidate) {
+        return Some("magnitude");
+    }
+    None
+}
+
 /// Check whether any currency in `candidate` is a suspected OCR truncation
 /// relative to the last confirmed/persisted `current` wallet.
 /// Returns `Some("prefix")` or `Some("magnitude")` when rejected.
@@ -322,37 +377,101 @@ pub fn check_wallet_truncation(current: &Wallet, candidate: &Wallet) -> Option<&
         (current.eur, candidate.eur),
         (current.usd, candidate.usd),
     ] {
-        if is_leading_digit_group_prefix(cur, cand) {
-            return Some("prefix");
-        }
-        if is_magnitude_drop_90pct(cur, cand) {
-            return Some("magnitude");
+        if let Some(kind) = check_currency_truncation(cur, cand) {
+            return Some(kind);
         }
     }
     None
 }
 
-/// Requires two consecutive accepted reads to agree on all three wallet values
-/// exactly before any changed wallet (including the first-ever wallet) is written.
-/// Rejects suspected truncations (leading digit-group prefix or >=90% drop)
-/// against the persisted `manual.wallet` before confirmation can ever advance.
+/// Independent two-read confirmer for a single currency (`RUB`, `EUR`, or `USD`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CurrencyConfirmer {
+    pending: Option<u64>,
+}
+
+impl CurrencyConfirmer {
+    fn check(&mut self, current: Option<u64>, candidate: Option<u64>) -> WalletConfirm {
+        let Some(val) = candidate else {
+            self.pending = None;
+            return WalletConfirm::Missing;
+        };
+        if let Some(cur) = current {
+            if cur == val {
+                self.pending = None;
+                return WalletConfirm::Unchanged;
+            }
+            if check_currency_truncation(cur, val).is_some() {
+                self.pending = None;
+                return WalletConfirm::SuspectedTruncation;
+            }
+        }
+        if self.pending == Some(val) {
+            self.pending = None;
+            WalletConfirm::Confirmed
+        } else {
+            self.pending = Some(val);
+            WalletConfirm::Unconfirmed
+        }
+    }
+}
+
+/// Per-currency confirmation outcomes from a single frame read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalletConfirmTriple {
+    pub rub: WalletConfirm,
+    pub eur: WalletConfirm,
+    pub usd: WalletConfirm,
+}
+
+impl WalletConfirmTriple {
+    pub fn any_confirmed(&self) -> bool {
+        self.rub == WalletConfirm::Confirmed
+            || self.eur == WalletConfirm::Confirmed
+            || self.usd == WalletConfirm::Confirmed
+    }
+
+    pub fn any_unconfirmed(&self) -> bool {
+        self.rub == WalletConfirm::Unconfirmed
+            || self.eur == WalletConfirm::Unconfirmed
+            || self.usd == WalletConfirm::Unconfirmed
+    }
+
+    pub fn any_truncated(&self) -> bool {
+        self.rub == WalletConfirm::SuspectedTruncation
+            || self.eur == WalletConfirm::SuspectedTruncation
+            || self.usd == WalletConfirm::SuspectedTruncation
+    }
+
+    pub fn all_missing(&self) -> bool {
+        self.rub == WalletConfirm::Missing
+            && self.eur == WalletConfirm::Missing
+            && self.usd == WalletConfirm::Missing
+    }
+}
+
+/// Maintains an independent two-read confirmer and truncation guard for each
+/// currency (`RUB`, `EUR`, `USD`). One currency's discard or suspected truncation
+/// never blocks another currency from confirming and writing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WalletConfirmer {
-    pending: Option<(u64, u64, u64)>,
+    rub: CurrencyConfirmer,
+    eur: CurrencyConfirmer,
+    usd: CurrencyConfirmer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WalletConfirm {
-    /// No wallet was parsed in this read; clears any pending candidate.
+    /// Currency was not parsed in this read; clears that currency's pending candidate.
     Missing,
-    /// Matches the currently persisted wallet; no write needed; clears pending.
+    /// Matches the currently persisted value for that currency; no write needed; clears pending.
     Unchanged,
-    /// Suspected OCR truncation (leading digit-group prefix or >=90% drop vs persisted wallet).
-    /// Clears pending; must never confirm and never be written.
+    /// Suspected OCR truncation (leading digit-group prefix or >=90% drop vs persisted value).
+    /// Clears that currency's pending; must never confirm and never be written.
     SuspectedTruncation,
-    /// Changed from persisted wallet and matches previous consecutive accepted read.
+    /// Changed from persisted value and matches previous consecutive accepted read for this currency.
     Confirmed,
-    /// Changed from persisted wallet without two-read agreement; must not write.
+    /// Changed from persisted value without two-read agreement for this currency; must not write.
     Unconfirmed,
 }
 
@@ -361,28 +480,56 @@ impl WalletConfirmer {
         Self::default()
     }
 
-    pub fn check(&mut self, current: Option<&Wallet>, candidate: Option<&Wallet>) -> WalletConfirm {
-        let Some(w) = candidate else {
-            self.pending = None;
-            return WalletConfirm::Missing;
-        };
-        let cand = (w.rub, w.eur, w.usd);
-        if let Some(cur) = current {
-            if (cur.rub, cur.eur, cur.usd) == cand {
-                self.pending = None;
-                return WalletConfirm::Unchanged;
-            }
-            if check_wallet_truncation(cur, w).is_some() {
-                self.pending = None;
-                return WalletConfirm::SuspectedTruncation;
+    /// Check each currency independently against its own last confirmed value.
+    ///
+    /// When `current` is `None` (no persisted wallet yet), we cannot store a
+    /// partial wallet with fabricated `0`s; any currency that confirms before
+    /// all three have confirmed keeps its value armed in `pending` until all
+    /// three are confirmed together on a read.
+    pub fn check_partial(
+        &mut self,
+        current: Option<&Wallet>,
+        candidate: Option<&PartialWallet>,
+    ) -> WalletConfirmTriple {
+        let cand = candidate.copied().unwrap_or_default();
+        let rub = self.rub.check(current.map(|w| w.rub), cand.rub);
+        let eur = self.eur.check(current.map(|w| w.eur), cand.eur);
+        let usd = self.usd.check(current.map(|w| w.usd), cand.usd);
+
+        if current.is_none() {
+            let all_confirmed = rub == WalletConfirm::Confirmed
+                && eur == WalletConfirm::Confirmed
+                && usd == WalletConfirm::Confirmed;
+            if !all_confirmed {
+                if rub == WalletConfirm::Confirmed {
+                    self.rub.pending = cand.rub;
+                }
+                if eur == WalletConfirm::Confirmed {
+                    self.eur.pending = cand.eur;
+                }
+                if usd == WalletConfirm::Confirmed {
+                    self.usd.pending = cand.usd;
+                }
             }
         }
-        if self.pending == Some(cand) {
-            self.pending = None;
+
+        WalletConfirmTriple { rub, eur, usd }
+    }
+
+    /// Aggregate check over a complete triple (retained for compatibility).
+    pub fn check(&mut self, current: Option<&Wallet>, candidate: Option<&Wallet>) -> WalletConfirm {
+        let partial = candidate.map(PartialWallet::from_wallet);
+        let t = self.check_partial(current, partial.as_ref());
+        if t.all_missing() {
+            WalletConfirm::Missing
+        } else if t.any_confirmed() {
             WalletConfirm::Confirmed
-        } else {
-            self.pending = Some(cand);
+        } else if t.any_truncated() {
+            WalletConfirm::SuspectedTruncation
+        } else if t.any_unconfirmed() {
             WalletConfirm::Unconfirmed
+        } else {
+            WalletConfirm::Unchanged
         }
     }
 }
@@ -1296,19 +1443,45 @@ pub fn parse_rep_token(raw: &str) -> Option<f64> {
 
 /// Parse wallet totals (`RUB`, `EUR`, `USD`) from OCR text containing lines like:
 /// `"P 3 884 øø8 e 6256 S 1197"` or `"₽ 3 884 008 € 6 256 $ 1 197"`.
+/// Returns `Some(Wallet)` only when all three currencies parsed cleanly without
+/// corrupted trailing groups.
 pub fn parse_wallet_text(raw: &str) -> Option<Wallet> {
-    // Evaluate line by line first (best match), then whole text concatenated.
     let mut candidates: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
     let joined = raw.lines().collect::<Vec<_>>().join(" ");
     if !joined.is_empty() {
         candidates.push(joined);
     }
     for line in candidates {
-        if let Some(w) = parse_wallet_line(&line) {
+        if let Some(w) = parse_wallet_partial_line(&line).as_wallet() {
             return Some(w);
         }
     }
     None
+}
+
+/// Parse each wallet currency (`RUB`, `EUR`, `USD`) independently from OCR text.
+/// A corrupted trailing group invalidates ONLY that currency, leaving any other
+/// cleanly parsed currencies available for independent confirmation and writing.
+pub fn parse_wallet_partial_text(raw: &str) -> PartialWallet {
+    let mut candidates: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
+    let joined = raw.lines().collect::<Vec<_>>().join(" ");
+    if !joined.is_empty() {
+        candidates.push(joined);
+    }
+    let mut best = PartialWallet::default();
+    let mut best_count = 0usize;
+    for line in candidates {
+        let p = parse_wallet_partial_line(&line);
+        let cnt = p.present_count();
+        if cnt == 3 {
+            return p;
+        }
+        if cnt > best_count {
+            best = p;
+            best_count = cnt;
+        }
+    }
+    best
 }
 
 fn is_corrupted_digit_group(tok: &str) -> bool {
@@ -1335,7 +1508,7 @@ fn clean_wallet_group(tok: &str) -> Option<String> {
     clean_digits(tok)
 }
 
-fn parse_wallet_line(line: &str) -> Option<Wallet> {
+fn parse_wallet_partial_line(line: &str) -> PartialWallet {
     let mut rub: Option<u64> = None;
     let mut eur: Option<u64> = None;
     let mut usd: Option<u64> = None;
@@ -1388,6 +1561,11 @@ fn parse_wallet_line(line: &str) -> Option<Wallet> {
                 }
             }
             if invalidated {
+                match k {
+                    CurrencyKind::Rub => rub = None,
+                    CurrencyKind::Eur => eur = None,
+                    CurrencyKind::Usd => usd = None,
+                }
                 i = j;
                 continue;
             }
@@ -1395,15 +1573,7 @@ fn parse_wallet_line(line: &str) -> Option<Wallet> {
         i += 1;
     }
 
-    match (rub, eur, usd) {
-        (Some(r), Some(e), Some(u)) => Some(Wallet {
-            rub: r,
-            eur: e,
-            usd: u,
-            captured_utc: None,
-        }),
-        _ => None,
-    }
+    PartialWallet { rub, eur, usd }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2744,13 +2914,14 @@ fn recognize_bgra_with_engine(
             let text = engine
                 .recognize_bgra(&crop, cw, ch)
                 .map_err(RecognizeError::worker)?;
-            let wallet = parse_wallet_text(&text).ok_or_else(|| {
-                RecognizeError::discard(
+            let partial = parse_wallet_partial_text(&text);
+            if partial.is_empty() {
+                return Err(RecognizeError::discard(
                     "could not parse RUB/EUR/USD wallet totals from STASH region",
                     Some(text.clone()),
-                )
-            })?;
-            Ok(FrameRead::Stash(wallet, Some(text)))
+                ));
+            }
+            Ok(FrameRead::Stash(partial, Some(text)))
         }
     }
 }
@@ -2761,7 +2932,7 @@ enum FrameRead {
     TaskDetail(QuestNameReading),
     TasksList(ParsedTasks),
     Hideout(Vec<HideoutLevelReading>, Option<String>),
-    Stash(Wallet, Option<String>),
+    Stash(PartialWallet, Option<String>),
 }
 
 #[cfg(windows)]
@@ -2774,7 +2945,7 @@ fn recognize_trading_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result
 }
 
 #[cfg(windows)]
-fn recognize_stash_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result<(Wallet, Option<String>), RecognizeError> {
+fn recognize_stash_frame_inner(width: u32, height: u32, bgra: &[u8]) -> Result<(PartialWallet, Option<String>), RecognizeError> {
     let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
     match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Stash, &engine)? {
         FrameRead::Stash(w, raw_ocr) => Ok((w, raw_ocr)),
@@ -2814,7 +2985,7 @@ fn recognize_trading_frame_inner(_width: u32, _height: u32, _bgra: &[u8]) -> Res
 }
 
 #[cfg(not(windows))]
-fn recognize_stash_frame_inner(_width: u32, _height: u32, _bgra: &[u8]) -> Result<(Wallet, Option<String>), RecognizeError> {
+fn recognize_stash_frame_inner(_width: u32, _height: u32, _bgra: &[u8]) -> Result<(PartialWallet, Option<String>), RecognizeError> {
     Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
 }
 
@@ -2843,7 +3014,12 @@ pub fn recognize_trading_frame(width: u32, height: u32, bgra: &[u8]) -> Result<P
 
 /// Run real OCR recognition on an in-memory STASH frame.
 pub fn recognize_stash_frame(width: u32, height: u32, bgra: &[u8]) -> Result<Wallet, String> {
-    recognize_stash_frame_inner(width, height, bgra).map(|(w, _)| w).map_err(|e| e.reason)
+    recognize_stash_frame_inner(width, height, bgra)
+        .map_err(|e| e.reason)
+        .and_then(|(w, _)| {
+            w.as_wallet()
+                .ok_or_else(|| "could not parse RUB/EUR/USD wallet totals from STASH region".to_string())
+        })
 }
 
 /// Run real OCR recognition on an in-memory TASK_DETAIL frame.
@@ -2875,6 +3051,132 @@ fn recognize_hideout_frame_inner(
     _bgra: &[u8],
 ) -> Result<(Vec<HideoutLevelReading>, Option<String>), RecognizeError> {
     Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
+}
+
+/// Check whether raw OCR text from an unclassified screen contains any known
+/// canonical hideout station name (word-bounded, case-insensitive, OCR-skeleton
+/// tolerant for `0/O`, `1/I`, `5/S`, `8/B`).
+///
+/// Excludes `"Stash"` because the Stash/Character/Trading screens show `"STASH"`
+/// frequently and would drown out real hideout near-misses.
+pub fn find_hideout_station_mention(raw: &str) -> Option<&'static str> {
+    let norm = normalize_station_compare(raw);
+    if norm.is_empty() {
+        return None;
+    }
+    let padded = format!(" {} ", norm);
+    for &st in &HIDEOUT_STATIONS {
+        if st == "Stash" {
+            continue;
+        }
+        let target = normalize_station_compare(st);
+        let needle = format!(" {} ", target);
+        if padded.contains(&needle) {
+            return Some(st);
+        }
+    }
+    let skel = ocr_station_skeleton(&norm, false);
+    let skel_padded = format!(" {} ", skel);
+    for &st in &HIDEOUT_STATIONS {
+        if st == "Stash" {
+            continue;
+        }
+        let target = ocr_station_skeleton(&normalize_station_compare(st), false);
+        let needle = format!(" {} ", target);
+        if skel_padded.contains(&needle) {
+            return Some(st);
+        }
+    }
+    None
+}
+
+/// Format a `HIDEOUT-MISS` diagnostic line for `capture.log`.
+pub fn format_hideout_miss_line(captured_utc: &str, station: &str, raw_ocr: &str) -> String {
+    format!(
+        "{} HIDEOUT-MISS station=\"{}\" ocr=\"{}\"",
+        captured_utc,
+        format_ocr_snippet(station),
+        format_ocr_snippet(raw_ocr)
+    )
+}
+
+/// Downscale a BGRA8 frame to grayscale-BGRA capped at `max_w` pixels wide for fast
+/// in-memory WinRT OCR probing of unclassified screens.
+#[cfg(windows)]
+fn downscale_bgra_for_probe(bgra: &[u8], width: u32, height: u32, max_w: u32) -> (Vec<u8>, u32, u32) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || bgra.len() < w * h * 4 {
+        return (Vec::new(), 0, 0);
+    }
+    let (tw, th) = if width > max_w {
+        let nw = max_w as usize;
+        let nh = ((h * nw) / w).max(1);
+        (nw, nh)
+    } else {
+        (w, h)
+    };
+    let pad = 8usize;
+    let ow = tw + pad * 2;
+    let oh = th + pad * 2;
+    let mut out = vec![255u8; ow * oh * 4];
+    for ty in 0..th {
+        let y0 = (ty * h) / th;
+        let y1 = (((ty + 1) * h) / th).max(y0 + 1).min(h);
+        for tx in 0..tw {
+            let x0 = (tx * w) / tw;
+            let x1 = (((tx + 1) * w) / tw).max(x0 + 1).min(w);
+            let mut sum = 0u32;
+            let mut cnt = 0u32;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    sum += px_luma(bgra, width, sx as u32, sy as u32) as u32;
+                    cnt += 1;
+                }
+            }
+            let lum = (sum / cnt.max(1)) as f32;
+            // Contrast-stretch bright-on-dark UI text to dark-on-white (matching
+            // preprocess_crop_for_ocr) so WinRT OCR reliably reads panel headers.
+            let norm = ((lum - 70.0) / 140.0).clamp(0.0, 1.0);
+            let ink = ((1.0 - norm) * 255.0).round() as u8;
+            let di = ((ty + pad) * ow + (tx + pad)) * 4;
+            out[di] = ink;
+            out[di + 1] = ink;
+            out[di + 2] = ink;
+            out[di + 3] = 255;
+        }
+    }
+    (out, ow as u32, oh as u32)
+}
+
+/// Probe an unclassified frame for known hideout station names.
+/// When a station name is found in OCR, logs a `HIDEOUT-MISS` line to
+/// `<data_dir>/capture.log` and returns `Some((station, snippet))`.
+pub fn log_hideout_miss_if_found(
+    data_dir: &Path,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    captured_utc: &str,
+) -> Option<(&'static str, String)> {
+    #[cfg(windows)]
+    {
+        let (probe_buf, pw, ph) = downscale_bgra_for_probe(bgra, width, height, 1280);
+        if pw == 0 || ph == 0 {
+            return None;
+        }
+        let engine = winrt_ocr::Engine::new().ok()?;
+        let text = engine.recognize_bgra(&probe_buf, pw, ph).ok()?;
+        let station = find_hideout_station_mention(&text)?;
+        let snippet = format_ocr_snippet(&text);
+        append_capture_log(data_dir, &format_hideout_miss_line(captured_utc, station, &snippet));
+        Some((station, snippet))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (data_dir, width, height, bgra, captured_utc);
+        None
+    }
 }
 
 /// Run real OCR recognition on an in-memory HIDEOUT frame.
@@ -3028,26 +3330,188 @@ pub fn apply_captured_level_to_manual(
 
 /// Apply a validated wallet read to `manual`.
 /// Returns `true` iff any currency amount changed.
-/// Refuses suspected OCR truncations so no capture code path can ever write one.
+/// Refuses suspected OCR truncations per currency so no capture code path can ever write one.
 pub fn apply_wallet_to_manual(manual: &mut Manual, w: &Wallet, captured_utc: &str) -> bool {
-    if let Some(cur) = &manual.wallet {
-        if check_wallet_truncation(cur, w).is_some() {
-            return false;
+    let partial = PartialWallet::from_wallet(w);
+    let triple = WalletConfirmTriple {
+        rub: WalletConfirm::Confirmed,
+        eur: WalletConfirm::Confirmed,
+        usd: WalletConfirm::Confirmed,
+    };
+    apply_partial_wallet_to_manual(manual, &partial, triple, captured_utc)
+}
+
+/// Apply independently confirmed wallet currencies to `manual.wallet`.
+///
+/// For an existing `manual.wallet`, each `Confirmed` currency is defense-in-depth
+/// checked against its own previous value (`check_currency_truncation`) and
+/// written independently without touching other currencies.
+/// For a brand-new `manual.wallet` (`None`), only initializes the record once all
+/// three currencies have confirmed values so no currency is ever fabricated as `0`.
+pub fn apply_partial_wallet_to_manual(
+    manual: &mut Manual,
+    partial: &PartialWallet,
+    triple: WalletConfirmTriple,
+    captured_utc: &str,
+) -> bool {
+    match &mut manual.wallet {
+        Some(cur) => {
+            let mut changed = false;
+            if triple.rub == WalletConfirm::Confirmed {
+                if let Some(val) = partial.rub {
+                    if check_currency_truncation(cur.rub, val).is_none() && cur.rub != val {
+                        cur.rub = val;
+                        changed = true;
+                    }
+                }
+            }
+            if triple.eur == WalletConfirm::Confirmed {
+                if let Some(val) = partial.eur {
+                    if check_currency_truncation(cur.eur, val).is_none() && cur.eur != val {
+                        cur.eur = val;
+                        changed = true;
+                    }
+                }
+            }
+            if triple.usd == WalletConfirm::Confirmed {
+                if let Some(val) = partial.usd {
+                    if check_currency_truncation(cur.usd, val).is_none() && cur.usd != val {
+                        cur.usd = val;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                cur.captured_utc = Some(captured_utc.to_string());
+            }
+            changed
+        }
+        None => {
+            if triple.rub == WalletConfirm::Confirmed
+                && triple.eur == WalletConfirm::Confirmed
+                && triple.usd == WalletConfirm::Confirmed
+            {
+                if let (Some(rub), Some(eur), Some(usd)) = (partial.rub, partial.eur, partial.usd) {
+                    manual.wallet = Some(Wallet {
+                        rub,
+                        eur,
+                        usd,
+                        captured_utc: Some(captured_utc.to_string()),
+                    });
+                    return true;
+                }
+            }
+            false
         }
     }
-    let changed = match &manual.wallet {
-        Some(cur) => cur.rub != w.rub || cur.eur != w.eur || cur.usd != w.usd,
-        None => true,
-    };
-    if changed {
-        manual.wallet = Some(Wallet {
-            rub: w.rub,
-            eur: w.eur,
-            usd: w.usd,
-            captured_utc: Some(captured_utc.to_string()),
-        });
+}
+
+fn effective_partial_wallet(parsed: &ParsedTrading) -> PartialWallet {
+    if let Some(w) = &parsed.wallet {
+        PartialWallet::from_wallet(w)
+    } else if let Some(raw) = parsed.wallet_raw_ocr.as_deref() {
+        parse_wallet_partial_text(raw)
+    } else {
+        PartialWallet::default()
     }
-    changed
+}
+
+fn log_per_currency_wallet_discards(
+    data_dir: &Path,
+    captured_utc: &str,
+    screen_label: &str,
+    partial: &PartialWallet,
+    triple: WalletConfirmTriple,
+    raw_ocr: Option<&str>,
+) {
+    let ocr_part = raw_ocr
+        .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+        .unwrap_or_default();
+
+    if partial.is_empty() {
+        if let Some(raw) = raw_ocr {
+            append_capture_log(
+                data_dir,
+                &format!(
+                    "{} {} DISCARDED reason=\"could not parse RUB/EUR/USD wallet totals from {} region\" ocr=\"{}\"",
+                    captured_utc,
+                    screen_label,
+                    screen_label,
+                    format_ocr_snippet(raw)
+                ),
+            );
+        }
+        return;
+    }
+
+    for (label, cand, status) in [
+        ("RUB", partial.rub, triple.rub),
+        ("EUR", partial.eur, triple.eur),
+        ("USD", partial.usd, triple.usd),
+    ] {
+        match (status, cand) {
+            (WalletConfirm::SuspectedTruncation, Some(val)) => {
+                append_capture_log(
+                    data_dir,
+                    &format!(
+                        "{} {} DISCARDED reason=\"{}\" currency={} candidate={}:{}{}",
+                        captured_utc,
+                        screen_label,
+                        WALLET_SUSPECTED_TRUNCATION_REASON,
+                        label,
+                        label,
+                        val,
+                        ocr_part
+                    ),
+                );
+            }
+            (WalletConfirm::Unconfirmed, Some(val)) => {
+                append_capture_log(
+                    data_dir,
+                    &format!(
+                        "{} {} DISCARDED reason=\"{}\" currency={} candidate={}:{}",
+                        captured_utc,
+                        screen_label,
+                        WALLET_NOT_CONFIRMED_REASON,
+                        label,
+                        label,
+                        val
+                    ),
+                );
+            }
+            (WalletConfirm::Missing, None) if raw_ocr.is_some() => {
+                append_capture_log(
+                    data_dir,
+                    &format!(
+                        "{} {} DISCARDED reason=\"could not parse {} wallet total from {} region\" currency={}{}",
+                        captured_utc, screen_label, label, screen_label, label, ocr_part
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn format_wallet_summary(partial: &PartialWallet, triple: WalletConfirmTriple) -> String {
+    if partial.is_empty() {
+        return "wallet=UNREAD".to_string();
+    }
+    let fmt_one = |label: &str, cand: Option<u64>, status: WalletConfirm| -> String {
+        match (status, cand) {
+            (WalletConfirm::Unconfirmed, Some(v)) => format!("{}:UNCONFIRMED({})", label, v),
+            (WalletConfirm::SuspectedTruncation, Some(v)) => format!("{}:DISCARDED({})", label, v),
+            (WalletConfirm::Missing, None) => format!("{}:UNREAD", label),
+            (_, Some(v)) => format!("{}:{}", label, v),
+            (_, None) => format!("{}:UNREAD", label),
+        }
+    };
+    format!(
+        "wallet={},{},{}",
+        fmt_one("RUB", partial.rub, triple.rub),
+        fmt_one("EUR", partial.eur, triple.eur),
+        fmt_one("USD", partial.usd, triple.usd),
+    )
 }
 
 fn summarize_traders(traders: &[TraderReading]) -> String {
@@ -3066,7 +3530,7 @@ fn summarize_traders(traders: &[TraderReading]) -> String {
 }
 
 /// Process an already-parsed TRADING read against `<data_dir>/manual.json` and
-/// `<data_dir>/capture.log` using two-read wallet confirmation.
+/// `<data_dir>/capture.log` using independent per-currency two-read confirmation.
 pub fn apply_trading_read_to_dir(
     data_dir: &Path,
     parsed: &ParsedTrading,
@@ -3074,8 +3538,9 @@ pub fn apply_trading_read_to_dir(
     wallet_confirmer: &mut WalletConfirmer,
 ) -> RecognitionOutcome {
     let captured_utc = captured_utc.to_string();
+    let partial = effective_partial_wallet(parsed);
     if let Err(reason) = validate_trading_reps(&parsed.traders) {
-        let ocr_part = if parsed.wallet.is_none() {
+        let ocr_part = if partial.is_empty() {
             parsed
                 .wallet_raw_ocr
                 .as_deref()
@@ -3104,26 +3569,18 @@ pub fn apply_trading_read_to_dir(
     }
 
     let mut manual = state::load_manual(data_dir);
-    let wallet_check = wallet_confirmer.check(manual.wallet.as_ref(), parsed.wallet.as_ref());
-    let write_wallet = wallet_check == WalletConfirm::Confirmed;
-    let wallet_unconfirmed = wallet_check == WalletConfirm::Unconfirmed;
-    let wallet_truncated = wallet_check == WalletConfirm::SuspectedTruncation;
+    let partial_opt = (!partial.is_empty()).then_some(&partial);
+    let triple = wallet_confirmer.check_partial(manual.wallet.as_ref(), partial_opt);
+    let wallet_unconfirmed = triple.any_unconfirmed();
+    let wallet_truncated = triple.any_truncated();
 
-    if parsed.wallet.is_none() {
-        if let Some(raw_ocr) = parsed.wallet_raw_ocr.as_deref() {
-            append_capture_log(
-                data_dir,
-                &format!(
-                    "{} TRADING DISCARDED reason=\"could not parse RUB/EUR/USD wallet totals from TRADING region\" ocr=\"{}\"",
-                    captured_utc,
-                    format_ocr_snippet(raw_ocr)
-                ),
-            );
-        }
-    }
-
-    let (standings_changed, wallet_changed, level_changed) =
-        apply_trading_to_manual_full(&mut manual, parsed, &captured_utc, write_wallet);
+    let (standings_changed, _ignored_wallet_changed, level_changed) =
+        apply_trading_to_manual_full(&mut manual, parsed, &captured_utc, false);
+    let wallet_changed = if triple.any_confirmed() {
+        apply_partial_wallet_to_manual(&mut manual, &partial, triple, &captured_utc)
+    } else {
+        false
+    };
     let updated = standings_changed || wallet_changed || level_changed;
     if updated {
         if let Err(e) = state::save_manual(data_dir, &manual) {
@@ -3148,52 +3605,20 @@ pub fn apply_trading_read_to_dir(
         }
     }
 
-    if wallet_truncated {
-        if let Some(w) = &parsed.wallet {
-            let ocr_part = parsed
-                .wallet_raw_ocr
-                .as_deref()
-                .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
-                .unwrap_or_default();
-            append_capture_log(
-                data_dir,
-                &format!(
-                    "{} TRADING DISCARDED reason=\"{}\" candidate=RUB:{},EUR:{},USD:{}{}",
-                    captured_utc,
-                    WALLET_SUSPECTED_TRUNCATION_REASON,
-                    w.rub,
-                    w.eur,
-                    w.usd,
-                    ocr_part
-                ),
-            );
-        }
-    } else if wallet_unconfirmed {
-        if let Some(w) = &parsed.wallet {
-            append_capture_log(
-                data_dir,
-                &format!(
-                    "{} TRADING DISCARDED reason=\"{}\" candidate=RUB:{},EUR:{},USD:{}",
-                    captured_utc, WALLET_NOT_CONFIRMED_REASON, w.rub, w.eur, w.usd
-                ),
-            );
-        }
-    }
+    log_per_currency_wallet_discards(
+        data_dir,
+        &captured_utc,
+        "TRADING",
+        &partial,
+        triple,
+        parsed.wallet_raw_ocr.as_deref(),
+    );
 
     let level_summary = match parsed.level {
         Some(lv) if (MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&lv) => format!("level={}", lv),
         _ => "level=MISSING".to_string(),
     };
-    let wallet_summary = match (&parsed.wallet, wallet_check) {
-        (Some(w), WalletConfirm::Unconfirmed) => {
-            format!("wallet=UNCONFIRMED(RUB:{},EUR:{},USD:{})", w.rub, w.eur, w.usd)
-        }
-        (Some(w), WalletConfirm::SuspectedTruncation) => {
-            format!("wallet=DISCARDED(RUB:{},EUR:{},USD:{})", w.rub, w.eur, w.usd)
-        }
-        (Some(w), _) => format!("wallet=RUB:{},EUR:{},USD:{}", w.rub, w.eur, w.usd),
-        (None, _) => "wallet=UNREAD".to_string(),
-    };
+    let wallet_summary = format_wallet_summary(&partial, triple);
     append_capture_log(
         data_dir,
         &format!(
@@ -3232,7 +3657,7 @@ pub fn apply_trading_read_to_dir(
 }
 
 /// Process an already-parsed STASH wallet read against `<data_dir>/manual.json`
-/// and `<data_dir>/capture.log` using two-read wallet confirmation.
+/// and `<data_dir>/capture.log` using independent per-currency two-read confirmation.
 pub fn apply_stash_read_to_dir(
     data_dir: &Path,
     wallet: &Wallet,
@@ -3251,64 +3676,34 @@ pub fn apply_stash_read_to_dir_with_ocr(
     captured_utc: &str,
     wallet_confirmer: &mut WalletConfirmer,
 ) -> RecognitionOutcome {
+    let partial = PartialWallet::from_wallet(wallet);
+    apply_stash_partial_read_to_dir_with_ocr(
+        data_dir,
+        &partial,
+        raw_ocr,
+        captured_utc,
+        wallet_confirmer,
+    )
+}
+
+/// Process an already-parsed partial STASH wallet read with independent per-currency
+/// confirmation, truncation guards, persistence, and logging.
+pub fn apply_stash_partial_read_to_dir_with_ocr(
+    data_dir: &Path,
+    partial: &PartialWallet,
+    raw_ocr: Option<&str>,
+    captured_utc: &str,
+    wallet_confirmer: &mut WalletConfirmer,
+) -> RecognitionOutcome {
     let captured_utc = captured_utc.to_string();
     let mut manual = state::load_manual(data_dir);
-    let wallet_check = wallet_confirmer.check(manual.wallet.as_ref(), Some(wallet));
-    if wallet_check == WalletConfirm::SuspectedTruncation {
-        let ocr_part = raw_ocr
-            .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
-            .unwrap_or_default();
-        append_capture_log(
-            data_dir,
-            &format!(
-                "{} STASH DISCARDED reason=\"{}\" candidate=RUB:{},EUR:{},USD:{}{}",
-                captured_utc,
-                WALLET_SUSPECTED_TRUNCATION_REASON,
-                wallet.rub,
-                wallet.eur,
-                wallet.usd,
-                ocr_part
-            ),
-        );
-        return RecognitionOutcome {
-            accepted: false,
-            updated: false,
-            screen: ScreenKind::Stash,
-            captured_utc,
-            standings_captured_utc: state::latest_standings_captured_utc(&manual),
-            hideout_captured_utc: None,
-            wallet: manual.wallet.clone(),
-            wallet_unconfirmed: false,
-            is_worker_error: false,
-            level: manual.level_captured.as_ref().map(|c| c.value),
-            reason: Some(WALLET_SUSPECTED_TRUNCATION_REASON.to_string()),
-        };
-    }
-    if wallet_check == WalletConfirm::Unconfirmed {
-        append_capture_log(
-            data_dir,
-            &format!(
-                "{} STASH DISCARDED reason=\"{}\" candidate=RUB:{},EUR:{},USD:{}",
-                captured_utc, WALLET_NOT_CONFIRMED_REASON, wallet.rub, wallet.eur, wallet.usd
-            ),
-        );
-        return RecognitionOutcome {
-            accepted: false,
-            updated: false,
-            screen: ScreenKind::Stash,
-            captured_utc,
-            standings_captured_utc: state::latest_standings_captured_utc(&manual),
-            hideout_captured_utc: None,
-            wallet: manual.wallet.clone(),
-            wallet_unconfirmed: true,
-            is_worker_error: false,
-            level: manual.level_captured.as_ref().map(|c| c.value),
-            reason: Some(WALLET_NOT_CONFIRMED_REASON.to_string()),
-        };
-    }
+    let partial_opt = (!partial.is_empty()).then_some(partial);
+    let triple = wallet_confirmer.check_partial(manual.wallet.as_ref(), partial_opt);
+    let wallet_unconfirmed = triple.any_unconfirmed();
+    let wallet_truncated = triple.any_truncated();
 
-    let updated = if wallet_check == WalletConfirm::Confirmed {
-        apply_wallet_to_manual(&mut manual, wallet, &captured_utc)
+    let updated = if triple.any_confirmed() {
+        apply_partial_wallet_to_manual(&mut manual, partial, triple, &captured_utc)
     } else {
         false
     };
@@ -3335,11 +3730,53 @@ pub fn apply_stash_read_to_dir_with_ocr(
         }
     }
 
+    log_per_currency_wallet_discards(
+        data_dir,
+        &captured_utc,
+        "STASH",
+        partial,
+        triple,
+        raw_ocr,
+    );
+
+    if !updated && wallet_truncated {
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Stash,
+            captured_utc,
+            standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            hideout_captured_utc: None,
+            wallet: manual.wallet.clone(),
+            wallet_unconfirmed,
+            is_worker_error: false,
+            level: manual.level_captured.as_ref().map(|c| c.value),
+            reason: Some(WALLET_SUSPECTED_TRUNCATION_REASON.to_string()),
+        };
+    }
+    if !updated && wallet_unconfirmed {
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Stash,
+            captured_utc,
+            standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            hideout_captured_utc: None,
+            wallet: manual.wallet.clone(),
+            wallet_unconfirmed: true,
+            is_worker_error: false,
+            level: manual.level_captured.as_ref().map(|c| c.value),
+            reason: Some(WALLET_NOT_CONFIRMED_REASON.to_string()),
+        };
+    }
+
     append_capture_log(
         data_dir,
         &format!(
-            "{} STASH ACCEPTED changed={} wallet=RUB:{},EUR:{},USD:{}",
-            captured_utc, updated, wallet.rub, wallet.eur, wallet.usd
+            "{} STASH ACCEPTED changed={} {}",
+            captured_utc,
+            updated,
+            format_wallet_summary(partial, triple)
         ),
     );
 
@@ -3351,10 +3788,16 @@ pub fn apply_stash_read_to_dir_with_ocr(
         standings_captured_utc: state::latest_standings_captured_utc(&manual),
         hideout_captured_utc: None,
         wallet: manual.wallet.clone(),
-        wallet_unconfirmed: false,
+        wallet_unconfirmed,
         is_worker_error: false,
         level: manual.level_captured.as_ref().map(|c| c.value),
-        reason: None,
+        reason: if wallet_truncated {
+            Some(WALLET_SUSPECTED_TRUNCATION_REASON.to_string())
+        } else if wallet_unconfirmed {
+            Some(WALLET_NOT_CONFIRMED_REASON.to_string())
+        } else {
+            None
+        },
     }
 }
 
@@ -3920,7 +4363,7 @@ pub fn process_capture_item_with_all_confirmers(
                     };
                 }
             };
-            apply_stash_read_to_dir_with_ocr(
+            apply_stash_partial_read_to_dir_with_ocr(
                 data_dir,
                 &wallet,
                 raw_ocr.as_deref(),
@@ -4586,20 +5029,334 @@ mod tests {
         assert!(s2.accepted && !s2.wallet_unconfirmed && s2.updated);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.rub), Some(4_862_342));
 
-        // Verify capture.log recorded suspected truncation reason + OCR snippets.
+        // Verify capture.log recorded per-currency suspected truncation reason + OCR snippets.
         let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
         assert!(log.contains(
-            "TRADING DISCARDED reason=\"suspected truncation\" candidate=RUB:4953063,EUR:6,USD:2254 ocr=\"P 4 953 063 e 6 s 2254\""
+            "TRADING DISCARDED reason=\"suspected truncation\" currency=EUR candidate=EUR:6 ocr=\"P 4 953 063 e 6 s 2254\""
         ));
         assert!(log.contains(
-            "TRADING DISCARDED reason=\"suspected truncation\" candidate=RUB:5057,EUR:6960,USD:2254 ocr=\"P 5 057 e 6 960 s 2254\""
+            "TRADING DISCARDED reason=\"suspected truncation\" currency=RUB candidate=RUB:5057 ocr=\"P 5 057 e 6 960 s 2254\""
         ));
         assert!(log.contains(
-            "TRADING DISCARDED reason=\"suspected truncation\" candidate=RUB:5,EUR:6960,USD:2254 ocr=\"P 5 e 6 960 s 2254\""
+            "TRADING DISCARDED reason=\"suspected truncation\" currency=RUB candidate=RUB:5 ocr=\"P 5 e 6 960 s 2254\""
         ));
         assert!(log.contains(
-            "STASH DISCARDED reason=\"suspected truncation\" candidate=RUB:5249,EUR:6,USD:2254 ocr=\"P 5 249 e 6 s 2254\""
+            "STASH DISCARDED reason=\"suspected truncation\" currency=RUB candidate=RUB:5249 ocr=\"P 5 249 e 6 s 2254\""
         ));
+        assert!(log.contains(
+            "STASH DISCARDED reason=\"suspected truncation\" currency=EUR candidate=EUR:6 ocr=\"P 5 249 e 6 s 2254\""
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wallet_per_currency_live_proof_updates_rub_while_eur_truncated() {
+        let dir = std::env::temp_dir().join(format!(
+            "eft-hq-wallet-live-proof-{}-{}",
+            std::process::id(),
+            timeutil_test_seq()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Exact stored wallet from Jesse's Dec 29 manual.json.
+        let mut seed = Manual::default();
+        seed.wallet = Some(Wallet {
+            rub: 5_108_407,
+            eur: 6_960,
+            usd: 2_254,
+            captured_utc: Some("2026-12-29T05:47:37Z".into()),
+        });
+        state::save_manual(&dir, &seed).unwrap();
+
+        // Exact OCR string from Jesse's Dec 29 capture.log (15+ repeated reads).
+        let live_ocr = "P 5 348 207 e 6 s 2 254";
+        let partial = parse_wallet_partial_text(live_ocr);
+        assert_eq!(
+            partial,
+            PartialWallet {
+                rub: Some(5_348_207),
+                eur: Some(6),
+                usd: Some(2_254),
+            }
+        );
+
+        let mk_trading = |raw_ocr: &str| ParsedTrading {
+            traders: TRADERS
+                .iter()
+                .take(8)
+                .map(|&name| TraderReading {
+                    trader: name.to_string(),
+                    ll: Some(2),
+                    rep: Some(0.60),
+                    locked: false,
+                })
+                .collect(),
+            wallet: parse_wallet_text(raw_ocr),
+            wallet_raw_ocr: Some(raw_ocr.to_string()),
+            level: Some(19),
+            reps_count: 8,
+            lls_count: 8,
+        };
+
+        let mut confirmer = WalletConfirmer::new();
+        // Read 1: RUB unconfirmed, EUR rejected as suspected truncation, USD unchanged.
+        let r1 = apply_trading_read_to_dir(
+            &dir,
+            &mk_trading(live_ocr),
+            "2026-12-29T06:25:14Z",
+            &mut confirmer,
+        );
+        assert!(r1.accepted);
+        assert!(r1.wallet_unconfirmed);
+        assert_eq!(r1.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((5_108_407, 6_960, 2_254))
+        );
+
+        // Read 2: RUB confirms independently -> updates to 5,348,207; EUR holds 6,960; USD holds 2,254.
+        let r2 = apply_trading_read_to_dir(
+            &dir,
+            &mk_trading(live_ocr),
+            "2026-12-29T06:25:16Z",
+            &mut confirmer,
+        );
+        assert!(r2.accepted && r2.updated);
+        assert!(!r2.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((5_348_207, 6_960, 2_254))
+        );
+
+        // Repeat 15 more times: EUR=6 NEVER confirms, RUB and USD hold steady.
+        for i in 0..15 {
+            let ts = format!("2026-12-29T06:25:{:02}Z", 18 + i * 2);
+            let ri = apply_trading_read_to_dir(&dir, &mk_trading(live_ocr), &ts, &mut confirmer);
+            assert!(ri.accepted && !ri.updated && !ri.wallet_unconfirmed);
+            assert_eq!(
+                state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+                Some((5_348_207, 6_960, 2_254))
+            );
+        }
+
+        // Same live string on STASH path also updates RUB independently while holding EUR & USD.
+        let mut seed_stash = Manual::default();
+        seed_stash.wallet = Some(Wallet {
+            rub: 5_108_407,
+            eur: 6_960,
+            usd: 2_254,
+            captured_utc: Some("2026-12-29T05:47:37Z".into()),
+        });
+        state::save_manual(&dir, &seed_stash).unwrap();
+        let mut stash_confirmer = WalletConfirmer::new();
+        let s1 = apply_stash_partial_read_to_dir_with_ocr(
+            &dir,
+            &partial,
+            Some(live_ocr),
+            "2026-12-29T06:26:00Z",
+            &mut stash_confirmer,
+        );
+        assert!(!s1.accepted && !s1.updated && s1.wallet_unconfirmed);
+        let s2 = apply_stash_partial_read_to_dir_with_ocr(
+            &dir,
+            &partial,
+            Some(live_ocr),
+            "2026-12-29T06:26:02Z",
+            &mut stash_confirmer,
+        );
+        assert!(s2.accepted && s2.updated && !s2.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((5_348_207, 6_960, 2_254))
+        );
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains(
+            "TRADING DISCARDED reason=\"suspected truncation\" currency=EUR candidate=EUR:6 ocr=\"P 5 348 207 e 6 s 2 254\""
+        ));
+        assert!(log.contains(
+            "TRADING DISCARDED reason=\"wallet not confirmed\" currency=RUB candidate=RUB:5348207"
+        ));
+        assert!(log.contains("wallet=RUB:5348207,EUR:DISCARDED(6),USD:2254"));
+        assert!(log.contains("STASH ACCEPTED changed=true wallet=RUB:5348207,EUR:DISCARDED(6),USD:2254"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wallet_corrupted_group_fixtures_scoped_per_currency() {
+        // Strict triple parse still rejects every v1.8.3 corrupted-group fixture.
+        // Partial parse rejects ONLY the corrupted currency and keeps clean siblings.
+        assert_eq!(
+            parse_wallet_partial_text("P 5 260 0q4 e 6 960 s 2 254"),
+            PartialWallet {
+                rub: None,
+                eur: Some(6_960),
+                usd: Some(2_254),
+            }
+        );
+        assert_eq!(
+            parse_wallet_partial_text("P 5 260 €6 s 2 25z"),
+            PartialWallet {
+                rub: Some(5_260),
+                eur: Some(6),
+                usd: None,
+            }
+        );
+        assert_eq!(
+            parse_wallet_partial_text("P 5 e 6 960 | s 2 25z"),
+            PartialWallet {
+                rub: Some(5),
+                eur: Some(6_960),
+                usd: None,
+            }
+        );
+        assert_eq!(
+            parse_wallet_partial_text("P 5260 e 6 960 s 2 25z"),
+            PartialWallet {
+                rub: Some(5_260),
+                eur: Some(6_960),
+                usd: None,
+            }
+        );
+
+        // End-to-end: corrupted RUB ("0q4") never blocks EUR updating from 6960 -> 7010.
+        let dir = std::env::temp_dir().join(format!(
+            "eft-hq-wallet-corrupt-per-cur-{}-{}",
+            std::process::id(),
+            timeutil_test_seq()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut seed = Manual::default();
+        seed.wallet = Some(Wallet {
+            rub: 5_260_094,
+            eur: 6_960,
+            usd: 2_254,
+            captured_utc: Some("2026-12-29T05:00:00Z".into()),
+        });
+        state::save_manual(&dir, &seed).unwrap();
+
+        let mk_trading = |raw_ocr: &str| ParsedTrading {
+            traders: TRADERS
+                .iter()
+                .take(8)
+                .map(|&name| TraderReading {
+                    trader: name.to_string(),
+                    ll: Some(2),
+                    rep: Some(0.60),
+                    locked: false,
+                })
+                .collect(),
+            wallet: parse_wallet_text(raw_ocr), // None when any currency corrupted
+            wallet_raw_ocr: Some(raw_ocr.to_string()),
+            level: Some(19),
+            reps_count: 8,
+            lls_count: 8,
+        };
+
+        let mut confirmer = WalletConfirmer::new();
+        let ocr_rub_corrupt = "P 5 260 0q4 e 7 010 s 2 254";
+        let r1 = apply_trading_read_to_dir(&dir, &mk_trading(ocr_rub_corrupt), "2026-12-29T06:30:00Z", &mut confirmer);
+        assert!(r1.accepted && r1.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((5_260_094, 6_960, 2_254))
+        );
+        let r2 = apply_trading_read_to_dir(&dir, &mk_trading(ocr_rub_corrupt), "2026-12-29T06:30:02Z", &mut confirmer);
+        assert!(r2.accepted && r2.updated && !r2.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((5_260_094, 7_010, 2_254))
+        );
+
+        // End-to-end: corrupted USD ("25z") + truncated RUB ("5 260") + truncated EUR ("€6")
+        // leaves ALL three stored balances untouched even across repeated reads!
+        let ocr_all_bad = "P 5 260 €6 s 2 25z";
+        for ts in ["2026-12-29T06:30:04Z", "2026-12-29T06:30:06Z"] {
+            let out = apply_trading_read_to_dir(&dir, &mk_trading(ocr_all_bad), ts, &mut confirmer);
+            assert!(out.accepted && !out.updated && !out.wallet_unconfirmed);
+            assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
+            assert_eq!(
+                state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+                Some((5_260_094, 7_010, 2_254))
+            );
+        }
+
+        // End-to-end: USD flickering between 2300 and 2254 does not block RUB updating cleanly.
+        let r_a = apply_trading_read_to_dir(
+            &dir,
+            &mk_trading("P 5 300 000 e 7 010 s 2 300"),
+            "2026-12-29T06:30:08Z",
+            &mut confirmer,
+        );
+        assert!(r_a.wallet_unconfirmed && !r_a.updated);
+        let r_b = apply_trading_read_to_dir(
+            &dir,
+            &mk_trading("P 5 300 000 e 7 010 s 2 254"),
+            "2026-12-29T06:30:10Z",
+            &mut confirmer,
+        );
+        assert!(r_b.updated && !r_b.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((5_300_000, 7_010, 2_254))
+        );
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("currency=RUB"));
+        assert!(log.contains("currency=USD"));
+        assert!(log.contains("could not parse RUB wallet total"));
+        assert!(log.contains("could not parse USD wallet total"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wallet_initial_seed_waits_for_all_three_confirmed_without_fabricating_zeros() {
+        let dir = std::env::temp_dir().join(format!(
+            "eft-hq-wallet-init-{}-{}",
+            std::process::id(),
+            timeutil_test_seq()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut confirmer = WalletConfirmer::new();
+        let p_partial = PartialWallet {
+            rub: Some(5_000_000),
+            eur: None,
+            usd: Some(2_000),
+        };
+        let p_full = PartialWallet {
+            rub: Some(5_000_000),
+            eur: Some(6_500),
+            usd: Some(2_000),
+        };
+
+        // Two reads missing EUR must NOT create a wallet with eur=0.
+        let r1 = apply_stash_partial_read_to_dir_with_ocr(&dir, &p_partial, Some("P 5 000 000 s 2 000"), "2026-12-29T06:40:00Z", &mut confirmer);
+        assert!(r1.wallet_unconfirmed && !r1.updated);
+        assert_eq!(state::load_manual(&dir).wallet, None);
+
+        let r2 = apply_stash_partial_read_to_dir_with_ocr(&dir, &p_partial, Some("P 5 000 000 s 2 000"), "2026-12-29T06:40:02Z", &mut confirmer);
+        assert!(!r2.updated);
+        assert_eq!(state::load_manual(&dir).wallet, None);
+
+        // Next two reads include EUR -> RUB and USD stay armed, EUR confirms on second read, all 3 initialize.
+        let r3 = apply_stash_partial_read_to_dir_with_ocr(&dir, &p_full, Some("P 5 000 000 e 6 500 s 2 000"), "2026-12-29T06:40:04Z", &mut confirmer);
+        assert!(r3.wallet_unconfirmed && !r3.updated);
+        assert_eq!(state::load_manual(&dir).wallet, None);
+
+        let r4 = apply_stash_partial_read_to_dir_with_ocr(&dir, &p_full, Some("P 5 000 000 e 6 500 s 2 000"), "2026-12-29T06:40:06Z", &mut confirmer);
+        assert!(r4.accepted && r4.updated && !r4.wallet_unconfirmed);
+        assert_eq!(
+            state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
+            Some((5_000_000, 6_500, 2_000))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5164,5 +5921,29 @@ REWARDS
         assert!(log.contains("HIDEOUT DISCARDED reason=\"no legible hideout station level parsed\" ocr=\"NOISE\""));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hideout_miss_detection_and_log_formatting() {
+        assert_eq!(find_hideout_station_mention("MAIN MENU HIDEOUT EXIT"), None);
+        assert_eq!(find_hideout_station_mention("OPEN STASH INVENTORY"), None);
+        assert_eq!(find_hideout_station_mention("REST AREA"), None);
+        assert_eq!(find_hideout_station_mention("VENTILATION FAN"), None);
+        assert_eq!(find_hideout_station_mention("GENERATOR LVL 2"), Some("Generator"));
+        assert_eq!(find_hideout_station_mention("bitcoin farm | 10/50"), Some("Bitcoin Farm"));
+        assert_eq!(find_hideout_station_mention("• Medstation\nUpgrade"), Some("Medstation"));
+        assert_eq!(find_hideout_station_mention("NUTRITION UNIT"), Some("Nutrition Unit"));
+        assert_eq!(find_hideout_station_mention("INTELLIGENCE CENTER"), Some("Intelligence Center"));
+        assert_eq!(find_hideout_station_mention("No station here at all"), None);
+
+        let line = format_hideout_miss_line(
+            "2026-12-29T07:00:00Z",
+            "Generator",
+            "  GENERATOR\n\"LEVEL 2\"  ",
+        );
+        assert_eq!(
+            line,
+            "2026-12-29T07:00:00Z HIDEOUT-MISS station=\"Generator\" ocr=\"GENERATOR 'LEVEL 2'\""
+        );
     }
 }
