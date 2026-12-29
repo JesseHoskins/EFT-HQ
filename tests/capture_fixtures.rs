@@ -186,4 +186,60 @@ mod fixture_tests {
             println!("SKIP: no local capture fixtures found.");
         }
     }
+
+    #[test]
+    fn trading_full_frame_2560x1440_ground_truth() {
+        let fpath = "tests/capture-fixtures/trading-full-2560x1440.png";
+        let p = Path::new(fpath);
+        if !p.exists() {
+            println!("SKIP (fixture absent): {}", fpath);
+            return;
+        }
+        let (w, h, bgra) = load_png_bgra(p);
+        assert_eq!((w, h), (2560, 1440), "expected full-frame 2560x1440 fixture");
+        let parsed = recognize_trading_frame(w, h, &bgra)
+            .unwrap_or_else(|e| panic!("{} failed: {}", fpath, e));
+
+        let expected_reps: [Option<f64>; 9] = [
+            Some(0.90), // Prapor (rendered; previously misread as "øqø")
+            Some(0.70), // Therapist
+            Some(0.28), // Fence
+            Some(0.20), // Skier (selected)
+            Some(0.50), // Peacekeeper
+            Some(0.60), // Mechanic
+            Some(0.95), // Ragman
+            Some(0.70), // Jaeger
+            None,       // Ref (locked)
+        ];
+        let mut rep_ok = 0usize;
+        for (i, &name) in TRADERS.iter().enumerate() {
+            let r = &parsed.traders[i];
+            let exp_r = expected_reps[i];
+            let ok = match (r.rep, exp_r) {
+                (Some(a), Some(b)) => (a - b).abs() < 0.005,
+                (None, None) => true,
+                _ => false,
+            };
+            if ok {
+                rep_ok += 1;
+            }
+            println!(
+                "  {:12} rep={:?} (exp {:?}, {})  ll={:?}  locked={}",
+                name,
+                r.rep,
+                exp_r,
+                if ok { "OK" } else { "MISS" },
+                r.ll,
+                r.locked
+            );
+        }
+        println!(
+            "  FULL 1440p SUMMARY: reps {}/9, lls {}/9, level={:?}, wallet={:?}",
+            rep_ok, parsed.lls_count, parsed.level, parsed.wallet
+        );
+        assert_eq!(rep_ok, 9, "{}: expected 9/9 exact reps including Prapor 0.90", fpath);
+        assert_eq!(parsed.level, Some(18), "{}: expected player level 18", fpath);
+        assert!(parsed.traders[8].locked, "{}: expected Ref locked", fpath);
+        assert!(parsed.lls_count >= 8, "{}: expected >= 8/9 LLs", fpath);
+    }
 }
