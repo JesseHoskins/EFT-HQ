@@ -62,6 +62,17 @@ def main():
         except Exception as e:
             print(f"warn: crafts unavailable ({e}); continuing without crafts", file=sys.stderr)
             crafts_raw = []
+        barters_raw = fetch("barters", required=False)
+        barters_source = "pvp-season" if isinstance(barters_raw, list) and barters_raw else None
+        if not barters_source:
+            barters_raw = []
+            for mode in FALLBACK_MODES:
+                fb_base = f"https://json.tarkov.dev/{mode}"
+                fb_barters = fetch("barters", required=False, base=fb_base)
+                if isinstance(fb_barters, list) and fb_barters:
+                    barters_raw = fb_barters
+                    barters_source = mode
+                    break
         hideout = fetch("hideout", required=False)
         hideout_source = "pvp-season" if hideout else None
         hideout_fallback = False
@@ -266,6 +277,12 @@ def main():
                 count += 1
         if count:
             merged_extra[mode] = count
+    def quest_display_name(qid):
+        if not qid:
+            return None
+        q = quests.get(qid)
+        return q.get("name") if q else None
+
     crafts = []
     for c in crafts_raw:
         prod = c.get("productItem") or {}
@@ -278,14 +295,81 @@ def main():
         reqs = [{"item": r["item"], "name": item_name(r["item"]), "count": r.get("count") or 1}
                 for r in c.get("requiredItems", [])
                 if r.get("item") in items and not (r.get("attributes") or {}).get("tool")]
-        crafts.append({"station": station_name.get(c.get("station"), c.get("station")),
+        tu = c.get("taskUnlock")
+        craft_entry = {"station": station_name.get(c.get("station"), c.get("station")),
                        "level": c.get("level"), "product": pid,
                        "product_name": item_name(pid), "product_count": prod.get("count") or 1,
-                       "requires": reqs})
+                       "requires": reqs}
+        if tu:
+            craft_entry["task_unlock"] = tu
+            tname = quest_display_name(tu)
+            if tname:
+                craft_entry["task_unlock_name"] = tname
+        crafts.append(craft_entry)
+
+    barters = []
+    for b in barters_raw:
+        if not isinstance(b, dict):
+            continue
+        off = b.get("offeredItem") or {}
+        oid = off.get("item")
+        if not oid or oid not in items:
+            continue
+        reqs = []
+        for r in b.get("requiredItems") or []:
+            rid = r.get("item")
+            if not rid or rid not in items:
+                continue
+            cnt = r.get("count")
+            reqs.append({
+                "item": rid,
+                "name": item_name(rid) or rid,
+                "count": cnt if isinstance(cnt, (int, float)) else 1,
+            })
+        tu = b.get("taskUnlock")
+        b_entry = {
+            "item": oid,
+            "item_name": item_name(oid),
+            "trader": trader_name(b.get("trader")),
+            "level": b.get("minTraderLevel"),
+            "requires": reqs,
+        }
+        if tu:
+            b_entry["task_unlock"] = tu
+            tname = quest_display_name(tu)
+            if tname:
+                b_entry["task_unlock_name"] = tname
+        if b.get("buyLimit") is not None:
+            b_entry["buy_limit"] = b.get("buyLimit")
+        barters.append(b_entry)
+
+    trader_offers = []
+    for iid, it in items.items():
+        for o in it.get("buyFromTrader") or []:
+            if not isinstance(o, dict):
+                continue
+            tu = o.get("taskUnlock")
+            o_entry = {
+                "item": iid,
+                "item_name": item_name(iid),
+                "trader": trader_name(o.get("trader")),
+                "level": o.get("minTraderLevel"),
+                "price": o.get("price"),
+                "currency": o.get("currency"),
+                "price_rub": o.get("priceRUB"),
+            }
+            if tu:
+                o_entry["task_unlock"] = tu
+                tname = quest_display_name(tu)
+                if tname:
+                    o_entry["task_unlock_name"] = tname
+            if o.get("buyLimit") is not None:
+                o_entry["buy_limit"] = o.get("buyLimit")
+            trader_offers.append(o_entry)
 
     item_icons = {}
     for iid, it in items.items():
-        icon = it.get("iconLink") or it.get("gridImageLink")
+        icon = it.get("iconLink") or it.get("gridImageLink") or it.get("baseImageLink")
         if icon:
             item_icons[iid] = icon
 
@@ -556,6 +640,9 @@ def main():
             "traders": {tid: trader_name(tid) for tid in traders},
             "trader_levels": trader_levels,
             "crafts": crafts,
+            "barters": barters,
+            "barters_source": barters_source,
+            "trader_offers": trader_offers,
             "hideout_source": hideout_source,
             "hideout_fallback": hideout_fallback,
             "hideout_stations": hideout_stations}
@@ -571,7 +658,7 @@ def main():
     hs_label = hideout_source or "none"
     if hideout_fallback:
         hs_label += " [fallback]"
-    print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(item_market)} priced items (flea={prices_source}), {len(crafts)} crafts, {len(hideout_stations)} hideout stations ({hs_label})")
+    print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(item_market)} priced items (flea={prices_source}), {len(barters)} barters ({barters_source or 'none'}), {len(trader_offers)} trader offers, {len(crafts)} crafts, {len(hideout_stations)} hideout stations ({hs_label})")
     return 0
 
 

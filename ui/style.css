@@ -4408,11 +4408,24 @@ th {
   color: var(--sell);
 }
 .loot-table-wrap {
+  max-height: 480px;
   overflow-x: auto;
+  overflow-y: auto;
+}
+.loot-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.loot-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surf);
+  border-bottom: 1px solid var(--line);
 }
 .loot-table th,
 .loot-table td {
-  padding: 6px 8px 6px 0;
+  padding: 5px 8px 5px 0;
   vertical-align: middle;
 }
 .loot-table th.num-col,
@@ -4426,10 +4439,14 @@ th {
   gap: 6px;
   min-width: 0;
 }
-.loot-why {
+.loot-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.loot-offers {
   color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-size: 12px;
+  width: 56px;
 }
 .loot-pps {
   color: var(--text);
@@ -4669,8 +4686,140 @@ th {
   background: rgba(255, 255, 255, 0.08);
 }
 .loot-name-input {
-  max-width: 300px;
-  flex: 1 1 200px;
+  max-width: 280px;
+  flex: 1 1 190px;
+}
+.loot-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-left: auto;
+}
+.loot-view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg);
+}
+.loot-view-toggle button {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.loot-view-toggle button.on {
+  color: var(--text);
+  background: var(--surf-2);
+}
+
+/* v2.14: Loot grid view with 3 price tiers (top/middle/bottom third) */
+.loot-tier-wrap {
+  max-height: 480px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
+}
+.loot-tier-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.loot-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.loot-tier-section.is-top .loot-tier-head {
+  color: var(--sell);
+  border-bottom-color: var(--sell-border);
+}
+.loot-tier-section.is-mid .loot-tier-head {
+  color: var(--amber);
+  border-bottom-color: var(--amber-border);
+}
+.loot-tier-section.is-low .loot-tier-head {
+  color: var(--alert);
+  border-bottom-color: var(--alert-border);
+}
+.loot-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 7px;
+}
+.loot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surf-raised);
+  min-width: 0;
+}
+.loot-card.is-top {
+  border-color: var(--sell-border);
+  background: var(--sell-soft);
+}
+.loot-card.is-mid {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+.loot-card.is-low {
+  border-color: var(--alert-border);
+  background: var(--alert-soft);
+}
+.loot-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.loot-card-icon {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.loot-card-icon-ph {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.loot-card-pps {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+.loot-card-name {
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.5em;
+}
+.loot-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* v2.13: Targets page */
@@ -4696,8 +4845,89 @@ th {
   border-color: var(--amber-border);
 }
 .target-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 15px;
   font-weight: 600;
+}
+.target-paths {
+  display: grid;
+  gap: 12px;
+  margin-top: 10px;
+}
+.target-path {
+  background: var(--surf-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+}
+.target-path-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.target-path-kind {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.target-path-price {
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.target-path-status {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+}
+.target-path-status.is-available {
+  color: var(--sell);
+}
+.target-path-status.is-blocked {
+  color: var(--alert);
+}
+.target-path-status.is-progress {
+  color: var(--amber);
+}
+.target-path-sub {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.target-path-reqs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 8px;
+  font-size: 12px;
+}
+.target-req-chip {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 7px;
+  color: var(--text);
+}
+.target-path-details {
+  margin-top: 8px;
+}
+.target-path-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 0;
+}
+.target-path-details summary:hover {
+  color: var(--text);
+}
+.target-path-details[open] summary {
+  margin-bottom: 6px;
 }
 .target-card-sub {
   color: var(--muted);

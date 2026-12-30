@@ -3818,7 +3818,7 @@ pub fn build_snapshot_full(
         .collect();
 
     // WS4: Loot rankings (top 60 each in snapshot; full list via GET /api/loot).
-    let loot_json = compute_loot_rankings(meta, events, player_level, 60, manual.flea_open_override, None);
+    let loot_json = compute_loot_rankings(meta, events, player_level, 60, manual.flea_open_override, &[]);
 
     let standings_captured_utc = latest_standings_captured_utc(manual);
     let level_json = match &level.2 {
@@ -4011,8 +4011,8 @@ pub fn build_snapshot_full(
 ///   - dataset prices + player level NEVER open it on their own: in Season 2
 ///     the market is gated behind a community goal the dataset knows nothing
 ///     about, so that path produced a false `LIVE MARKET DATA` label.
-/// Loot filter groups (v2.12), assigned at fetch time from category
-/// ancestry. `None` group = all groups.
+/// Loot filter groups (v2.12, multi-select union in v2.14), assigned at
+/// fetch time from category ancestry. Empty `groups` slice = all groups.
 pub const LOOT_GROUPS: [&str; 9] = [
     "key", "fuel", "food", "meds", "ammo", "weap", "gear", "barter", "other",
 ];
@@ -4023,8 +4023,17 @@ pub fn compute_loot_rankings(
     player_level: i64,
     limit: usize,
     flea_override: Option<bool>,
-    group: Option<&str>,
+    groups: &[&str],
 ) -> Value {
+    let mut active_groups: Vec<&str> = groups
+        .iter()
+        .copied()
+        .filter(|g| LOOT_GROUPS.contains(g))
+        .collect();
+    active_groups.sort_unstable();
+    active_groups.dedup();
+    let active_group_set: HashSet<&str> = active_groups.iter().copied().collect();
+
     let flea_meta = meta.flea_meta();
     let flea_min_level = flea_meta.map(|f| f.min_level.max(1)).unwrap_or(15);
     let flea_source = flea_meta.and_then(|f| f.source.clone());
@@ -4059,11 +4068,9 @@ pub fn compute_loot_rankings(
             *group_counts.entry(item_group).or_insert(0) += 1;
         }
         // Group filter applies BEFORE ranking/cap so a filtered list is
-        // that group's own top-N, not the global top-N's leftovers.
-        if let Some(want) = group {
-            if item_group != want {
-                continue;
-            }
+        // the selected union's own top-N, not the global top-N's leftovers.
+        if !active_group_set.is_empty() && !active_group_set.contains(item_group) {
+            continue;
         }
         let name = meta.item_name(id).unwrap_or(id.as_str());
         let icon = meta.item_icon(id).or_else(|| meta.item_icon_by_name(name));
@@ -4163,6 +4170,12 @@ pub fn compute_loot_rankings(
     let best_trader: Vec<Value> = trader_rows.into_iter().take(cap).map(|(_, _, v)| v).collect();
     let best_flea: Vec<Value> = flea_rows.into_iter().take(cap).map(|(_, _, v)| v).collect();
 
+    let group_label = if active_groups.is_empty() {
+        "all".to_string()
+    } else {
+        active_groups.join(",")
+    };
+
     json!({
         "flea_open": flea_open,
         "flea_label": flea_label,
@@ -4170,20 +4183,202 @@ pub fn compute_loot_rankings(
         "flea_min_level": flea_min_level,
         "flea_source": flea_source,
         "flea_reason": flea_reason,
-        "group": group.unwrap_or("all"),
+        "group": group_label,
+        "groups": active_groups,
         "group_counts": group_counts,
         "best_trader": best_trader,
         "best_flea": best_flea,
     })
 }
 
-/// v2.13: Target page routes — the strict fastest-route model.
+/// v2.13 / v2.14: Target page routes — the strict fastest-route model,
+/// extended with multi-path item acquisition (barters, trader purchases,
+/// crafts, quest rewards, and curated quest-chain barter unlocks).
 ///
 /// For `root` targets: the full prerequisite closure of the root quest in
 /// dependency order; ties break toward map batching (same map as the
 /// previous step), then lower level gate, then name. For chain targets:
-/// the shipped chain order from season_overrides. This only READS hub
-/// data — Dispatch and its leverage order are never affected.
+/// the shipped chain order from season_overrides. For multi-path item
+/// targets: each path carries its own steps and gates (including trader LL
+/// gates on barters/purchases). This only READS hub data — Dispatch and its
+/// leverage order are never affected.
+fn fmt_commas_i64(n: i64) -> String {
+    let neg = n < 0;
+    let s = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3 + usize::from(neg));
+    if neg {
+        out.push('-');
+    }
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn eval_step_progress(steps: &[Value]) -> (i64, i64, i64) {
+    let mut total = 0i64;
+    let mut done_count = 0i64;
+    let mut route_exp = 0i64;
+    let mut either_seen = false;
+    let either_done_pre = steps.iter().any(|st| {
+        st.get("either").and_then(|v| v.as_bool()).unwrap_or(false)
+            && st.get("state").and_then(|v| v.as_str()) == Some("completed")
+    });
+    let mut either_done = false;
+    let mut either_exp_counted = false;
+    for st in steps {
+        if st.get("optional").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let completed = st.get("state").and_then(|v| v.as_str()) == Some("completed");
+        let exp = st.get("exp").and_then(|v| v.as_i64()).unwrap_or(0);
+        if st.get("either").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if !either_seen {
+                either_seen = true;
+                total += 1;
+            }
+            if completed {
+                either_done = true;
+            }
+            if !either_exp_counted {
+                either_exp_counted = true;
+                if !either_done_pre {
+                    route_exp += exp;
+                }
+            }
+            continue;
+        }
+        total += 1;
+        if completed {
+            done_count += 1;
+        } else {
+            route_exp += exp;
+        }
+    }
+    if either_done {
+        done_count += 1;
+    }
+    (total, done_count, route_exp)
+}
+
+fn eval_target_gates(
+    level_gate: Option<i64>,
+    ll_gates: &HashMap<String, i64>,
+    fence_rep_gate: Option<f64>,
+    trader: Option<&str>,
+    trader_ll: Option<i64>,
+    manual: &Manual,
+    player_level: i64,
+) -> Vec<Value> {
+    let mut gates: Vec<Value> = Vec::new();
+    if let Some(lg) = level_gate {
+        gates.push(json!({
+            "kind": "level",
+            "label": format!("Level {}", lg),
+            "current": player_level,
+            "required": lg,
+            "met": player_level >= lg,
+        }));
+    }
+    let mut merged_ll: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for (tr, need) in ll_gates {
+        merged_ll.insert(tr.clone(), *need);
+    }
+    if let (Some(tr), Some(need)) = (trader, trader_ll) {
+        if need > 0 {
+            let entry = merged_ll.entry(tr.to_string()).or_insert(need);
+            if need > *entry {
+                *entry = need;
+            }
+        }
+    }
+    for (tr, need) in merged_ll {
+        let cur = manual
+            .trader_state
+            .get(&tr)
+            .and_then(|t| t.ll)
+            .unwrap_or(0);
+        gates.push(json!({
+            "kind": "trader_ll",
+            "trader": tr,
+            "label": format!("{} LL{}", tr, need),
+            "current": cur,
+            "required": need,
+            "met": cur >= need,
+        }));
+    }
+    if let Some(fg) = fence_rep_gate {
+        let cur = manual
+            .trader_state
+            .get("Fence")
+            .and_then(|t| t.rep)
+            .unwrap_or(0.0);
+        gates.push(json!({
+            "kind": "rep",
+            "trader": "Fence",
+            "label": format!("Fence rep {:.1}+", fg),
+            "current": cur,
+            "required": fg,
+            "met": cur >= fg - 1e-9,
+        }));
+    }
+    gates
+}
+
+fn path_status_summary(
+    kind: &str,
+    steps_total: i64,
+    steps_done: i64,
+    gates: &[Value],
+    trader: Option<&str>,
+    trader_ll: Option<i64>,
+) -> (&'static str, String) {
+    let open_gates: Vec<&str> = gates
+        .iter()
+        .filter(|g| !g.get("met").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter_map(|g| g.get("label").and_then(|v| v.as_str()))
+        .collect();
+    let gates_met = open_gates.is_empty();
+    let steps_complete = steps_total == 0 || steps_done >= steps_total;
+    if gates_met && steps_complete {
+        let msg = match kind {
+            "quest_barter" => match (trader, trader_ll) {
+                (Some(tr), Some(ll)) => format!("Quest chain complete — available at {} LL{}", tr, ll),
+                _ => "Quest chain complete — available to barter".to_string(),
+            },
+            "barter" => "Available to barter".to_string(),
+            "trader_purchase" => "Available to buy".to_string(),
+            "quest_reward" => "Reward earned".to_string(),
+            "craft" => "Available to craft".to_string(),
+            _ => "Complete".to_string(),
+        };
+        return ("available", msg);
+    }
+    if !gates_met && steps_complete {
+        let prefix = if steps_total > 0 {
+            if kind == "quest_barter" || kind == "chain" || kind == "chain_until" || kind == "chain_either" {
+                "Quest chain complete — "
+            } else {
+                "Steps complete — "
+            }
+        } else {
+            ""
+        };
+        return ("blocked", format!("{}{} still open", prefix, open_gates.join(", ")));
+    }
+    if open_gates.is_empty() {
+        ("in_progress", format!("{}/{} steps done", steps_done, steps_total))
+    } else {
+        (
+            "in_progress",
+            format!("{}/{} steps done · {} still open", steps_done, steps_total, open_gates.join(", ")),
+        )
+    }
+}
+
 pub fn compute_targets(
     meta: &Meta,
     quest_list: &[Value],
@@ -4379,168 +4574,567 @@ pub fn compute_targets(
             .collect()
     };
 
+    let resolve_chain_steps = |chain_opt: Option<&str>,
+                               until_opt: Option<&str>,
+                               until_before_opt: Option<&str>,
+                               either: &[String],
+                               optional: &[String]|
+     -> (Vec<Value>, bool) {
+        let chain = chain_opt
+            .and_then(|c| meta.target_chain(c))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(until) = until_opt {
+            let uk = normalize_quest_name(until);
+            let mut names: Vec<String> = Vec::new();
+            let mut matched = false;
+            for n in &chain {
+                let is_until = normalize_quest_name(n) == uk;
+                names.push(n.clone());
+                if is_until {
+                    matched = true;
+                    break;
+                }
+            }
+            (chain_steps(&names, &[], &[]), !matched)
+        } else if let Some(ub) = until_before_opt {
+            let uk = normalize_quest_name(ub);
+            let mut names: Vec<String> = Vec::new();
+            let mut matched = false;
+            for n in &chain {
+                names.push(n.clone());
+                if normalize_quest_name(n) == uk {
+                    matched = true;
+                    break;
+                }
+            }
+            names.extend(either.iter().cloned());
+            (chain_steps(&names, either, &[]), !matched)
+        } else {
+            let mut names = chain;
+            names.extend(optional.iter().cloned());
+            (chain_steps(&names, &[], optional), false)
+        }
+    };
+
     let mut out = Vec::new();
     for def in meta.targets() {
-        let mut boundary_missing = false;
-        let steps: Vec<Value> = match def.kind.as_str() {
-            "root" => match def.root.as_deref().and_then(|r| by_name.get(&normalize_quest_name(r))) {
-                Some((id, _)) => closure_route(id),
-                None => vec![json!({
-                    "id": Value::Null,
-                    "name": def.root.clone().unwrap_or_default(),
-                    "trader": Value::Null,
-                    "maps": [],
-                    "state": "unknown",
-                    "min_level": Value::Null,
-                    "exp": 0,
-                    "either": false,
-                    "optional": false,
-                    "missing": true,
-                })],
-            },
-            "chain" | "chain_until" | "chain_either" => {
-                let chain = def
-                    .chain
-                    .as_deref()
-                    .and_then(|c| meta.target_chain(c))
-                    .cloned()
-                    .unwrap_or_default();
-                match def.kind.as_str() {
-                    "chain_until" => {
-                        let until = def.until.as_deref().unwrap_or("");
-                        let uk = normalize_quest_name(until);
-                        let mut names: Vec<String> = Vec::new();
-                        let mut matched = false;
-                        for n in &chain {
-                            let is_until = normalize_quest_name(n) == uk;
-                            names.push(n.clone());
-                            if is_until {
-                                matched = true;
-                                break;
+        let item_icon = def
+            .item_id
+            .as_deref()
+            .and_then(|iid| meta.item_icon(iid));
+        let is_multipath = !def.paths.is_empty() || def.derive_paths;
+        if is_multipath {
+            let mut path_values: Vec<Value> = Vec::new();
+            let mut curated_barter_traders: HashSet<String> = HashSet::new();
+
+            // 1. Curated paths from season_overrides.json
+            for pdef in &def.paths {
+                let (steps, boundary_missing) = if let Some(root_name) = pdef.root.as_deref() {
+                    match by_name.get(&normalize_quest_name(root_name)) {
+                        Some((id, _)) => (closure_route(id), false),
+                        None => (
+                            vec![json!({
+                                "id": Value::Null,
+                                "name": root_name,
+                                "trader": Value::Null,
+                                "maps": [],
+                                "state": "unknown",
+                                "min_level": Value::Null,
+                                "exp": 0,
+                                "either": false,
+                                "optional": false,
+                                "missing": true,
+                            })],
+                            false,
+                        ),
+                    }
+                } else if pdef.chain.is_some() {
+                    resolve_chain_steps(
+                        pdef.chain.as_deref(),
+                        pdef.until.as_deref(),
+                        pdef.until_before.as_deref(),
+                        &pdef.either,
+                        &pdef.optional,
+                    )
+                } else {
+                    (Vec::new(), false)
+                };
+
+                let (total, done_count, route_exp) = eval_step_progress(&steps);
+                let gates = eval_target_gates(
+                    pdef.level_gate,
+                    &pdef.ll_gates,
+                    pdef.fence_rep_gate,
+                    pdef.trader.as_deref(),
+                    pdef.trader_ll,
+                    manual,
+                    player_level,
+                );
+                let gates_met = gates
+                    .iter()
+                    .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
+                let (status, status_summary) = path_status_summary(
+                    &pdef.kind,
+                    total,
+                    done_count,
+                    &gates,
+                    pdef.trader.as_deref(),
+                    pdef.trader_ll,
+                );
+
+                // Enrich barter ingredients from dataset if curated path omitted them.
+                let mut requires_items = pdef.requires_items.clone();
+                if matches!(pdef.kind.as_str(), "quest_barter" | "barter") {
+                    if let Some(tr) = pdef.trader.as_deref() {
+                        curated_barter_traders.insert(tr.to_ascii_lowercase());
+                        if requires_items.is_empty() {
+                            if let Some(iid) = def.item_id.as_deref() {
+                                if let Some(b) = meta.barters_for(iid).into_iter().find(|b| {
+                                    b.trader
+                                        .as_deref()
+                                        .map(|bt| bt.eq_ignore_ascii_case(tr))
+                                        .unwrap_or(false)
+                                }) {
+                                    requires_items = b.requires.clone();
+                                }
                             }
                         }
-                        if !matched {
-                            boundary_missing = true;
-                        }
-                        chain_steps(&names, &[], &[])
                     }
-                    "chain_either" => {
-                        let ub = def.until_before.as_deref().unwrap_or("");
-                        let uk = normalize_quest_name(ub);
-                        let mut names: Vec<String> = Vec::new();
-                        let mut matched = false;
-                        for n in &chain {
-                            names.push(n.clone());
-                            if normalize_quest_name(n) == uk {
-                                matched = true;
-                                break;
+                }
+
+                path_values.push(json!({
+                    "id": pdef.id,
+                    "label": pdef.label,
+                    "kind": pdef.kind,
+                    "subtitle": pdef.subtitle,
+                    "note": pdef.note,
+                    "source": "curated",
+                    "curated": pdef.curated,
+                    "trader": pdef.trader,
+                    "trader_ll": pdef.trader_ll,
+                    "gates": gates,
+                    "gates_met": gates_met,
+                    "steps": steps,
+                    "steps_total": total,
+                    "steps_done": done_count,
+                    "steps_complete": total == 0 || done_count >= total,
+                    "route_exp": route_exp,
+                    "boundary_missing": boundary_missing,
+                    "status": status,
+                    "status_summary": status_summary,
+                    "requires_items": requires_items,
+                    "price_label": Value::Null,
+                }));
+            }
+
+            // 2. Dataset-derived paths from barters, trader_offers, crafts, and quest rewards.
+            if def.derive_paths {
+                if let Some(iid) = def.item_id.as_deref() {
+                    // Trader cash purchases
+                    let mut offers = meta.trader_offers_for(iid);
+                    offers.sort_by(|a, b| {
+                        a.trader
+                            .as_deref()
+                            .unwrap_or("")
+                            .cmp(b.trader.as_deref().unwrap_or(""))
+                            .then_with(|| a.level.unwrap_or(0).cmp(&b.level.unwrap_or(0)))
+                            .then_with(|| a.price_rub.unwrap_or(0).cmp(&b.price_rub.unwrap_or(0)))
+                    });
+                    for (idx, o) in offers.into_iter().enumerate() {
+                        let trader = o.trader.as_deref();
+                        let tll = o.level;
+                        let tu = o.task_unlock.as_deref();
+                        let tu_meta = tu.and_then(|id| by_id.get(id).copied());
+                        let steps = match tu {
+                            Some(qid) if by_id.contains_key(qid) => closure_route(qid),
+                            Some(qid) => vec![json!({
+                                "id": qid,
+                                "name": o.task_unlock_name.as_deref().unwrap_or(qid),
+                                "trader": Value::Null,
+                                "maps": [],
+                                "state": state_of(qid, o.task_unlock_name.as_deref().unwrap_or(qid)),
+                                "min_level": Value::Null,
+                                "exp": 0,
+                                "either": false,
+                                "optional": false,
+                                "missing": true,
+                            })],
+                            None => Vec::new(),
+                        };
+                        let (total, done_count, route_exp) = eval_step_progress(&steps);
+                        let min_lvl = tu_meta.and_then(|q| q.min_level).filter(|&l| l > 0);
+                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, trader, tll, manual, player_level);
+                        let gates_met = gates
+                            .iter()
+                            .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
+                        let (status, status_summary) =
+                            path_status_summary("trader_purchase", total, done_count, &gates, trader, tll);
+                        let price_label = match (o.price, o.currency.as_deref()) {
+                            (Some(p), Some(cur)) if p > 0 => Some(format!("{} {}", fmt_commas_i64(p), cur)),
+                            _ => None,
+                        };
+                        let tr_label = trader.unwrap_or("Trader");
+                        let sub = match (tll, tu_meta.map(|q| q.name.as_str()).or(o.task_unlock_name.as_deref())) {
+                            (Some(ll), Some(qn)) => format!("{} LL{} · after {}", tr_label, ll, qn),
+                            (Some(ll), None) => format!("{} LL{}", tr_label, ll),
+                            (None, Some(qn)) => format!("{} · after {}", tr_label, qn),
+                            (None, None) => tr_label.to_string(),
+                        };
+                        let label = if tu.is_some() {
+                            "Quest-unlocked trader purchase"
+                        } else {
+                            "Trader purchase"
+                        };
+                        path_values.push(json!({
+                            "id": format!("offer-{}-{}", idx, tr_label.to_ascii_lowercase()),
+                            "label": label,
+                            "kind": "trader_purchase",
+                            "subtitle": sub,
+                            "note": Value::Null,
+                            "source": "dataset",
+                            "curated": false,
+                            "trader": trader,
+                            "trader_ll": tll,
+                            "gates": gates,
+                            "gates_met": gates_met,
+                            "steps": steps,
+                            "steps_total": total,
+                            "steps_done": done_count,
+                            "steps_complete": total == 0 || done_count >= total,
+                            "route_exp": route_exp,
+                            "boundary_missing": false,
+                            "status": status,
+                            "status_summary": status_summary,
+                            "requires_items": [],
+                            "price_label": price_label,
+                        }));
+                    }
+
+                    // Barters
+                    let mut barters = meta.barters_for(iid);
+                    barters.sort_by(|a, b| {
+                        a.task_unlock
+                            .is_none()
+                            .cmp(&b.task_unlock.is_none())
+                            .then_with(|| {
+                                a.trader
+                                    .as_deref()
+                                    .unwrap_or("")
+                                    .cmp(b.trader.as_deref().unwrap_or(""))
+                            })
+                            .then_with(|| a.level.unwrap_or(0).cmp(&b.level.unwrap_or(0)))
+                    });
+                    for (idx, b) in barters.into_iter().enumerate() {
+                        let trader = b.trader.as_deref();
+                        let tll = b.level;
+                        let tu = b.task_unlock.as_deref();
+                        // Avoid emitting an untasked dataset barter duplicate for a trader
+                        // that already has a curated quest-chain barter unlock path.
+                        if tu.is_none() {
+                            if let Some(tr) = trader {
+                                if curated_barter_traders.contains(&tr.to_ascii_lowercase()) {
+                                    continue;
+                                }
                             }
                         }
-                        if !matched {
-                            boundary_missing = true;
-                        }
-                        names.extend(def.either.iter().cloned());
-                        chain_steps(&names, &def.either, &[])
+                        let tu_meta = tu.and_then(|id| by_id.get(id).copied());
+                        let steps = match tu {
+                            Some(qid) if by_id.contains_key(qid) => closure_route(qid),
+                            Some(qid) => vec![json!({
+                                "id": qid,
+                                "name": b.task_unlock_name.as_deref().unwrap_or(qid),
+                                "trader": Value::Null,
+                                "maps": [],
+                                "state": state_of(qid, b.task_unlock_name.as_deref().unwrap_or(qid)),
+                                "min_level": Value::Null,
+                                "exp": 0,
+                                "either": false,
+                                "optional": false,
+                                "missing": true,
+                            })],
+                            None => Vec::new(),
+                        };
+                        let (total, done_count, route_exp) = eval_step_progress(&steps);
+                        let min_lvl = tu_meta.and_then(|q| q.min_level).filter(|&l| l > 0);
+                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, trader, tll, manual, player_level);
+                        let gates_met = gates
+                            .iter()
+                            .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
+                        let kind = if tu.is_some() { "quest_barter" } else { "barter" };
+                        let (status, status_summary) =
+                            path_status_summary(kind, total, done_count, &gates, trader, tll);
+                        let tr_label = trader.unwrap_or("Trader");
+                        let sub = match (tll, tu_meta.map(|q| q.name.as_str()).or(b.task_unlock_name.as_deref())) {
+                            (Some(ll), Some(qn)) => format!("{} LL{} · after {}", tr_label, ll, qn),
+                            (Some(ll), None) => format!("{} LL{}", tr_label, ll),
+                            (None, Some(qn)) => format!("{} · after {}", tr_label, qn),
+                            (None, None) => tr_label.to_string(),
+                        };
+                        let label = if tu.is_some() {
+                            "Quest-chain barter unlock"
+                        } else {
+                            "Trader barter"
+                        };
+                        path_values.push(json!({
+                            "id": format!("barter-{}-{}", idx, tr_label.to_ascii_lowercase()),
+                            "label": label,
+                            "kind": kind,
+                            "subtitle": sub,
+                            "note": Value::Null,
+                            "source": "dataset",
+                            "curated": false,
+                            "trader": trader,
+                            "trader_ll": tll,
+                            "gates": gates,
+                            "gates_met": gates_met,
+                            "steps": steps,
+                            "steps_total": total,
+                            "steps_done": done_count,
+                            "steps_complete": total == 0 || done_count >= total,
+                            "route_exp": route_exp,
+                            "boundary_missing": false,
+                            "status": status,
+                            "status_summary": status_summary,
+                            "requires_items": b.requires,
+                            "price_label": Value::Null,
+                        }));
                     }
-                    _ => {
-                        let mut names = chain.clone();
-                        names.extend(def.optional.iter().cloned());
-                        chain_steps(&names, &[], &def.optional)
+
+                    // Hideout crafts
+                    for (idx, c) in meta.crafts_for(iid).into_iter().enumerate() {
+                        let tu = c.task_unlock.as_deref();
+                        let tu_meta = tu.and_then(|id| by_id.get(id).copied());
+                        let steps = match tu {
+                            Some(qid) if by_id.contains_key(qid) => closure_route(qid),
+                            _ => Vec::new(),
+                        };
+                        let (total, done_count, route_exp) = eval_step_progress(&steps);
+                        let min_lvl = tu_meta.and_then(|q| q.min_level).filter(|&l| l > 0);
+                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, None, None, manual, player_level);
+                        let gates_met = gates
+                            .iter()
+                            .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
+                        let (status, status_summary) =
+                            path_status_summary("craft", total, done_count, &gates, None, None);
+                        let st_name = c.station.as_deref().unwrap_or("Hideout");
+                        let sub = match c.level {
+                            Some(lv) => format!("{} Lv.{}", st_name, lv),
+                            None => st_name.to_string(),
+                        };
+                        path_values.push(json!({
+                            "id": format!("craft-{}", idx),
+                            "label": "Hideout craft",
+                            "kind": "craft",
+                            "subtitle": sub,
+                            "note": Value::Null,
+                            "source": "dataset",
+                            "curated": false,
+                            "trader": Value::Null,
+                            "trader_ll": Value::Null,
+                            "gates": gates,
+                            "gates_met": gates_met,
+                            "steps": steps,
+                            "steps_total": total,
+                            "steps_done": done_count,
+                            "steps_complete": total == 0 || done_count >= total,
+                            "route_exp": route_exp,
+                            "boundary_missing": false,
+                            "status": status,
+                            "status_summary": status_summary,
+                            "requires_items": c.requires,
+                            "price_label": Value::Null,
+                        }));
+                    }
+
+                    // Direct quest rewards
+                    let mut rewards: Vec<(&String, &QuestMeta, i64)> = Vec::new();
+                    for (qid, qm) in meta.all_quests() {
+                        if let Some(ir) = qm.item_rewards.iter().find(|r| r.item == iid) {
+                            rewards.push((qid, qm, ir.count.max(1)));
+                        }
+                    }
+                    rewards.sort_by(|a, b| {
+                        a.1.min_level
+                            .unwrap_or(0)
+                            .cmp(&b.1.min_level.unwrap_or(0))
+                            .then_with(|| a.1.name.cmp(&b.1.name))
+                    });
+                    for (qid, qm, count) in rewards {
+                        let steps = closure_route(qid);
+                        let (total, done_count, route_exp) = eval_step_progress(&steps);
+                        let gates = eval_target_gates(
+                            qm.min_level.filter(|&l| l > 0),
+                            &HashMap::new(),
+                            None,
+                            None,
+                            None,
+                            manual,
+                            player_level,
+                        );
+                        let gates_met = gates
+                            .iter()
+                            .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
+                        let (status, status_summary) =
+                            path_status_summary("quest_reward", total, done_count, &gates, None, None);
+                        let sub = if count > 1 {
+                            format!("{} ×{} · {}", qm.name, count, qm.trader.as_deref().unwrap_or("Quest"))
+                        } else {
+                            format!("{} · {}", qm.name, qm.trader.as_deref().unwrap_or("Quest"))
+                        };
+                        path_values.push(json!({
+                            "id": format!("reward-{}", qid),
+                            "label": "Direct quest reward",
+                            "kind": "quest_reward",
+                            "subtitle": sub,
+                            "note": Value::Null,
+                            "source": "dataset",
+                            "curated": false,
+                            "trader": qm.trader,
+                            "trader_ll": Value::Null,
+                            "gates": gates,
+                            "gates_met": gates_met,
+                            "steps": steps,
+                            "steps_total": total,
+                            "steps_done": done_count,
+                            "steps_complete": total == 0 || done_count >= total,
+                            "route_exp": route_exp,
+                            "boundary_missing": false,
+                            "status": status,
+                            "status_summary": status_summary,
+                            "requires_items": [],
+                            "price_label": Value::Null,
+                        }));
                     }
                 }
             }
-            _ => Vec::new(),
+
+            let primary = path_values.first();
+            let p_gates = primary
+                .and_then(|p| p.get("gates"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let p_steps = primary
+                .and_then(|p| p.get("steps"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let p_total = primary
+                .and_then(|p| p.get("steps_total"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let p_done = primary
+                .and_then(|p| p.get("steps_done"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let p_exp = primary
+                .and_then(|p| p.get("route_exp"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let p_bmiss = primary
+                .and_then(|p| p.get("boundary_missing"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let p_status = primary
+                .and_then(|p| p.get("status"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("in_progress");
+            let p_summary = primary
+                .and_then(|p| p.get("status_summary"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let achieved = path_values
+                .iter()
+                .any(|p| p.get("status").and_then(|v| v.as_str()) == Some("available"));
+            let kind = if def.kind.is_empty() {
+                "multi_path"
+            } else {
+                def.kind.as_str()
+            };
+
+            out.push(json!({
+                "id": def.id,
+                "title": def.title,
+                "subtitle": def.subtitle,
+                "note": def.note,
+                "kind": kind,
+                "item_id": def.item_id,
+                "icon": item_icon,
+                "gates": p_gates,
+                "steps": p_steps,
+                "boundary_missing": p_bmiss,
+                "steps_total": p_total,
+                "steps_done": p_done,
+                "route_exp": p_exp,
+                "achieved": achieved,
+                "primary_status": p_status,
+                "primary_status_summary": p_summary,
+                "paths_count": path_values.len(),
+                "paths": path_values,
+            }));
+            continue;
+        }
+
+        // Legacy single-route target kinds (Kappa, Lightkeeper, UNTAR Line, The Guiding Hand).
+        let (steps, boundary_missing): (Vec<Value>, bool) = match def.kind.as_str() {
+            "root" => match def.root.as_deref().and_then(|r| by_name.get(&normalize_quest_name(r))) {
+                Some((id, _)) => (closure_route(id), false),
+                None => (
+                    vec![json!({
+                        "id": Value::Null,
+                        "name": def.root.clone().unwrap_or_default(),
+                        "trader": Value::Null,
+                        "maps": [],
+                        "state": "unknown",
+                        "min_level": Value::Null,
+                        "exp": 0,
+                        "either": false,
+                        "optional": false,
+                        "missing": true,
+                    })],
+                    false,
+                ),
+            },
+            "chain" | "chain_until" | "chain_either" => match def.kind.as_str() {
+                "chain_until" => resolve_chain_steps(
+                    def.chain.as_deref(),
+                    Some(def.until.as_deref().unwrap_or("")),
+                    None,
+                    &[],
+                    &[],
+                ),
+                "chain_either" => resolve_chain_steps(
+                    def.chain.as_deref(),
+                    None,
+                    Some(def.until_before.as_deref().unwrap_or("")),
+                    &def.either,
+                    &[],
+                ),
+                _ => resolve_chain_steps(def.chain.as_deref(), None, None, &[], &def.optional),
+            },
+            _ => (Vec::new(), false),
         };
 
-        // Progress + remaining EXP. An either-group counts once: done when
-        // any of its steps is done, and its EXP counts once (first option).
-        let mut total = 0i64;
-        let mut done_count = 0i64;
-        let mut route_exp = 0i64;
-        let mut either_seen = false;
-        let either_done_pre = steps.iter().any(|st| {
-            st.get("either").and_then(|v| v.as_bool()).unwrap_or(false)
-                && st.get("state").and_then(|v| v.as_str()) == Some("completed")
-        });
-        let mut either_done = false;
-        let mut either_exp_counted = false;
-        for st in &steps {
-            if st.get("optional").and_then(|v| v.as_bool()).unwrap_or(false) {
-                continue;
-            }
-            let completed = st.get("state").and_then(|v| v.as_str()) == Some("completed");
-            let exp = st.get("exp").and_then(|v| v.as_i64()).unwrap_or(0);
-            if st.get("either").and_then(|v| v.as_bool()).unwrap_or(false) {
-                if !either_seen {
-                    either_seen = true;
-                    total += 1;
-                }
-                if completed {
-                    either_done = true;
-                }
-                if !either_exp_counted {
-                    either_exp_counted = true;
-                    if !either_done_pre {
-                        route_exp += exp;
-                    }
-                }
-                continue;
-            }
-            total += 1;
-            if completed {
-                done_count += 1;
-            } else {
-                route_exp += exp;
-            }
-        }
-        if either_done {
-            done_count += 1;
-        }
-
-        let mut gates: Vec<Value> = Vec::new();
-        if let Some(lg) = def.level_gate {
-            gates.push(json!({
-                "label": format!("Level {}", lg),
-                "current": player_level,
-                "required": lg,
-                "met": player_level >= lg,
-            }));
-        }
-        let mut ll: Vec<(&String, &i64)> = def.ll_gates.iter().collect();
-        ll.sort_by(|a, b| a.0.cmp(b.0));
-        for (trader, need) in ll {
-            let cur = manual
-                .trader_state
-                .get(trader)
-                .and_then(|t| t.ll)
-                .unwrap_or(0);
-            gates.push(json!({
-                "label": format!("{} LL{}", trader, need),
-                "current": cur,
-                "required": need,
-                "met": cur >= *need,
-            }));
-        }
-        if let Some(fg) = def.fence_rep_gate {
-            let cur = manual
-                .trader_state
-                .get("Fence")
-                .and_then(|t| t.rep)
-                .unwrap_or(0.0);
-            gates.push(json!({
-                "label": format!("Fence rep {:.1}+", fg),
-                "current": cur,
-                "required": fg,
-                "met": cur >= fg - 1e-9,
-            }));
-        }
-        let gates_met = gates.iter().all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
+        let (total, done_count, route_exp) = eval_step_progress(&steps);
+        let gates = eval_target_gates(
+            def.level_gate,
+            &def.ll_gates,
+            def.fence_rep_gate,
+            None,
+            None,
+            manual,
+            player_level,
+        );
+        let gates_met = gates
+            .iter()
+            .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
         out.push(json!({
             "id": def.id,
             "title": def.title,
             "subtitle": def.subtitle,
             "note": def.note,
             "kind": def.kind,
+            "item_id": def.item_id,
+            "icon": item_icon,
             "gates": gates,
             "steps": steps,
             "boundary_missing": boundary_missing,
@@ -5401,6 +5995,168 @@ mod tests {
         assert_eq!(targets[0]["steps_done"], 1);
     }
 
+    #[test]
+    fn v214_multipath_target_quest_done_trader_ll_open() {
+        // Owner scenario: level 22, Peacekeeper LL2, Decapitate the Hydra DONE.
+        // UNTAR Ammo Case barter requires Peacekeeper LL3 -> quest chain complete,
+        // Peacekeeper LL3 still open, achieved = false.
+        let dir = TestDir::new("v214-multipath");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "daily_templates": [],
+                "quests": {
+                    "6b13e179f59dfc4a9f698e8d": { "name": "Peace Begins with Me", "trader": "Peacekeeper" },
+                    "6b13f16371f5d06a080fb627": { "name": "Decapitate the Hydra", "trader": "Peacekeeper", "min_level": 15 }
+                },
+                "traders": {},
+                "target_chains": { "untar": ["Peace Begins with Me", "Decapitate the Hydra"] },
+                "targets": [
+                    {
+                        "id": "untar-ammo-case",
+                        "title": "UNTAR Ammo Case",
+                        "item_id": "6ae886501311b703c409831b",
+                        "derive_paths": true,
+                        "paths": [
+                            {
+                                "id": "untar-ammo-barter",
+                                "label": "Quest-chain barter unlock",
+                                "kind": "quest_barter",
+                                "trader": "Peacekeeper",
+                                "trader_ll": 3,
+                                "chain": "untar",
+                                "until": "Decapitate the Hydra",
+                                "level_gate": 15,
+                                "ll_gates": { "Peacekeeper": 3 }
+                            }
+                        ]
+                    },
+                    {
+                        "id": "ammo-case",
+                        "title": "Ammunition Case",
+                        "item_id": "5aafbde786f774389d0cbc0f",
+                        "derive_paths": true
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": {},
+                "items": {
+                    "6ae886501311b703c409831b": "UNTAR Ammo Case",
+                    "5aafbde786f774389d0cbc0f": "Ammunition case",
+                    "gp1": "Gunpowder Eagle",
+                    "pb1": "Powerbank"
+                },
+                "item_icons": {
+                    "6ae886501311b703c409831b": "https://assets.tarkov.dev/6ae886501311b703c409831b-icon.webp"
+                },
+                "quests": {
+                    "q_courier": { "name": "The Courier", "trader": "Mechanic", "min_level": 10, "requires": [] },
+                    "q_big": {
+                        "name": "Big Customer",
+                        "trader": "Prapor",
+                        "min_level": 18,
+                        "requires": [],
+                        "item_rewards": [{ "item": "5aafbde786f774389d0cbc0f", "name": "Ammunition case", "count": 1 }]
+                    }
+                },
+                "barters": [
+                    {
+                        "item": "6ae886501311b703c409831b",
+                        "trader": "Peacekeeper",
+                        "level": 3,
+                        "requires": [
+                            { "item": "5aafbde786f774389d0cbc0f", "name": "Ammunition case", "count": 1 },
+                            { "item": "gp1", "name": "Gunpowder Eagle", "count": 3 }
+                        ]
+                    },
+                    {
+                        "item": "5aafbde786f774389d0cbc0f",
+                        "trader": "Mechanic",
+                        "level": 1,
+                        "task_unlock": "q_courier",
+                        "task_unlock_name": "The Courier",
+                        "requires": [{ "item": "pb1", "name": "Powerbank", "count": 5 }]
+                    },
+                    {
+                        "item": "5aafbde786f774389d0cbc0f",
+                        "trader": "Ref",
+                        "level": 2,
+                        "requires": [{ "item": "pb1", "name": "GP coin", "count": 157.68 }]
+                    }
+                ],
+                "trader_offers": [
+                    {
+                        "item": "5aafbde786f774389d0cbc0f",
+                        "trader": "Mechanic",
+                        "level": 2,
+                        "price": 203190,
+                        "currency": "RUB",
+                        "price_rub": 203190
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let meta = Meta::load(&dir.0);
+        let quest_list = vec![
+            json!({ "id": "6b13e179f59dfc4a9f698e8d", "name": "Peace Begins with Me", "state": "completed" }),
+            json!({ "id": "6b13f16371f5d06a080fb627", "name": "Decapitate the Hydra", "state": "completed" }),
+        ];
+        let mut manual = Manual::default();
+        manual.trader_state.insert(
+            "Peacekeeper".to_string(),
+            TraderState { ll: Some(2), rep: Some(0.2), captured_utc: None },
+        );
+        manual.trader_state.insert(
+            "Mechanic".to_string(),
+            TraderState { ll: Some(2), rep: Some(0.3), captured_utc: None },
+        );
+
+        let targets = compute_targets(&meta, &quest_list, &manual, 22);
+        assert_eq!(targets.len(), 2);
+
+        // UNTAR Ammo Case: quest chain complete, Peacekeeper LL3 STILL OPEN, no duplicate dataset Peacekeeper barter.
+        let untar = &targets[0];
+        assert_eq!(untar["id"], "untar-ammo-case");
+        assert_eq!(untar["achieved"], false);
+        assert_eq!(untar["paths_count"], 1, "untasked dataset Peacekeeper barter should not duplicate curated path");
+        let p = &untar["paths"][0];
+        assert_eq!(p["steps_complete"], true);
+        assert_eq!(p["steps_done"], 2);
+        assert_eq!(p["steps_total"], 2);
+        assert_eq!(p["gates_met"], false);
+        assert_eq!(p["status"], "blocked");
+        let summary = p["status_summary"].as_str().unwrap();
+        assert!(summary.contains("Quest chain complete"), "got: {summary}");
+        assert!(summary.contains("Peacekeeper LL3"), "got: {summary}");
+        assert!(summary.contains("still open"), "got: {summary}");
+        assert_eq!(p["requires_items"].as_array().unwrap().len(), 2, "enriched barter ingredients");
+
+        // Now raise Peacekeeper to LL3 -> path becomes available and target achieved.
+        manual.trader_state.get_mut("Peacekeeper").unwrap().ll = Some(3);
+        let targets_ll3 = compute_targets(&meta, &quest_list, &manual, 22);
+        assert_eq!(targets_ll3[0]["achieved"], true);
+        assert_eq!(targets_ll3[0]["paths"][0]["status"], "available");
+
+        // Regular Ammunition Case: separate target with derived trader purchase, barters (fractional GP coin), and quest reward.
+        let reg = &targets[1];
+        assert_eq!(reg["id"], "ammo-case");
+        let rpaths = reg["paths"].as_array().unwrap();
+        assert_eq!(rpaths.len(), 4);
+        assert!(rpaths.iter().any(|x| x["kind"] == "trader_purchase" && x["price_label"] == "203,190 RUB"));
+        assert!(rpaths.iter().any(|x| x["kind"] == "quest_barter" && x["trader"] == "Mechanic"));
+        assert!(rpaths.iter().any(|x| x["kind"] == "barter" && x["trader"] == "Ref"));
+        assert!(rpaths.iter().any(|x| x["kind"] == "quest_reward" && x["trader"] == "Prapor"));
+    }
+
     fn snapshot_proposal_confirm_roundtrip() {
         let dir = TestDir::new("snap-e2e");
         let qid = "deadbeefdeadbeefdeadbeef";
@@ -6062,7 +6818,7 @@ mod tests {
         let meta = Meta::load(&dir.0);
 
         // Pre-opening (no flea events, regular source fallback)
-        let loot_locked = compute_loot_rankings(&meta, &[], 10, 10, None, None);
+        let loot_locked = compute_loot_rankings(&meta, &[], 10, 10, None, &[]);
         assert_eq!(loot_locked["flea_open"], false);
         assert_eq!(loot_locked["flea_label"], "PRE-OPENING MARKET DATA");
         assert_eq!(loot_locked["best_trader"][0]["name"], "Bitcoin");
@@ -6081,7 +6837,7 @@ mod tests {
             session: Some("s1".into()),
             data: json!({"item": "i2"}),
         };
-        let loot_open = compute_loot_rankings(&meta, &[flea_ev], 10, 10, None, None);
+        let loot_open = compute_loot_rankings(&meta, &[flea_ev], 10, 10, None, &[]);
         assert_eq!(loot_open["flea_open"], true);
         assert_eq!(loot_open["flea_label"], "LIVE MARKET DATA");
     }
@@ -6102,8 +6858,9 @@ mod tests {
         fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
         let meta = Meta::load(&dir.0);
 
-        let all = compute_loot_rankings(&meta, &[], 20, 10, None, None);
+        let all = compute_loot_rankings(&meta, &[], 20, 10, None, &[]);
         assert_eq!(all["group"], "all");
+        assert_eq!(all["groups"], json!([]));
         assert_eq!(all["group_counts"]["key"], 1);
         assert_eq!(all["group_counts"]["barter"], 1);
         assert_eq!(all["group_counts"]["other"], 1);
@@ -6111,11 +6868,76 @@ mod tests {
 
         // Limit 1 with the barter filter must still surface Bolts: the
         // filter runs before ranking/cap, not on the global top-N.
-        let barter = compute_loot_rankings(&meta, &[], 20, 1, None, Some("barter"));
+        let barter = compute_loot_rankings(&meta, &[], 20, 1, None, &["barter"]);
         assert_eq!(barter["group"], "barter");
+        assert_eq!(barter["groups"], json!(["barter"]));
         assert_eq!(barter["best_trader"].as_array().unwrap().len(), 1);
         assert_eq!(barter["best_trader"][0]["name"], "Bolts");
         assert_eq!(barter["group_counts"]["key"], 1);
+    }
+
+    #[test]
+    fn v214_loot_multi_group_union_filter_and_counts() {
+        let dir = TestDir::new("v214-loot-multi");
+        let meta_json = json!({
+            "version": 3,
+            "items": {
+                "k1": "Marked key",
+                "m1": "LEDX",
+                "b1": "Bolts",
+                "f1": "Fuel tank"
+            },
+            "item_icons": {
+                "b1": "https://assets.tarkov.dev/b1-icon.webp",
+                "f1": "https://assets.tarkov.dev/f1-icon.webp"
+            },
+            "item_market": {
+                "k1": {"w": 1, "h": 1, "s": 1, "g": "key", "t": "Therapist", "tp": 900000, "tps": 900000, "fp": 1200000, "fps": 1200000, "fo": 3},
+                "m1": {"w": 1, "h": 1, "s": 1, "g": "meds", "t": "Therapist", "tp": 400000, "tps": 400000, "fp": 700000, "fps": 700000, "fo": 14},
+                "b1": {"w": 1, "h": 1, "s": 1, "g": "barter", "t": "Therapist", "tp": 30000, "tps": 30000, "fp": 45000, "fps": 45000, "fo": 22},
+                "f1": {"w": 2, "h": 2, "s": 4, "g": "fuel", "t": "Jaeger", "tp": 60000, "tps": 15000, "fp": 160000, "fps": 40000, "fo": 8}
+            },
+            "flea_meta": {"source": "regular", "min_level": 15, "enabled": true}
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+
+        // Union of barter + fuel with limit 2 skips higher-priced key & meds.
+        // Duplicate/unsorted/invalid entries normalize cleanly.
+        let union = compute_loot_rankings(&meta, &[], 20, 2, None, &["fuel", "barter", "fuel", "bogus"]);
+        assert_eq!(union["group"], "barter,fuel");
+        assert_eq!(union["groups"], json!(["barter", "fuel"]));
+
+        let trader_names: Vec<&str> = union["best_trader"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(trader_names, vec!["Bolts", "Fuel tank"]);
+        assert_eq!(union["best_trader"][0]["icon"], "https://assets.tarkov.dev/b1-icon.webp");
+
+        let flea_names: Vec<&str> = union["best_flea"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(flea_names, vec!["Bolts", "Fuel tank"]);
+        assert_eq!(union["best_flea"][0]["offers"], 22);
+        assert_eq!(union["best_flea"][1]["offers"], 8);
+
+        // Counts on chips remain honest (unfiltered across all 4 groups).
+        assert_eq!(union["group_counts"]["key"], 1);
+        assert_eq!(union["group_counts"]["meds"], 1);
+        assert_eq!(union["group_counts"]["barter"], 1);
+        assert_eq!(union["group_counts"]["fuel"], 1);
+
+        // Invalid-only input falls back to all groups.
+        let reset = compute_loot_rankings(&meta, &[], 20, 10, None, &["not-a-group"]);
+        assert_eq!(reset["group"], "all");
+        assert_eq!(reset["groups"], json!([]));
+        assert_eq!(reset["best_trader"].as_array().unwrap().len(), 4);
     }
 
     #[test]

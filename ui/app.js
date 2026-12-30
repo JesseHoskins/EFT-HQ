@@ -129,7 +129,8 @@ let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
 let editingHideoutStation = null;
 let itemsSearchQuery = "";
-let lootGroup = "all";
+let lootGroups = new Set(); // empty = All
+let lootViewMode = "table"; // per-session: "table" | "grid"
 let targetSel = null;
 let lootNameQuery = "";
 const LOOT_GROUP_LABELS = [
@@ -138,14 +139,29 @@ const LOOT_GROUP_LABELS = [
   ["weap", "Weapons & Mods"], ["gear", "Gear"], ["other", "Other"],
 ];
 
-async function setLootGroup(code) {
-  if (code === lootGroup) return;
-  lootGroup = code;
+function lootApiUrl() {
+  if (!lootGroups.size) return "/api/loot?limit=200";
+  const sorted = [...lootGroups].sort().join(",");
+  return `/api/loot?limit=200&group=${encodeURIComponent(sorted)}`;
+}
+
+async function fetchFilteredLoot() {
+  const res = await fetch(lootApiUrl());
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  S.loot = await res.json();
+}
+
+async function toggleLootGroup(code) {
+  if (code === "all") {
+    if (!lootGroups.size) return;
+    lootGroups.clear();
+  } else if (lootGroups.has(code)) {
+    lootGroups.delete(code);
+  } else {
+    lootGroups.add(code);
+  }
   try {
-    const url = code === "all" ? "/api/loot?limit=200" : `/api/loot?limit=200&group=${encodeURIComponent(code)}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    S.loot = await res.json();
+    await fetchFilteredLoot();
     showError("");
   } catch (err) {
     showError(`Loot filter failed: ${err.message}`);
@@ -153,16 +169,28 @@ async function setLootGroup(code) {
   render();
 }
 
-function applyLootNameFilter() {
+function setLootViewMode(mode) {
+  const next = mode === "grid" ? "grid" : "table";
+  if (next === lootViewMode) return;
+  lootViewMode = next;
+  render();
+}
+
+function filterLootRowsByName(rows) {
+  if (!Array.isArray(rows)) return [];
   const q = lootNameQuery.trim().toLowerCase();
-  document.querySelectorAll(".loot-table tbody tr").forEach((tr) => {
-    if (!q) {
-      tr.style.display = "";
-      return;
-    }
-    const name = tr.querySelector(".loot-item-cell")?.textContent || "";
-    tr.style.display = name.toLowerCase().includes(q) ? "" : "none";
-  });
+  if (!q) return rows;
+  return rows.filter((r) => String(r?.name || r?.item || "").toLowerCase().includes(q));
+}
+
+function updateLootLists() {
+  const loot = S?.loot && typeof S.loot === "object" ? S.loot : null;
+  const traderWrap = $("#loot-trader-content");
+  const fleaWrap = $("#loot-flea-content");
+  const traderRows = filterLootRowsByName(loot?.best_trader);
+  const fleaRows = filterLootRowsByName(loot?.best_flea);
+  if (traderWrap) traderWrap.innerHTML = renderLootListHtml(traderRows, false);
+  if (fleaWrap) fleaWrap.innerHTML = renderLootListHtml(fleaRows, true);
 }
 let tasksCompletedOpen = false;
 const tasksGroupOpen = new Map([
@@ -915,6 +943,9 @@ async function load(url = "/api/snapshot", opts) {
       captureStatus = S.capture;
     }
     applySettingsFromSnapshot(S);
+    if (lootGroups.size > 0) {
+      try { await fetchFilteredLoot(); } catch { /* keep snapshot loot */ }
+    }
     showError("");
     render();
     if (activeView === "maps") {
@@ -1557,28 +1588,86 @@ function renderItemsCheckResultsHtml(query) {
 
 function renderLootTableHtml(rows, isFlea) {
   if (!Array.isArray(rows) || !rows.length) {
-    return `<div class="empty-msg" style="padding:4px 0">No loot ranking entries available.</div>`;
+    return `<div class="empty-msg" style="padding:8px 0">No loot ranking entries match the current filter.</div>`;
   }
   const headThird = isFlea ? "Where to sell" : "Trader";
-  const bodyHtml = rows.slice(0, 40).map((r) => {
+  const bodyHtml = rows.map((r) => {
     const name = String(r?.name || r?.item || "");
     const slots = Number(r?.slots) > 0 ? Number(r.slots) : 1;
     const pps = fmtLootPrice(r?.price_per_slot, r?.currency);
     const total = fmtLootPrice(r?.price, r?.currency);
     const sellTo = String(r?.sell_to || (isFlea ? "Flea Market" : "—"));
-    const why = String(r?.why || "");
+    const offersNum = r?.offers != null && Number(r.offers) > 0 ? Number(r.offers) : null;
+    const offersCell = isFlea
+      ? `<td class="num-col num loot-offers"${offersNum === 1 ? ` title="Single listing — may be illiquid"` : ""}>${offersNum != null ? offersNum : "—"}</td>`
+      : "";
     return `<tr>
-      <td><span class="loot-item-cell">${renderItemIcon(r?.icon)}<span>${esc(name)}</span></span></td>
+      <td><span class="loot-item-cell">${renderItemIcon(r?.icon)}<span class="loot-item-name">${esc(name)}</span></span></td>
       <td class="num-col num faint">${slots}</td>
       <td class="num-col num loot-pps" title="Total ${esc(total)}">${esc(pps)}</td>
       <td>${esc(sellTo)}</td>
-      <td class="loot-why">${esc(why)}</td>
+      ${offersCell}
     </tr>`;
   }).join("");
   return `<div class="loot-table-wrap"><table class="loot-table">
-    <thead><tr><th>Item</th><th class="num-col">Slots</th><th class="num-col">Per slot</th><th>${esc(headThird)}</th><th>Why</th></tr></thead>
+    <thead><tr><th>Item</th><th class="num-col">Slots</th><th class="num-col">Per slot</th><th>${esc(headThird)}</th>${isFlea ? `<th class="num-col">Offers</th>` : ""}</tr></thead>
     <tbody>${bodyHtml}</tbody>
   </table></div>`;
+}
+
+function renderLootGridHtml(rows, isFlea) {
+  if (!Array.isArray(rows) || !rows.length) {
+    return `<div class="empty-msg" style="padding:8px 0">No loot ranking entries match the current filter.</div>`;
+  }
+  const sorted = [...rows].sort((a, b) => (Number(b?.price_per_slot) || 0) - (Number(a?.price_per_slot) || 0));
+  const n = sorted.length;
+  let tiers;
+  if (n === 1) {
+    tiers = [["top", "Top tier", sorted]];
+  } else if (n === 2) {
+    tiers = [["top", "Top tier", [sorted[0]]], ["low", "Bottom tier", [sorted[1]]]];
+  } else {
+    const t1 = Math.ceil(n / 3);
+    const t2 = Math.ceil((2 * n) / 3);
+    tiers = [
+      ["top", "Top third", sorted.slice(0, t1)],
+      ["mid", "Middle third", sorted.slice(t1, t2)],
+      ["low", "Bottom third", sorted.slice(t2)],
+    ].filter(([, , list]) => list.length > 0);
+  }
+  return `<div class="loot-tier-wrap">${tiers.map(([key, label, list]) => {
+    const cardsHtml = list.map((r) => {
+      const name = String(r?.name || r?.item || "");
+      const slots = Number(r?.slots) > 0 ? Number(r.slots) : 1;
+      const pps = fmtLootPrice(r?.price_per_slot, r?.currency);
+      const total = fmtLootPrice(r?.price, r?.currency);
+      const metaRight = isFlea
+        ? (r?.offers != null && Number(r.offers) > 0 ? `${Number(r.offers)} offers` : "—")
+        : String(r?.sell_to || "—");
+      const safeIcon = safeUrl(r?.icon);
+      const iconHtml = safeIcon
+        ? `<img class="item-icon loot-card-icon" src="${esc(safeIcon)}" alt="" loading="lazy" decoding="async">`
+        : `<span class="loot-card-icon-ph" aria-hidden="true"></span>`;
+      return `<div class="loot-card is-${key}" title="${esc(name)} · Total ${esc(total)}">
+        <div class="loot-card-top">
+          ${iconHtml}
+          <div class="loot-card-pps num">${esc(pps)}</div>
+        </div>
+        <div class="loot-card-name">${esc(name)}</div>
+        <div class="loot-card-meta"><span class="num">${slots}s</span><span>${esc(metaRight)}</span></div>
+      </div>`;
+    }).join("");
+    return `<div class="loot-tier-section is-${key}">
+      <div class="loot-tier-head"><span>${esc(label)}</span><span class="num">${list.length}</span></div>
+      <div class="loot-card-grid">${cardsHtml}</div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function renderLootListHtml(rows, isFlea) {
+  return lootViewMode === "grid"
+    ? renderLootGridHtml(rows, isFlea)
+    : renderLootTableHtml(rows, isFlea);
 }
 
 function targetGateChip(g) {
@@ -1586,6 +1675,37 @@ function targetGateChip(g) {
     ? g.current.toFixed(2).replace(/0$/, "")
     : g.current;
   return `<span class="gate-chip${g.met ? " met" : ""}">${esc(g.label)} · ${esc(String(cur))}/${esc(String(g.required))}</span>`;
+}
+
+function fmtReqCount(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return String(n ?? 1);
+  return Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.?0+$/, "");
+}
+
+function renderTargetStepsHtml(steps) {
+  return `<ol class="target-steps">${steps.map((st, i) => {
+    const meta = [];
+    if (st.trader) meta.push(esc(st.trader));
+    if (Array.isArray(st.maps) && st.maps.length) meta.push(esc(st.maps.join(", ")));
+    if (st.min_level) meta.push(`Lvl ${st.min_level}`);
+    if (st.exp) meta.push(`${Number(st.exp).toLocaleString()} EXP`);
+    const state = String(st.state || "");
+    const badges = [
+      st.either ? `<span class="step-badge">Either</span>` : "",
+      st.optional ? `<span class="step-badge">Branch</span>` : "",
+      st.missing ? `<span class="step-badge">Not in dataset</span>` : "",
+      state === "completed" ? `<span class="step-state done">Done</span>`
+        : state === "active" ? `<span class="step-state active">Active</span>`
+        : state === "turnin" ? `<span class="step-state active">Turn in</span>` : "",
+    ].join("");
+    return `<li class="target-step${state === "completed" ? " is-done" : ""}">
+      <span class="step-idx num">${i + 1}</span>
+      <span class="step-main"><span class="step-name">${esc(st.name)}</span>
+      ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}</span>
+      <span class="step-badges">${badges}</span>
+    </li>`;
+  }).join("")}</ol>`;
 }
 
 function renderTargets() {
@@ -1605,16 +1725,27 @@ function renderTargets() {
       const pct = total ? Math.round((done / total) * 100) : 0;
       const gates = Array.isArray(t.gates) ? t.gates : [];
       const unmet = gates.filter((g) => !g.met).length;
-      const gateLine = !gates.length
-        ? `<span class="faint">No gates</span>`
-        : unmet === 0
-          ? `<span class="target-gates-ok">All gates met</span>`
-          : `<span class="target-gates-open">${unmet} gate${unmet === 1 ? "" : "s"} open</span>`;
+      const hasPaths = Array.isArray(t.paths) && t.paths.length > 0;
+      const pathCount = hasPaths ? t.paths.length : (Number(t.paths_count) || 0);
+      const pStatus = String(t.primary_status || "");
+      const pSummary = String(t.primary_status_summary || "");
+      const gateLine = hasPaths && pSummary
+        ? `<span class="${pStatus === "available" ? "target-gates-ok" : "target-gates-open"}">${esc(pSummary)}</span>`
+        : !gates.length
+          ? `<span class="faint">No gates</span>`
+          : unmet === 0
+            ? `<span class="target-gates-ok">All gates met</span>`
+            : `<span class="target-gates-open">${unmet} gate${unmet === 1 ? "" : "s"} open</span>`;
+      const metaPrefix = hasPaths
+        ? `<span class="num">${pathCount}</span> path${pathCount === 1 ? "" : "s"} · `
+        : total > 0
+          ? `<span class="num">${done}/${total}</span> steps · `
+          : "";
       return `<button type="button" class="target-card" data-target="${esc(t.id)}">
-        <span class="target-card-title">${esc(t.title)}${t.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</span>
+        <span class="target-card-title">${t.icon ? renderItemIcon(t.icon) : ""}<span>${esc(t.title)}</span>${t.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</span>
         ${t.subtitle ? `<span class="target-card-sub">${esc(t.subtitle)}</span>` : ""}
-        <span class="target-progress"><span class="target-progress-fill" style="width:${pct}%"></span></span>
-        <span class="target-card-meta"><span class="num">${done}/${total}</span> steps · ${gateLine}</span>
+        ${total > 0 ? `<span class="target-progress"><span class="target-progress-fill" style="width:${pct}%"></span></span>` : ""}
+        <span class="target-card-meta">${metaPrefix}${gateLine}</span>
       </button>`;
     }).join("")}</div>`;
     root.querySelectorAll("[data-target]").forEach((b) => {
@@ -1626,12 +1757,81 @@ function renderTargets() {
     return;
   }
 
+  const paths = Array.isArray(sel.paths) ? sel.paths : [];
+  if (paths.length > 0) {
+    const pathsHtml = paths.map((p, idx) => {
+      const pGates = Array.isArray(p.gates) ? p.gates : [];
+      const pSteps = Array.isArray(p.steps) ? p.steps : [];
+      const pReqs = Array.isArray(p.requires_items) ? p.requires_items : [];
+      const pStatus = String(p.status || "in_progress");
+      const pSummary = String(p.status_summary || "");
+      const pExp = Number(p.route_exp) || 0;
+      const statusCls = pStatus === "available" ? "is-available" : (pStatus === "blocked" ? "is-blocked" : "is-progress");
+      const reqsHtml = pReqs.length
+        ? `<div class="target-path-reqs"><span class="faint">Requires:</span> ${pReqs.map((r) => `<span class="target-req-chip">${esc(r.name || r.item)} <span class="num">×${esc(fmtReqCount(r.count))}</span></span>`).join("")}</div>`
+        : "";
+      let stepsBlock = "";
+      if (pSteps.length > 0) {
+        const metaLine = `<div class="target-route-meta">
+          <span><span class="num">${Number(p.steps_done) || 0}/${Number(p.steps_total) || 0}</span> steps done</span>
+          ${pExp ? `<span>Remaining route yields <span class="num">~${pExp.toLocaleString()}</span> EXP</span>` : ""}
+        </div>`;
+        if (idx === 0 || pSteps.length <= 6) {
+          stepsBlock = metaLine + renderTargetStepsHtml(pSteps);
+        } else {
+          stepsBlock = `<details class="target-path-details">
+            <summary><span class="num">${Number(p.steps_done) || 0}/${Number(p.steps_total) || 0}</span> prerequisite steps${pExp ? ` · ~${pExp.toLocaleString()} EXP remaining` : ""}</summary>
+            ${renderTargetStepsHtml(pSteps)}
+          </details>`;
+        }
+      }
+      return `<section class="target-path">
+        <div class="target-path-head">
+          <span class="target-path-kind">${esc(p.label || p.kind)}</span>
+          ${p.curated ? `<span class="step-badge" title="Curated pattern applied from owner-confirmed UNTAR Ammo Case gate">Curated pattern</span>` : ""}
+          ${p.price_label ? `<span class="target-path-price num">${esc(p.price_label)}</span>` : ""}
+          <span class="target-path-status ${statusCls}">${esc(pSummary)}</span>
+        </div>
+        ${p.subtitle ? `<div class="target-path-sub">${esc(p.subtitle)}</div>` : ""}
+        ${pGates.length ? `<div class="target-gates">${pGates.map(targetGateChip).join("")}</div>` : ""}
+        ${reqsHtml}
+        ${stepsBlock}
+        ${p.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
+        ${p.note ? `<div class="target-note">${esc(p.note)}</div>` : ""}
+      </section>`;
+    }).join("");
+    root.innerHTML = `<div class="panel target-detail">
+      <div class="items-panel-head">
+        <button type="button" class="loot-chip" id="target-back">← All targets</button>
+        ${sel.icon ? renderItemIcon(sel.icon) : ""}
+        <h2>${esc(sel.title)}</h2>
+        ${sel.achieved ? `<span class="target-done-badge">Achieved</span>` : ""}
+      </div>
+      ${sel.subtitle ? `<div class="items-panel-sub">${esc(sel.subtitle)}</div>` : ""}
+      ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
+      <div class="target-route-meta">
+        <span><span class="num">${paths.length}</span> acquisition path${paths.length === 1 ? "" : "s"}</span>
+        <span class="faint">Each path shows its own quest and trader loyalty gates. Dispatch is unaffected.</span>
+      </div>
+      <div class="target-paths">${pathsHtml}</div>
+    </div>`;
+    const back = root.querySelector("#target-back");
+    if (back) {
+      back.addEventListener("click", () => {
+        targetSel = null;
+        render();
+      });
+    }
+    return;
+  }
+
   const gates = Array.isArray(sel.gates) ? sel.gates : [];
   const steps = Array.isArray(sel.steps) ? sel.steps : [];
   const routeExp = Number(sel.route_exp) || 0;
   root.innerHTML = `<div class="panel target-detail">
     <div class="items-panel-head">
       <button type="button" class="loot-chip" id="target-back">← All targets</button>
+      ${sel.icon ? renderItemIcon(sel.icon) : ""}
       <h2>${esc(sel.title)}</h2>
       ${sel.achieved ? `<span class="target-done-badge">Achieved</span>` : ""}
     </div>
@@ -1642,28 +1842,7 @@ function renderTargets() {
       ${routeExp ? `<span>Remaining route yields <span class="num">~${routeExp.toLocaleString()}</span> EXP</span>` : ""}
       <span class="faint">Strict order — fastest route, not leverage order. Dispatch is unaffected.</span>
     </div>
-    <ol class="target-steps">${steps.map((st, i) => {
-      const meta = [];
-      if (st.trader) meta.push(esc(st.trader));
-      if (Array.isArray(st.maps) && st.maps.length) meta.push(esc(st.maps.join(", ")));
-      if (st.min_level) meta.push(`Lvl ${st.min_level}`);
-      if (st.exp) meta.push(`${Number(st.exp).toLocaleString()} EXP`);
-      const state = String(st.state || "");
-      const badges = [
-        st.either ? `<span class="step-badge">Either</span>` : "",
-        st.optional ? `<span class="step-badge">Branch</span>` : "",
-        st.missing ? `<span class="step-badge">Not in dataset</span>` : "",
-        state === "completed" ? `<span class="step-state done">Done</span>`
-          : state === "active" ? `<span class="step-state active">Active</span>`
-          : state === "turnin" ? `<span class="step-state active">Turn in</span>` : "",
-      ].join("");
-      return `<li class="target-step${state === "completed" ? " is-done" : ""}">
-        <span class="step-idx num">${i + 1}</span>
-        <span class="step-main"><span class="step-name">${esc(st.name)}</span>
-        ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}</span>
-        <span class="step-badges">${badges}</span>
-      </li>`;
-    }).join("")}</ol>
+    ${renderTargetStepsHtml(steps)}
     ${sel.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
     ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
   </div>`;
@@ -1719,14 +1898,15 @@ function renderItems() {
   const fleaLabel = (loot && typeof loot.flea_label === "string" && loot.flea_label.trim())
     ? loot.flea_label.trim()
     : (fleaOpen ? "LIVE MARKET DATA" : "PRE-OPENING MARKET DATA");
-  const traderRows = Array.isArray(loot?.best_trader) ? loot.best_trader : [];
-  const fleaRows = Array.isArray(loot?.best_flea) ? loot.best_flea : [];
+  const traderRows = filterLootRowsByName(loot?.best_trader);
+  const fleaRows = filterLootRowsByName(loot?.best_flea);
   const groupCounts = (loot && typeof loot.group_counts === "object" && loot.group_counts) || {};
   const groupTotal = Object.values(groupCounts).reduce((a, b) => a + (Number(b) || 0), 0);
   const chipsHtml = LOOT_GROUP_LABELS.map(([code, label]) => {
     const n = code === "all" ? groupTotal : (Number(groupCounts[code]) || 0);
     const count = n ? ` <span class="num">${n}</span>` : "";
-    return `<button type="button" class="loot-chip${lootGroup === code ? " on" : ""}" data-loot-group="${code}">${esc(label)}${count}</button>`;
+    const isOn = code === "all" ? lootGroups.size === 0 : lootGroups.has(code);
+    return `<button type="button" class="loot-chip${isOn ? " on" : ""}" data-loot-group="${code}" aria-pressed="${isOn ? "true" : "false"}">${esc(label)}${count}</button>`;
   }).join("");
 
   root.innerHTML = `<div class="items-stack">
@@ -1764,9 +1944,15 @@ function renderItems() {
     </div>
 
     <div class="loot-filter-bar">
-      <div class="loot-chips">${chipsHtml}</div>
-      <input id="loot-name-input" class="items-check-input loot-name-input" type="search" autocomplete="off" spellcheck="false"
-        value="${esc(lootNameQuery)}" placeholder="Filter loot by name (e.g. tape, bolts)…">
+      <div class="loot-chips" role="group" aria-label="Loot categories">${chipsHtml}</div>
+      <div class="loot-bar-right">
+        <div class="loot-view-toggle" role="group" aria-label="Loot view mode">
+          <button type="button" class="${lootViewMode === "table" ? "on" : ""}" data-loot-view="table" aria-pressed="${lootViewMode === "table" ? "true" : "false"}">Table</button>
+          <button type="button" class="${lootViewMode === "grid" ? "on" : ""}" data-loot-view="grid" aria-pressed="${lootViewMode === "grid" ? "true" : "false"}">Grid</button>
+        </div>
+        <input id="loot-name-input" class="items-check-input loot-name-input" type="search" autocomplete="off" spellcheck="false"
+          value="${esc(lootNameQuery)}" placeholder="Filter loot by name (e.g. tape, bolts)…">
+      </div>
     </div>
 
     <div class="items-loot-grid">
@@ -1775,7 +1961,7 @@ function renderItems() {
           <h2>Best to sell to traders</h2>
           <span class="items-panel-sub">Ranked by price per slot</span>
         </div>
-        ${renderLootTableHtml(traderRows, false)}
+        <div id="loot-trader-content">${renderLootListHtml(traderRows, false)}</div>
       </div>
       <div class="panel items-panel">
         <div class="items-panel-head">
@@ -1787,21 +1973,23 @@ function renderItems() {
               ? `<button type="button" class="flea-toggle-btn" data-flea-override="auto" title="You marked the flea market closed. Click to return to automatic detection.">Marked closed · Auto</button>`
               : `<button type="button" class="flea-toggle-btn" data-flea-override="open" title="The hub only auto-opens this on a real flea sale in your logs. If the market has opened in game, mark it here.">Mark flea open</button>`}
         </div>
-        ${renderLootTableHtml(fleaRows, true)}
+        <div id="loot-flea-content">${renderLootListHtml(fleaRows, true)}</div>
       </div>
     </div>
   </div>`;
 
   root.querySelectorAll("[data-loot-group]").forEach((btn) => {
-    btn.addEventListener("click", () => setLootGroup(btn.dataset.lootGroup));
+    btn.addEventListener("click", () => toggleLootGroup(btn.dataset.lootGroup));
+  });
+  root.querySelectorAll("[data-loot-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setLootViewMode(btn.dataset.lootView));
   });
   const lootNameInp = root.querySelector("#loot-name-input");
   if (lootNameInp) {
     lootNameInp.addEventListener("input", () => {
       lootNameQuery = lootNameInp.value;
-      applyLootNameFilter();
+      updateLootLists();
     });
-    if (lootNameQuery) applyLootNameFilter();
   }
   const fleaBtn = root.querySelector("[data-flea-override]");
   if (fleaBtn) {
@@ -5458,6 +5646,9 @@ $("#refresh").addEventListener("click", async () => {
       captureStatus = S.capture;
     }
     applySettingsFromSnapshot(S);
+    if (lootGroups.size > 0) {
+      try { await fetchFilteredLoot(); } catch { /* keep snapshot loot */ }
+    }
     showError("");
     render();
     if (activeView === "maps") {

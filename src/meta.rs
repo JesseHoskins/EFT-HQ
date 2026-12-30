@@ -209,6 +209,61 @@ pub struct QuestMeta {
     pub note: Option<String>,
 }
 
+fn one_f64() -> f64 {
+    1.0
+}
+
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+pub struct BarterReq {
+    pub item: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "one_f64")]
+    pub count: f64,
+}
+
+#[derive(Deserialize, Clone, Default)]
+pub struct BarterMeta {
+    pub item: String,
+    #[serde(default)]
+    pub item_name: Option<String>,
+    #[serde(default)]
+    pub trader: Option<String>,
+    #[serde(default)]
+    pub level: Option<i64>,
+    #[serde(default)]
+    pub task_unlock: Option<String>,
+    #[serde(default)]
+    pub task_unlock_name: Option<String>,
+    #[serde(default)]
+    pub requires: Vec<BarterReq>,
+    #[serde(default)]
+    pub buy_limit: Option<i64>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+pub struct TraderOfferMeta {
+    pub item: String,
+    #[serde(default)]
+    pub item_name: Option<String>,
+    #[serde(default)]
+    pub trader: Option<String>,
+    #[serde(default)]
+    pub level: Option<i64>,
+    #[serde(default)]
+    pub price: Option<i64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub price_rub: Option<i64>,
+    #[serde(default)]
+    pub task_unlock: Option<String>,
+    #[serde(default)]
+    pub task_unlock_name: Option<String>,
+    #[serde(default)]
+    pub buy_limit: Option<i64>,
+}
+
 #[derive(Deserialize, Clone, Default)]
 pub struct CraftMeta {
     #[serde(default)]
@@ -218,6 +273,12 @@ pub struct CraftMeta {
     pub product: String,
     #[serde(default)]
     pub product_name: Option<String>,
+    #[serde(default)]
+    pub task_unlock: Option<String>,
+    #[serde(default)]
+    pub task_unlock_name: Option<String>,
+    #[serde(default)]
+    pub requires: Vec<BarterReq>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -299,6 +360,12 @@ struct MetaFile {
     #[serde(default)]
     crafts: Vec<CraftMeta>,
     #[serde(default)]
+    barters: Vec<BarterMeta>,
+    #[serde(default)]
+    barters_source: Option<String>,
+    #[serde(default)]
+    trader_offers: Vec<TraderOfferMeta>,
+    #[serde(default)]
     traders: HashMap<String, String>,
     #[serde(default)]
     trader_levels: HashMap<String, Vec<TraderLevel>>,
@@ -313,9 +380,48 @@ struct MetaFile {
     fetch_error: Option<String>,
 }
 
-/// One Target page definition (v2.13), shipped in season_overrides.json.
-/// `root` targets route over the dataset prerequisite graph; `chain*`
-/// targets walk a named list from `target_chains`.
+/// One acquisition path inside a multi-path Target (v2.14).
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct TargetPathDef {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub curated: bool,
+    #[serde(default)]
+    pub trader: Option<String>,
+    #[serde(default)]
+    pub trader_ll: Option<i64>,
+    #[serde(default)]
+    pub chain: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub until_before: Option<String>,
+    #[serde(default)]
+    pub either: Vec<String>,
+    #[serde(default)]
+    pub optional: Vec<String>,
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub level_gate: Option<i64>,
+    #[serde(default)]
+    pub ll_gates: HashMap<String, i64>,
+    #[serde(default)]
+    pub fence_rep_gate: Option<f64>,
+    #[serde(default)]
+    pub requires_items: Vec<BarterReq>,
+}
+
+/// One Target page definition (v2.13, extended v2.14 for multi-path items),
+/// shipped in season_overrides.json. `root` targets route over the dataset
+/// prerequisite graph; `chain*` targets walk a named list from `target_chains`;
+/// multi-path targets supply `paths` and/or `derive_paths` from `item_id`.
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct TargetDef {
     pub id: String,
@@ -324,7 +430,14 @@ pub struct TargetDef {
     pub subtitle: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
     pub kind: String,
+    #[serde(default)]
+    pub item_id: Option<String>,
+    #[serde(default)]
+    pub derive_paths: bool,
+    #[serde(default)]
+    pub paths: Vec<TargetPathDef>,
     #[serde(default)]
     pub root: Option<String>,
     #[serde(default)]
@@ -612,6 +725,9 @@ pub struct Meta {
     item_market: HashMap<String, ItemMarket>,
     flea_meta: Option<FleaMeta>,
     crafts: Vec<CraftMeta>,
+    barters: Vec<BarterMeta>,
+    barters_source: Option<String>,
+    trader_offers: Vec<TraderOfferMeta>,
     traders: HashMap<String, String>,
     trader_levels_by_name: HashMap<String, Vec<TraderLevel>>,
     daily_templates: HashSet<String>,
@@ -784,6 +900,9 @@ impl Meta {
                 m.item_market = f.item_market;
                 m.flea_meta = f.flea_meta;
                 m.crafts = f.crafts;
+                m.barters = f.barters;
+                m.barters_source = f.barters_source;
+                m.trader_offers = f.trader_offers;
                 m.traders = f.traders;
                 raw_trader_levels = f.trader_levels;
                 let mut stations: Vec<HideoutStationMeta> = f
@@ -988,6 +1107,22 @@ impl Meta {
 
     pub fn craft_for(&self, item_id: &str) -> Option<&CraftMeta> {
         self.crafts.iter().find(|c| c.product == item_id)
+    }
+
+    pub fn crafts_for(&self, item_id: &str) -> Vec<&CraftMeta> {
+        self.crafts.iter().filter(|c| c.product == item_id).collect()
+    }
+
+    pub fn barters_for(&self, item_id: &str) -> Vec<&BarterMeta> {
+        self.barters.iter().filter(|b| b.item == item_id).collect()
+    }
+
+    pub fn barters_source(&self) -> Option<&str> {
+        self.barters_source.as_deref()
+    }
+
+    pub fn trader_offers_for(&self, item_id: &str) -> Vec<&TraderOfferMeta> {
+        self.trader_offers.iter().filter(|o| o.item == item_id).collect()
     }
 
     pub fn all_items(&self) -> impl Iterator<Item = (&String, &String)> {

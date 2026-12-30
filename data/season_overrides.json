@@ -651,48 +651,143 @@
       "note": "Entry gates before the chain starts: Lighthouse reached through the Tour story chapter, LL3 with every trader except Fence and Ref, Fence rep 2.0+, then ask Mechanic about working with Lightkeeper."
     },
     {
+      "id": "untar-ammo-case",
+      "title": "UNTAR Ammo Case",
+      "item_id": "6ae886501311b703c409831b",
+      "derive_paths": true,
+      "subtitle": "63-slot UNTAR variant — upgrade barter",
+      "note": "Separate item from the regular 49-slot Ammunition Case. Requires both the UNTAR quest chain through Decapitate the Hydra (Lv15) and Peacekeeper LL3 (confirmed by owner).",
+      "paths": [
+        {
+          "id": "untar-ammo-barter",
+          "label": "Quest-chain barter unlock",
+          "kind": "quest_barter",
+          "subtitle": "UNTAR chain through Decapitate the Hydra · Peacekeeper LL3",
+          "trader": "Peacekeeper",
+          "trader_ll": 3,
+          "chain": "untar",
+          "until": "Decapitate the Hydra",
+          "level_gate": 15,
+          "ll_gates": {
+            "Peacekeeper": 3
+          },
+          "note": "Owner-confirmed gate: completing Decapitate the Hydra alone does not allow buying this case — Peacekeeper LL3 is required for the barter. In and Out runs parallel to Hydra and is not required."
+        }
+      ]
+    },
+    {
+      "id": "untar-medicine-case",
+      "title": "UNTAR Medicine Case",
+      "item_id": "6ae88620c2a3e0fedd05b0d6",
+      "derive_paths": true,
+      "subtitle": "80-slot UNTAR variant — upgrade barter",
+      "note": "Separate item from the regular 64-slot Medicine Case. Curated Peacekeeper LL3 gate mirrors the owner-confirmed UNTAR Ammo Case pattern (tarkov.dev currently lists Peacekeeper LL2 with no seasonal task unlock).",
+      "paths": [
+        {
+          "id": "untar-medicine-barter",
+          "label": "Quest-chain barter unlock",
+          "kind": "quest_barter",
+          "curated": true,
+          "subtitle": "UNTAR chain through Radio Silence · Peacekeeper LL3 (curated)",
+          "trader": "Peacekeeper",
+          "trader_ll": 3,
+          "chain": "untar",
+          "until": "Radio Silence",
+          "level_gate": 20,
+          "ll_gates": {
+            "Peacekeeper": 3
+          },
+          "note": "Curated pattern: Peacekeeper LL3 applied to mirror the owner-confirmed UNTAR Ammo Case gate. Verify in game once Radio Silence is complete; tarkov.dev barters lists Peacekeeper LL2 without a task unlock."
+        }
+      ]
+    },
+    {
+      "id": "untar-plate-case",
+      "title": "UNTAR Ballistic Plate Case",
+      "item_id": "6ae886f310f915f80e072689",
+      "derive_paths": true,
+      "subtitle": "112-slot UNTAR variant — upgrade barter",
+      "note": "Separate item from the regular 96-slot Ballistic Plate Case. Curated Peacekeeper LL3 gate mirrors the owner-confirmed UNTAR Ammo Case pattern (tarkov.dev also lists Peacekeeper LL3 with no seasonal task unlock).",
+      "paths": [
+        {
+          "id": "untar-plate-barter",
+          "label": "Quest-chain barter unlock",
+          "kind": "quest_barter",
+          "curated": true,
+          "subtitle": "UNTAR chain through Crisis of Confidence · Peacekeeper LL3 (curated)",
+          "trader": "Peacekeeper",
+          "trader_ll": 3,
+          "chain": "untar",
+          "until": "Crisis of Confidence",
+          "level_gate": 25,
+          "ll_gates": {
+            "Peacekeeper": 3
+          },
+          "note": "Curated pattern: Peacekeeper LL3 applied to mirror the owner-confirmed UNTAR Ammo Case gate. Verify in game once Crisis of Confidence is complete; tarkov.dev barters lists Peacekeeper LL3 without a task unlock."
+        }
+      ]
+    },
+    {
+      "id": "untar-magazine-case",
+      "title": "UNTAR Magazine Case",
+      "item_id": "6ae886c3e51158fc900c7f1d",
+      "derive_paths": true,
+      "subtitle": "80-slot UNTAR variant — upgrade barter",
+      "note": "Separate item from the regular 64-slot Magazine Case. Curated Peacekeeper LL3 gate mirrors the owner-confirmed UNTAR Ammo Case pattern (tarkov.dev currently lists Peacekeeper LL4 with no seasonal task unlock).",
+      "paths": [
+        {
+          "id": "untar-magazine-barter",
+          "label": "Quest-chain barter unlock",
+          "kind": "quest_barter",
+          "curated": true,
+          "subtitle": "UNTAR chain (Field Tribunal or Damage Control) · Peacekeeper LL3 (curated)",
+          "trader": "Peacekeeper",
+          "trader_ll": 3,
+          "chain": "untar",
+          "until_before": "Winter Fishing",
+          "either": [
+            "Field Tribunal",
+            "Damage Control"
+          ],
+          "level_gate": 30,
+          "ll_gates": {
+            "Peacekeeper": 3
+          },
+          "note": "Curated pattern: Peacekeeper LL3 applied to mirror the owner-confirmed UNTAR Ammo Case gate. Unlocks once EITHER Field Tribunal or Damage Control is complete (and Lv30). tarkov.dev barters lists Peacekeeper LL4 without a task unlock."
+        }
+      ]
+    },
+    {
       "id": "ammo-case",
-      "title": "Ammo Case",
-      "kind": "chain_until",
-      "chain": "untar",
-      "until": "Decapitate the Hydra",
-      "subtitle": "UNTAR line unlock — trader trade",
-      "level_gate": 15,
-      "note": "Unlocks as a trader trade once Decapitate the Hydra is complete (and level 15). In and Out runs parallel to Hydra and is not required for this case."
+      "title": "Ammunition Case",
+      "item_id": "5aafbde786f774389d0cbc0f",
+      "derive_paths": true,
+      "subtitle": "49-slot standard case — barters, trader buy & quest rewards",
+      "note": "Separate item from the 63-slot UNTAR Ammo Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards."
     },
     {
       "id": "medicine-case",
       "title": "Medicine Case",
-      "kind": "chain_until",
-      "chain": "untar",
-      "until": "Radio Silence",
-      "subtitle": "UNTAR line unlock — trader trade",
-      "level_gate": 20,
-      "note": "Unlocks as a trader trade once Radio Silence is complete (and level 20)."
-    },
-    {
-      "id": "plate-case",
-      "title": "Ballistic Plate Case",
-      "kind": "chain_until",
-      "chain": "untar",
-      "until": "Crisis of Confidence",
-      "subtitle": "UNTAR line unlock — trader trade",
-      "level_gate": 25,
-      "note": "Unlocks as a trader trade once Crisis of Confidence is complete (and level 25)."
+      "item_id": "5aafbcd986f7745e590fff23",
+      "derive_paths": true,
+      "subtitle": "64-slot standard case — barters, trader buy & quest rewards",
+      "note": "Separate item from the 80-slot UNTAR Medicine Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards."
     },
     {
       "id": "magazine-case",
       "title": "Magazine Case",
-      "kind": "chain_either",
-      "chain": "untar",
-      "until_before": "Winter Fishing",
-      "either": [
-        "Field Tribunal",
-        "Damage Control"
-      ],
-      "subtitle": "UNTAR line unlock — trader trade",
-      "level_gate": 30,
-      "note": "Unlocks as a trader trade once EITHER Field Tribunal or Damage Control is complete (and level 30). The route shows the shared prefix plus both branch endings — you only need one."
+      "item_id": "5c127c4486f7745625356c13",
+      "derive_paths": true,
+      "subtitle": "64-slot standard case — craft, barter, trader buy & quest rewards",
+      "note": "Separate item from the 80-slot UNTAR Magazine Case. Acquisition paths are derived from tarkov.dev barters, trader offers, crafts, and quest rewards."
+    },
+    {
+      "id": "plate-case",
+      "title": "Ballistic Plate Case",
+      "item_id": "67600929bd0a0549d70993f6",
+      "derive_paths": true,
+      "subtitle": "96-slot standard case — barter, trader buy & quest rewards",
+      "note": "Separate item from the 112-slot UNTAR Ballistic Plate Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards."
     },
     {
       "id": "untar-line",

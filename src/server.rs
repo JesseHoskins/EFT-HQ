@@ -748,6 +748,28 @@ fn query_param(raw_url: &str, key: &str) -> Option<String> {
     None
 }
 
+fn parse_loot_groups_param(raw_url: &str) -> Vec<String> {
+    let Some(qs) = raw_url.split_once('?').map(|(_, q)| q) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for pair in qs.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k != "group" {
+            continue;
+        }
+        let decoded = v.replace("%2C", ",").replace("%2c", ",");
+        for part in decoded.split(',') {
+            let trimmed = part.trim();
+            if state::LOOT_GROUPS.contains(&trimmed) && !out.iter().any(|x| x == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 pub fn serve(cfg: Config) -> Result<(), String> {
     let config_path = install_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -801,9 +823,9 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
                 let flea_override = state::load_manual(&cfg.data_dir).flea_open_override;
-                let group = query_param(&raw_url, "group")
-                    .filter(|g| state::LOOT_GROUPS.contains(&g.as_str()));
-                json_response(200, &state::compute_loot_rankings(&meta, &events, player_level, limit, flea_override, group.as_deref()))
+                let group_owned = parse_loot_groups_param(&raw_url);
+                let group_refs: Vec<&str> = group_owned.iter().map(String::as_str).collect();
+                json_response(200, &state::compute_loot_rankings(&meta, &events, player_level, limit, flea_override, &group_refs))
             }
             (Method::Get, "/api/item-check") => {
                 let q = query_param(&raw_url, "id")
@@ -1158,5 +1180,24 @@ mod tests {
         assert!(skip["latest"].is_null());
         assert_eq!(skip["error"], "offline");
         assert!(skip["message"].as_str().unwrap().contains("offline"));
+    }
+
+    #[test]
+    fn v214_parse_loot_groups_param_multi_select() {
+        assert_eq!(parse_loot_groups_param("/api/loot?limit=200"), Vec::<String>::new());
+        assert_eq!(parse_loot_groups_param("/api/loot?group=key"), vec!["key"]);
+        assert_eq!(
+            parse_loot_groups_param("/api/loot?limit=200&group=fuel,barter,fuel,bogus"),
+            vec!["barter", "fuel"]
+        );
+        assert_eq!(
+            parse_loot_groups_param("/api/loot?group=meds%2Ckey"),
+            vec!["key", "meds"]
+        );
+        assert_eq!(
+            parse_loot_groups_param("/api/loot?group=gear&group=ammo"),
+            vec!["ammo", "gear"]
+        );
+        assert_eq!(parse_loot_groups_param("/api/loot?group=all"), Vec::<String>::new());
     }
 }
