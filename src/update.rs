@@ -599,6 +599,22 @@ pub fn read_local_version_short(app_dir: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Embedded short commit SHA captured at compile time by `build.rs`, if available.
+pub fn embedded_build_sha() -> Option<&'static str> {
+    option_env!("EFT_HQ_BUILD_SHA")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolve the running build identity (short lowercase commit SHA).
+///
+/// Prefers `app_dir/version.txt` (the updater's durable stamp from CI /
+/// release body line 1) and falls back to the compile-time git SHA.
+pub fn current_build_version(app_dir: &Path) -> Option<String> {
+    read_local_version_short(app_dir)
+        .or_else(|| embedded_build_sha().map(|s| short_sha(s).to_ascii_lowercase()))
+}
+
 /// Remove stale `eft-hq.exe.old*` files left behind after a self-update.
 ///
 /// Safe to call at startup; silently ignores missing directory or locked files.
@@ -1945,5 +1961,16 @@ mod tests {
                 subject: Some("feat: settings tab".into()),
             }
         );
+    }
+
+    #[test]
+    fn current_build_version_prefers_version_txt_over_embedded() {
+        let dir = TempDirGuard::new("cur-build-ver").unwrap();
+        assert_eq!(
+            current_build_version(&dir.path),
+            embedded_build_sha().map(|s| short_sha(s).to_ascii_lowercase())
+        );
+        fs::write(dir.path.join("version.txt"), b"ABCDEF1234 2026-12-30T12:00:00Z\n").unwrap();
+        assert_eq!(current_build_version(&dir.path).as_deref(), Some("abcdef1"));
     }
 }

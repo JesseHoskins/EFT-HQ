@@ -1053,6 +1053,14 @@ fn file_kind(name: &str) -> Option<&'static str> {
 }
 
 pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
+    let build_ver = current_build_version();
+    run_digest_for_build(cfg, build_ver.as_deref())
+}
+
+pub fn run_digest_for_build(
+    cfg: &Config,
+    build_version: Option<&str>,
+) -> Result<DigestReport, String> {
     let _digest_guard = digest_lock().lock().unwrap_or_else(|e| e.into_inner());
     let logs_dir = match cfg.logs_dir.clone() {
         Some(p) => p,
@@ -1323,13 +1331,14 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     }
     let anchors = Anchors::load(&cfg.data_dir);
     let candidates = crate::meta::load_quest_candidates(&cfg.data_dir);
-    let snap = build_snapshot_full(
+    let snap = build_snapshot_full_for_build(
         &events,
         &manual,
         &meta,
         &cursor,
         &anchors,
         &candidates.candidates,
+        build_version,
     );
     write_snapshot(&cfg.data_dir, &snap).map_err(|e| e.to_string())?;
     Ok(report)
@@ -1409,6 +1418,42 @@ fn read_file_delta(path: &Path, fc: &mut FileCursor) -> std::io::Result<Option<(
 }
 
 // ---------- snapshot ----------
+
+/// Resolve the running build identity (short lowercase commit SHA) matching
+/// the updater's `version.txt` / release body line 1 format.
+pub fn current_build_version() -> Option<String> {
+    let app_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    crate::update::current_build_version(&app_dir)
+}
+
+/// Normalize a build stamp for comparison (trimmed lowercase short SHA).
+pub fn normalize_build_stamp(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(crate::update::short_sha(trimmed).to_ascii_lowercase())
+}
+
+/// Return true when `snap` is missing/corrupt, unstamped (legacy), or stamped
+/// by a different build than `current_build`.
+pub fn snapshot_is_stale(snap: &Value, current_build: Option<&str>) -> bool {
+    if snap.get("v").is_none() {
+        return true;
+    }
+    let snap_build = snap
+        .get("build_version")
+        .and_then(|v| v.as_str())
+        .and_then(normalize_build_stamp);
+    let cur_build = current_build.and_then(normalize_build_stamp);
+    match (snap_build, cur_build) {
+        (Some(s), Some(c)) => s != c,
+        _ => true,
+    }
+}
 
 pub fn write_snapshot(data_dir: &Path, snap: &Value) -> std::io::Result<()> {
     atomic_write(&data_dir.join("snapshot.json"), &serde_json::to_vec(snap).unwrap())
@@ -1923,6 +1968,27 @@ pub fn build_snapshot_full(
     cursor: &Cursor,
     anchors: &Anchors,
     candidates: &[QuestCandidate],
+) -> Value {
+    let build_ver = current_build_version();
+    build_snapshot_full_for_build(
+        events,
+        manual,
+        meta,
+        cursor,
+        anchors,
+        candidates,
+        build_ver.as_deref(),
+    )
+}
+
+pub fn build_snapshot_full_for_build(
+    events: &[Event],
+    manual: &Manual,
+    meta: &Meta,
+    cursor: &Cursor,
+    anchors: &Anchors,
+    candidates: &[QuestCandidate],
+    build_version: Option<&str>,
 ) -> Value {
     let unlock_graph = compute_unlock_graph(meta);
 
@@ -3864,6 +3930,11 @@ pub fn build_snapshot_full(
             "raids_parsed": raids_parsed
         }
     });
+    if let Some(bv) = build_version.and_then(normalize_build_stamp) {
+        if let Value::Object(ref mut obj) = snap {
+            obj.insert("build_version".into(), json!(bv));
+        }
+    }
 
     // Enforce the 512 KB safety cap with staged trims.
     // v2.7 reorder: bulk that no card reads goes FIRST (item_index zero-need

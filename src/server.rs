@@ -137,22 +137,53 @@ fn text_response(status: u16, ct: &str, body: &str) -> Response<std::io::Cursor<
 }
 
 pub fn rebuild_snapshot(cfg: &Config) -> Value {
+    let build_ver = state::current_build_version();
+    rebuild_snapshot_for_build(cfg, build_ver.as_deref())
+}
+
+pub fn rebuild_snapshot_for_build(cfg: &Config, build_version: Option<&str>) -> Value {
     let events = state::load_events(&cfg.data_dir);
     let manual = state::load_manual(&cfg.data_dir);
     let meta = Meta::load(&cfg.data_dir);
     let anchors = Anchors::load(&cfg.data_dir);
     let cursor = state::load_cursor(&cfg.data_dir);
     let candidates = crate::meta::load_quest_candidates(&cfg.data_dir);
-    let snap = state::build_snapshot_full(
+    let snap = state::build_snapshot_full_for_build(
         &events,
         &manual,
         &meta,
         &cursor,
         &anchors,
         &candidates.candidates,
+        build_version,
     );
     let _ = state::write_snapshot(&cfg.data_dir, &snap);
     snap
+}
+
+/// Ensure the on-disk snapshot matches `current_build` before serving.
+///
+/// Rebuilds (via incremental digest when logs are available, otherwise from
+/// local state) if the snapshot is missing, unstamped (legacy), or stamped by
+/// a different build. Returns `true` when a rebuild was triggered.
+pub fn ensure_fresh_snapshot_for_build(
+    cfg: &Config,
+    resolved_logs: Option<&Path>,
+    current_build: Option<&str>,
+) -> bool {
+    let existing = state::load_snapshot(&cfg.data_dir);
+    if !state::snapshot_is_stale(&existing, current_build) {
+        return false;
+    }
+    if let Some(logs_dir) = resolved_logs {
+        let mut digest_cfg = cfg.clone();
+        digest_cfg.logs_dir = Some(logs_dir.to_path_buf());
+        if state::run_digest_for_build(&digest_cfg, current_build).is_ok() {
+            return true;
+        }
+    }
+    rebuild_snapshot_for_build(cfg, current_build);
+    true
 }
 
 fn install_dir() -> Option<PathBuf> {
@@ -419,10 +450,11 @@ fn apply_selected_logs_dir(
 
 fn current_snapshot(cfg: &Config) -> Value {
     let s = state::load_snapshot(&cfg.data_dir);
-    if s.get("v").is_some() {
+    let cur_build = state::current_build_version();
+    if !state::snapshot_is_stale(&s, cur_build.as_deref()) {
         s
     } else {
-        rebuild_snapshot(cfg)
+        rebuild_snapshot_for_build(cfg, cur_build.as_deref())
     }
 }
 
@@ -782,8 +814,16 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
     let server = Server::http(&addr).map_err(|e| format!("bind {} failed: {}", addr, e))?;
     let server = Arc::new(server);
     let runtime = Arc::new(LogsRuntime::new(cfg.clone(), config_path));
+    let resolved_logs_path = runtime.resolve_logs(&cfg).map(|(p, _, _)| p);
+    let cur_build = state::current_build_version();
+    if ensure_fresh_snapshot_for_build(&cfg, resolved_logs_path.as_deref(), cur_build.as_deref()) {
+        println!(
+            "eft-hq rebuilt stale snapshot for build {}",
+            cur_build.as_deref().unwrap_or("unknown")
+        );
+    }
     let mut cap_cfg = cfg.clone();
-    if let Some((resolved_path, _source, _info)) = runtime.resolve_logs(&cfg) {
+    if let Some(resolved_path) = resolved_logs_path {
         cap_cfg.logs_dir = Some(resolved_path);
     }
     let capture = Arc::new(CaptureController::new(cap_cfg));
@@ -1199,5 +1239,79 @@ mod tests {
             vec!["ammo", "gear"]
         );
         assert_eq!(parse_loot_groups_param("/api/loot?group=all"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn v216_snapshot_is_stale_matrix() {
+        assert!(state::snapshot_is_stale(&json!({}), Some("49d0006")));
+        assert!(state::snapshot_is_stale(&json!({ "v": 1 }), Some("49d0006")));
+        assert!(state::snapshot_is_stale(
+            &json!({ "v": 1, "build_version": "" }),
+            Some("49d0006")
+        ));
+        assert!(state::snapshot_is_stale(
+            &json!({ "v": 1, "build_version": null }),
+            Some("49d0006")
+        ));
+        assert!(state::snapshot_is_stale(
+            &json!({ "v": 1, "build_version": "a81af65" }),
+            Some("49d0006")
+        ));
+        assert!(!state::snapshot_is_stale(
+            &json!({ "v": 1, "build_version": "49d0006" }),
+            Some("49d0006")
+        ));
+        assert!(!state::snapshot_is_stale(
+            &json!({ "v": 1, "build_version": "49D0006abcdef1234" }),
+            Some("49d0006")
+        ));
+        assert!(state::snapshot_is_stale(
+            &json!({ "v": 1, "build_version": "49d0006" }),
+            None
+        ));
+    }
+
+    #[test]
+    fn v216_ensure_fresh_snapshot_rebuilds_only_when_stale() {
+        let cfg_path = temp_config_path("freshness");
+        let dir = cfg_path.parent().unwrap().to_path_buf();
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let cfg = Config {
+            logs_dir: None,
+            data_dir: data_dir.clone(),
+            port: 47812,
+            utc_offset_minutes: None,
+        };
+
+        // 1. Legacy unstamped snapshot -> rebuilt (no-logs fallback path).
+        state::write_snapshot(
+            &data_dir,
+            &json!({ "v": 1, "legacy_sentinel": true, "generated_utc": "2026-12-01T00:00:00Z" }),
+        )
+        .unwrap();
+        assert!(ensure_fresh_snapshot_for_build(&cfg, None, Some("1111111")));
+        let s1 = state::load_snapshot(&data_dir);
+        assert!(s1.get("legacy_sentinel").is_none());
+        assert_eq!(s1.get("build_version").and_then(|v| v.as_str()), Some("1111111"));
+        assert!(s1.get("targets").is_some());
+
+        // 2. Same build -> NOT rebuilt (sentinel preserved).
+        let mut kept = s1.clone();
+        kept.as_object_mut()
+            .unwrap()
+            .insert("fresh_sentinel".into(), json!(true));
+        state::write_snapshot(&data_dir, &kept).unwrap();
+        assert!(!ensure_fresh_snapshot_for_build(&cfg, None, Some("1111111")));
+        let s2 = state::load_snapshot(&data_dir);
+        assert_eq!(s2.get("fresh_sentinel").and_then(|v| v.as_bool()), Some(true));
+
+        // 3. Different build -> rebuilt and restamped.
+        assert!(ensure_fresh_snapshot_for_build(&cfg, None, Some("2222222")));
+        let s3 = state::load_snapshot(&data_dir);
+        assert!(s3.get("fresh_sentinel").is_none());
+        assert_eq!(s3.get("build_version").and_then(|v| v.as_str()), Some("2222222"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

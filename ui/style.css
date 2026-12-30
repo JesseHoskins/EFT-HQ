@@ -2076,6 +2076,18 @@ th {
   border-radius: 2px;
 }
 
+/* Targets: case artwork should read as a showcase image, not a table icon */
+.target-card-title .item-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 4px;
+}
+.target-detail .item-icon {
+  width: 128px;
+  height: 128px;
+  border-radius: 6px;
+}
+
 /* ---------- Quarantine & Daily/Operational sections ---------- */
 .tasks-stack {
   display: flex;

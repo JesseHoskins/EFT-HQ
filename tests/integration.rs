@@ -3384,8 +3384,10 @@ fn v22_maps_woods_endpoint_end_to_end() {
     fs::copy(&fixture_path, data.join("maps-meta.json")).unwrap();
 
     // Fixture snapshot with pinned, multi-pin, grouped, multi-map, unpinned/text-only, and completed quests.
+    let build_ver = eft_hq::state::current_build_version().unwrap_or_default();
     let snapshot = serde_json::json!({
         "v": 1,
+        "build_version": build_ver,
         "quests": [
             { "id": "5ae449b386f77446d8741719", "name": "Gratitude", "trader": "Ragman", "map": "Woods", "state": "active" },
             { "id": "5d25b6be86f77444001e1b89", "name": "The Survivalist Path - Thrifty", "trader": "Jaeger", "map": "Woods", "state": "active" },
@@ -3696,4 +3698,88 @@ fn ws3_ws4_real_dataset_27_hideout_stations_loot_and_snapshot_cap() {
         assert!(w[0]["price_per_slot"].as_i64().unwrap() >= w[1]["price_per_slot"].as_i64().unwrap());
     }
     assert!(snap["coming_up"].as_array().unwrap().len() >= 10, "expected Coming Up future needs");
+}
+
+#[test]
+fn v216_serve_rebuilds_stale_snapshot_on_startup() {
+    let root = tmpdir("v216_stale_snap");
+    let logs = root.join("logs");
+    let data = root.join("data");
+    copy_dir(&fixture_logs(), &logs);
+    fs::create_dir_all(&data).unwrap();
+    seed_data(&data);
+
+    let port = 48001u16;
+    let cur_build = eft_hq::state::current_build_version()
+        .expect("build must expose commit stamp via version.txt or build.rs");
+
+    let start_and_fetch = |port: u16, logs: &Path, data: &Path| -> (KillOnDrop, Value) {
+        let child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+            .args([
+                "serve",
+                "--port",
+                &port.to_string(),
+                "--logs-dir",
+                logs.to_str().unwrap(),
+                "--data-dir",
+                data.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let guard = KillOnDrop(child);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let body = loop {
+            match std::panic::catch_unwind(|| http(port, "GET", "/api/snapshot", None)) {
+                Ok((200, b)) => break b,
+                _ => {
+                    assert!(Instant::now() < deadline, "server did not start in time");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        (guard, serde_json::from_str(&body).unwrap())
+    };
+
+    // 1. Legacy unstamped snapshot (no build_version, no targets) is rebuilt before serving.
+    let legacy = serde_json::json!({
+        "v": 1,
+        "generated_utc": "2026-12-01T00:00:00Z",
+        "legacy_marker": true,
+        "health": { "raids_parsed": 0 }
+    });
+    fs::write(data.join("snapshot.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let (guard1, snap1) = start_and_fetch(port, &logs, &data);
+    assert!(snap1.get("legacy_marker").is_none(), "legacy unstamped snapshot must be rebuilt");
+    assert_eq!(snap1["build_version"].as_str(), Some(cur_build.as_str()));
+    assert!(snap1.get("targets").is_some(), "rebuilt snapshot must include current fields");
+    assert_eq!(snap1["health"]["raids_parsed"], 3);
+    drop(guard1);
+
+    // 2. Snapshot stamped by another build is rebuilt before serving.
+    let wrong_build = serde_json::json!({
+        "v": 1,
+        "build_version": "0000000",
+        "generated_utc": "2026-12-01T00:00:00Z",
+        "stale_marker": true,
+        "health": { "raids_parsed": 0 }
+    });
+    fs::write(data.join("snapshot.json"), serde_json::to_vec(&wrong_build).unwrap()).unwrap();
+    let (guard2, snap2) = start_and_fetch(port, &logs, &data);
+    assert!(snap2.get("stale_marker").is_none(), "wrong-build snapshot must be rebuilt");
+    assert_eq!(snap2["build_version"].as_str(), Some(cur_build.as_str()));
+    assert_eq!(snap2["health"]["raids_parsed"], 3);
+    drop(guard2);
+
+    // 3. Snapshot stamped by the running build is NOT needlessly rebuilt.
+    let mut disk_snap: Value =
+        serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
+    let orig_generated = disk_snap["generated_utc"].as_str().unwrap().to_string();
+    disk_snap.as_object_mut().unwrap().insert("fresh_keep".into(), serde_json::json!(true));
+    fs::write(data.join("snapshot.json"), serde_json::to_vec(&disk_snap).unwrap()).unwrap();
+    let (guard3, snap3) = start_and_fetch(port, &logs, &data);
+    assert_eq!(snap3["fresh_keep"], true, "current-build snapshot must not be rebuilt");
+    assert_eq!(snap3["generated_utc"].as_str(), Some(orig_generated.as_str()));
+    drop(guard3);
 }
