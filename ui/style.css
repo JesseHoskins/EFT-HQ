@@ -4653,7 +4653,7 @@ th {
 }
 .loot-chip {
   background: var(--hatch-widget-surface, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   color: var(--muted);
   border-radius: 999px;
   padding: 4px 11px;
@@ -4665,10 +4665,168 @@ th {
 }
 .loot-chip.on {
   color: var(--text);
-  border-color: var(--accent);
+  border-color: var(--amber-border);
   background: rgba(255, 255, 255, 0.08);
 }
 .loot-name-input {
   max-width: 300px;
   flex: 1 1 200px;
+}
+
+/* v2.13: Targets page */
+.target-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 12px;
+}
+.target-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  cursor: pointer;
+  color: var(--text);
+  box-shadow: var(--shadow-card);
+}
+.target-card:hover {
+  border-color: var(--amber-border);
+}
+.target-card-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.target-card-sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+.target-progress {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--surf-2);
+  overflow: hidden;
+}
+.target-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--amber);
+}
+.target-card-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+.target-gates-ok {
+  color: var(--sell);
+}
+.target-gates-open {
+  color: var(--amber);
+}
+.target-done-badge {
+  color: var(--sell);
+  border: 1px solid var(--sell-border);
+  background: var(--sell-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.target-gates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.gate-chip {
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.gate-chip.met {
+  border-color: var(--sell-border);
+  background: var(--sell-soft);
+  color: var(--muted);
+}
+.target-route-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  margin: 6px 0 10px;
+}
+.target-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.target-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--surf-raised);
+}
+.target-step.is-done {
+  opacity: 0.55;
+}
+.target-step.is-done .step-name {
+  text-decoration: line-through;
+}
+.step-idx {
+  color: var(--faint);
+  min-width: 20px;
+  text-align: right;
+}
+.step-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.step-meta {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.step-badges {
+  display: flex;
+  gap: 5px;
+}
+.step-badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.step-state.done {
+  color: var(--sell);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.step-state.active {
+  color: var(--amber);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.target-note {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.target-boundary-warn {
+  color: var(--alert);
+  border: 1px solid var(--alert-border);
+  background: var(--alert-soft);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
 }

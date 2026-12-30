@@ -583,5 +583,137 @@
     "6180385770bf5a029372b9aa": "Exploration",
     "6180385770bf5a029372b9ab": "Completion",
     "6180385770bf5a029372b9ad": "Elimination"
-  }
+  },
+  "target_chains": {
+    "untar": [
+      "Peace Begins with Me",
+      "Lay the Cable",
+      "Rerouting…",
+      "Decapitate the Hydra",
+      "In and Out",
+      "Full Disclosure",
+      "Vanguard",
+      "Radio Silence",
+      "Roll Call",
+      "Battlefield Grapevine 1",
+      "Battlefield Grapevine 2",
+      "Crisis of Confidence",
+      "Counterattack",
+      "Winter Fishing",
+      "Field Tribunal",
+      "Damage Control"
+    ],
+    "guiding-hand": [
+      "The Guiding Hand - Invitation",
+      "The Guiding Hand - Price of Scientific Discovery",
+      "The Guiding Hand - Last Trump Card",
+      "The Guiding Hand - Dead Land",
+      "The Guiding Hand - Failed Retreat",
+      "The Guiding Hand - Trails",
+      "The Guiding Hand - In Beast's Skin"
+    ]
+  },
+  "targets": [
+    {
+      "id": "kappa",
+      "title": "Kappa Container",
+      "kind": "root",
+      "root": "Collector",
+      "subtitle": "The Collector + every Kappa-required quest",
+      "level_gate": 42,
+      "ll_gates": {
+        "Prapor": 4,
+        "Therapist": 4,
+        "Skier": 4,
+        "Peacekeeper": 4,
+        "Mechanic": 4,
+        "Ragman": 4,
+        "Jaeger": 4
+      },
+      "note": "Route is the full prerequisite closure of The Collector in dependency order. The Collector itself also needs 44 found-in-raid streamer items handed over. Fence has no loyalty gate for Kappa."
+    },
+    {
+      "id": "lightkeeper",
+      "title": "Lightkeeper",
+      "kind": "root",
+      "root": "To the Light - Getting Acquainted",
+      "subtitle": "Mechanic's To the Light chain (patch 1.1.5.0)",
+      "ll_gates": {
+        "Prapor": 3,
+        "Therapist": 3,
+        "Skier": 3,
+        "Peacekeeper": 3,
+        "Mechanic": 3,
+        "Ragman": 3,
+        "Jaeger": 3
+      },
+      "fence_rep_gate": 2.0,
+      "note": "Entry gates before the chain starts: Lighthouse reached through the Tour story chapter, LL3 with every trader except Fence and Ref, Fence rep 2.0+, then ask Mechanic about working with Lightkeeper."
+    },
+    {
+      "id": "ammo-case",
+      "title": "Ammo Case",
+      "kind": "chain_until",
+      "chain": "untar",
+      "until": "Decapitate the Hydra",
+      "subtitle": "UNTAR line unlock — trader trade",
+      "level_gate": 15,
+      "note": "Unlocks as a trader trade once Decapitate the Hydra is complete (and level 15). In and Out runs parallel to Hydra and is not required for this case."
+    },
+    {
+      "id": "medicine-case",
+      "title": "Medicine Case",
+      "kind": "chain_until",
+      "chain": "untar",
+      "until": "Radio Silence",
+      "subtitle": "UNTAR line unlock — trader trade",
+      "level_gate": 20,
+      "note": "Unlocks as a trader trade once Radio Silence is complete (and level 20)."
+    },
+    {
+      "id": "plate-case",
+      "title": "Ballistic Plate Case",
+      "kind": "chain_until",
+      "chain": "untar",
+      "until": "Crisis of Confidence",
+      "subtitle": "UNTAR line unlock — trader trade",
+      "level_gate": 25,
+      "note": "Unlocks as a trader trade once Crisis of Confidence is complete (and level 25)."
+    },
+    {
+      "id": "magazine-case",
+      "title": "Magazine Case",
+      "kind": "chain_either",
+      "chain": "untar",
+      "until_before": "Winter Fishing",
+      "either": [
+        "Field Tribunal",
+        "Damage Control"
+      ],
+      "subtitle": "UNTAR line unlock — trader trade",
+      "level_gate": 30,
+      "note": "Unlocks as a trader trade once EITHER Field Tribunal or Damage Control is complete (and level 30). The route shows the shared prefix plus both branch endings — you only need one."
+    },
+    {
+      "id": "untar-line",
+      "title": "UNTAR Line",
+      "kind": "chain",
+      "chain": "untar",
+      "subtitle": "The full Season 2 story line, in order",
+      "note": "Decapitate the Hydra and In and Out are a parallel pair — both are required before Full Disclosure."
+    },
+    {
+      "id": "guiding-hand",
+      "title": "The Guiding Hand",
+      "kind": "chain",
+      "chain": "guiding-hand",
+      "subtitle": "End of the Line story chain, in mapped order",
+      "optional": [
+        "The Guiding Hand - The Mark",
+        "The Guiding Hand - Blind Ones",
+        "The Guiding Hand - Master of The Dark"
+      ],
+      "note": "Order follows the chain mapping in the hub's data. The Mark, Blind Ones and Master of The Dark are branch quests that feed In Beast's Skin."
+    }
+  ]
 }

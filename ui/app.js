@@ -130,6 +130,7 @@ let openStateKey = null;        // compact state picker popover currently open
 let editingHideoutStation = null;
 let itemsSearchQuery = "";
 let lootGroup = "all";
+let targetSel = null;
 let lootNameQuery = "";
 const LOOT_GROUP_LABELS = [
   ["all", "All"], ["key", "Keys"], ["barter", "Barter"], ["fuel", "Fuel"],
@@ -1253,6 +1254,7 @@ function render() {
   renderPlayerCluster();
   renderTasks();
   renderItems();
+  renderTargets();
   renderSession();
   renderHideout();
   renderSettings();
@@ -1577,6 +1579,101 @@ function renderLootTableHtml(rows, isFlea) {
     <thead><tr><th>Item</th><th class="num-col">Slots</th><th class="num-col">Per slot</th><th>${esc(headThird)}</th><th>Why</th></tr></thead>
     <tbody>${bodyHtml}</tbody>
   </table></div>`;
+}
+
+function targetGateChip(g) {
+  const cur = typeof g.current === "number" && !Number.isInteger(g.current)
+    ? g.current.toFixed(2).replace(/0$/, "")
+    : g.current;
+  return `<span class="gate-chip${g.met ? " met" : ""}">${esc(g.label)} · ${esc(String(cur))}/${esc(String(g.required))}</span>`;
+}
+
+function renderTargets() {
+  const root = $("#targets-body");
+  if (!root) return;
+  const targets = Array.isArray(S?.targets) ? S.targets : [];
+  if (!targets.length) {
+    root.innerHTML = `<div class="empty-msg">No targets defined in the hub data.</div>`;
+    return;
+  }
+  const sel = targetSel ? targets.find((t) => t.id === targetSel) : null;
+  if (!sel) {
+    targetSel = null;
+    root.innerHTML = `<div class="target-grid">${targets.map((t) => {
+      const total = Number(t.steps_total) || 0;
+      const done = Number(t.steps_done) || 0;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      const gates = Array.isArray(t.gates) ? t.gates : [];
+      const unmet = gates.filter((g) => !g.met).length;
+      const gateLine = !gates.length
+        ? `<span class="faint">No gates</span>`
+        : unmet === 0
+          ? `<span class="target-gates-ok">All gates met</span>`
+          : `<span class="target-gates-open">${unmet} gate${unmet === 1 ? "" : "s"} open</span>`;
+      return `<button type="button" class="target-card" data-target="${esc(t.id)}">
+        <span class="target-card-title">${esc(t.title)}${t.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</span>
+        ${t.subtitle ? `<span class="target-card-sub">${esc(t.subtitle)}</span>` : ""}
+        <span class="target-progress"><span class="target-progress-fill" style="width:${pct}%"></span></span>
+        <span class="target-card-meta"><span class="num">${done}/${total}</span> steps · ${gateLine}</span>
+      </button>`;
+    }).join("")}</div>`;
+    root.querySelectorAll("[data-target]").forEach((b) => {
+      b.addEventListener("click", () => {
+        targetSel = b.dataset.target;
+        render();
+      });
+    });
+    return;
+  }
+
+  const gates = Array.isArray(sel.gates) ? sel.gates : [];
+  const steps = Array.isArray(sel.steps) ? sel.steps : [];
+  const routeExp = Number(sel.route_exp) || 0;
+  root.innerHTML = `<div class="panel target-detail">
+    <div class="items-panel-head">
+      <button type="button" class="loot-chip" id="target-back">← All targets</button>
+      <h2>${esc(sel.title)}</h2>
+      ${sel.achieved ? `<span class="target-done-badge">Achieved</span>` : ""}
+    </div>
+    ${sel.subtitle ? `<div class="items-panel-sub">${esc(sel.subtitle)}</div>` : ""}
+    ${gates.length ? `<div class="target-gates">${gates.map(targetGateChip).join("")}</div>` : ""}
+    <div class="target-route-meta">
+      <span><span class="num">${Number(sel.steps_done) || 0}/${Number(sel.steps_total) || 0}</span> steps done</span>
+      ${routeExp ? `<span>Remaining route yields <span class="num">~${routeExp.toLocaleString()}</span> EXP</span>` : ""}
+      <span class="faint">Strict order — fastest route, not leverage order. Dispatch is unaffected.</span>
+    </div>
+    <ol class="target-steps">${steps.map((st, i) => {
+      const meta = [];
+      if (st.trader) meta.push(esc(st.trader));
+      if (Array.isArray(st.maps) && st.maps.length) meta.push(esc(st.maps.join(", ")));
+      if (st.min_level) meta.push(`Lvl ${st.min_level}`);
+      if (st.exp) meta.push(`${Number(st.exp).toLocaleString()} EXP`);
+      const state = String(st.state || "");
+      const badges = [
+        st.either ? `<span class="step-badge">Either</span>` : "",
+        st.optional ? `<span class="step-badge">Branch</span>` : "",
+        st.missing ? `<span class="step-badge">Not in dataset</span>` : "",
+        state === "completed" ? `<span class="step-state done">Done</span>`
+          : state === "active" ? `<span class="step-state active">Active</span>`
+          : state === "turnin" ? `<span class="step-state active">Turn in</span>` : "",
+      ].join("");
+      return `<li class="target-step${state === "completed" ? " is-done" : ""}">
+        <span class="step-idx num">${i + 1}</span>
+        <span class="step-main"><span class="step-name">${esc(st.name)}</span>
+        ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}</span>
+        <span class="step-badges">${badges}</span>
+      </li>`;
+    }).join("")}</ol>
+    ${sel.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
+    ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
+  </div>`;
+  const back = root.querySelector("#target-back");
+  if (back) {
+    back.addEventListener("click", () => {
+      targetSel = null;
+      render();
+    });
+  }
 }
 
 function renderItems() {

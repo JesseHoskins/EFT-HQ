@@ -168,7 +168,7 @@ fn digest_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-use crate::meta::{is_pair_rejected, Meta, QuestCandidate, QuestRejection};
+use crate::meta::{is_pair_rejected, Meta, QuestCandidate, QuestMeta, QuestRejection};
 use crate::parser::{self, Event, ParseErrorDetail, PendingRaid};
 use crate::scoring::{self, Anchors};
 use crate::timeutil;
@@ -3840,6 +3840,7 @@ pub fn build_snapshot_full(
         "quest_proposals": all_proposals,
         "rep_toggles": rep_toggles,
         "dailies": dailies,
+        "targets": compute_targets(meta, &quest_list, manual, player_level),
         "maps": maps,
         "raids": raids,
         "activity": activity,
@@ -4174,6 +4175,366 @@ pub fn compute_loot_rankings(
         "best_trader": best_trader,
         "best_flea": best_flea,
     })
+}
+
+/// v2.13: Target page routes — the strict fastest-route model.
+///
+/// For `root` targets: the full prerequisite closure of the root quest in
+/// dependency order; ties break toward map batching (same map as the
+/// previous step), then lower level gate, then name. For chain targets:
+/// the shipped chain order from season_overrides. This only READS hub
+/// data — Dispatch and its leverage order are never affected.
+pub fn compute_targets(
+    meta: &Meta,
+    quest_list: &[Value],
+    manual: &Manual,
+    player_level: i64,
+) -> Vec<Value> {
+    let mut by_name: HashMap<String, (String, &QuestMeta)> = HashMap::new();
+    let mut by_id: HashMap<String, &QuestMeta> = HashMap::new();
+    for (id, qm) in meta.all_quests() {
+        by_id.insert(id.clone(), qm);
+        let key = normalize_quest_name(&qm.name);
+        if !key.is_empty() {
+            by_name.entry(key).or_insert_with(|| (id.clone(), qm));
+        }
+    }
+    let mut state_by_id: HashMap<String, String> = HashMap::new();
+    let mut state_by_name: HashMap<String, String> = HashMap::new();
+    for q in quest_list {
+        let st = q.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(id) = q.get("id").and_then(|v| v.as_str()) {
+            state_by_id.insert(id.to_string(), st.clone());
+        }
+        if let Some(n) = q.get("name").and_then(|v| v.as_str()) {
+            state_by_name.insert(normalize_quest_name(n), st);
+        }
+    }
+    let state_of = |id: &str, name: &str| -> String {
+        state_by_id
+            .get(id)
+            .cloned()
+            .or_else(|| state_by_name.get(&normalize_quest_name(name)).cloned())
+            .unwrap_or_else(|| "not_started".to_string())
+    };
+    let quest_maps = |qm: &QuestMeta| -> Vec<String> {
+        let mut ms = qm.maps.clone();
+        if let Some(m) = &qm.map {
+            if !ms.contains(m) {
+                ms.push(m.clone());
+            }
+        }
+        ms
+    };
+    let step = |id: &str, qm: &QuestMeta, either: bool, optional: bool| -> Value {
+        json!({
+            "id": id,
+            "name": qm.name,
+            "trader": qm.trader,
+            "maps": quest_maps(qm),
+            "state": state_of(id, &qm.name),
+            "min_level": qm.min_level,
+            "exp": qm.experience,
+            "either": either,
+            "optional": optional,
+        })
+    };
+
+    let closure_route = |root_id: &str| -> Vec<Value> {
+        let mut in_set: HashSet<String> = HashSet::new();
+        let mut stack = vec![root_id.to_string()];
+        while let Some(cur) = stack.pop() {
+            if !in_set.insert(cur.clone()) {
+                continue;
+            }
+            if let Some(qm) = by_id.get(&cur) {
+                for r in &qm.requires {
+                    stack.push(r.clone());
+                }
+            }
+        }
+        let mut done: HashSet<String> = HashSet::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut last_maps: Vec<String> = Vec::new();
+        loop {
+            let mut ready: Vec<(String, i64, i64, String)> = in_set
+                .iter()
+                .filter(|id| {
+                    !done.contains(*id)
+                        && by_id
+                            .get(*id)
+                            .map(|qm| {
+                                qm.requires
+                                    .iter()
+                                    .all(|r| !in_set.contains(r) || done.contains(r))
+                            })
+                            .unwrap_or(true)
+                })
+                .map(|id| {
+                    let qm = by_id.get(id);
+                    let overlap = qm
+                        .map(|q| {
+                            quest_maps(q)
+                                .iter()
+                                .filter(|m| last_maps.contains(m))
+                                .count() as i64
+                        })
+                        .unwrap_or(0);
+                    (
+                        id.clone(),
+                        overlap,
+                        qm.and_then(|q| q.min_level).unwrap_or(0),
+                        qm.map(|q| q.name.clone()).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            if ready.is_empty() {
+                break;
+            }
+            ready.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+            let pick = ready[0].0.clone();
+            if let Some(qm) = by_id.get(&pick) {
+                let ms = quest_maps(qm);
+                if !ms.is_empty() {
+                    last_maps = ms;
+                }
+            }
+            done.insert(pick.clone());
+            order.push(pick);
+        }
+        let mut steps: Vec<Value> = order
+            .iter()
+            .filter_map(|id| by_id.get(id).map(|qm| step(id, qm, false, false)))
+            .collect();
+        // Anything left in the closure but never ordered (a prerequisite
+        // cycle, or an id the dataset references but does not define) is
+        // surfaced, never silently dropped (locked decision: no invented
+        // or vanished steps). Position is approximate — flagged as such
+        // via `missing` for unknown ids.
+        let mut rest: Vec<&String> = in_set.iter().filter(|id| !done.contains(*id)).collect();
+        rest.sort();
+        for id in rest {
+            match by_id.get(id) {
+                Some(qm) => steps.push(step(id, qm, false, false)),
+                None => steps.push(json!({
+                    "id": id,
+                    "name": id,
+                    "trader": Value::Null,
+                    "maps": [],
+                    "state": "unknown",
+                    "min_level": Value::Null,
+                    "exp": 0,
+                    "either": false,
+                    "optional": false,
+                    "missing": true,
+                })),
+            }
+        }
+        steps
+    };
+
+    let chain_steps = |names: &[String], either_names: &[String], optional_names: &[String]| -> Vec<Value> {
+        names
+            .iter()
+            .map(|n| {
+                let nk = normalize_quest_name(n);
+                let either = either_names.iter().any(|e| normalize_quest_name(e) == nk);
+                let optional = optional_names.iter().any(|e| normalize_quest_name(e) == nk);
+                match by_name.get(&nk) {
+                    Some((id, qm)) => step(id, qm, either, optional),
+                    None => json!({
+                        "id": Value::Null,
+                        "name": n,
+                        "trader": Value::Null,
+                        "maps": [],
+                        "state": "unknown",
+                        "min_level": Value::Null,
+                        "exp": 0,
+                        "either": either,
+                        "optional": optional,
+                        "missing": true,
+                    }),
+                }
+            })
+            .collect()
+    };
+
+    let mut out = Vec::new();
+    for def in meta.targets() {
+        let mut boundary_missing = false;
+        let steps: Vec<Value> = match def.kind.as_str() {
+            "root" => match def.root.as_deref().and_then(|r| by_name.get(&normalize_quest_name(r))) {
+                Some((id, _)) => closure_route(id),
+                None => vec![json!({
+                    "id": Value::Null,
+                    "name": def.root.clone().unwrap_or_default(),
+                    "trader": Value::Null,
+                    "maps": [],
+                    "state": "unknown",
+                    "min_level": Value::Null,
+                    "exp": 0,
+                    "either": false,
+                    "optional": false,
+                    "missing": true,
+                })],
+            },
+            "chain" | "chain_until" | "chain_either" => {
+                let chain = def
+                    .chain
+                    .as_deref()
+                    .and_then(|c| meta.target_chain(c))
+                    .cloned()
+                    .unwrap_or_default();
+                match def.kind.as_str() {
+                    "chain_until" => {
+                        let until = def.until.as_deref().unwrap_or("");
+                        let uk = normalize_quest_name(until);
+                        let mut names: Vec<String> = Vec::new();
+                        let mut matched = false;
+                        for n in &chain {
+                            let is_until = normalize_quest_name(n) == uk;
+                            names.push(n.clone());
+                            if is_until {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if !matched {
+                            boundary_missing = true;
+                        }
+                        chain_steps(&names, &[], &[])
+                    }
+                    "chain_either" => {
+                        let ub = def.until_before.as_deref().unwrap_or("");
+                        let uk = normalize_quest_name(ub);
+                        let mut names: Vec<String> = Vec::new();
+                        let mut matched = false;
+                        for n in &chain {
+                            names.push(n.clone());
+                            if normalize_quest_name(n) == uk {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if !matched {
+                            boundary_missing = true;
+                        }
+                        names.extend(def.either.iter().cloned());
+                        chain_steps(&names, &def.either, &[])
+                    }
+                    _ => {
+                        let mut names = chain.clone();
+                        names.extend(def.optional.iter().cloned());
+                        chain_steps(&names, &[], &def.optional)
+                    }
+                }
+            }
+            _ => Vec::new(),
+        };
+
+        // Progress + remaining EXP. An either-group counts once: done when
+        // any of its steps is done, and its EXP counts once (first option).
+        let mut total = 0i64;
+        let mut done_count = 0i64;
+        let mut route_exp = 0i64;
+        let mut either_seen = false;
+        let either_done_pre = steps.iter().any(|st| {
+            st.get("either").and_then(|v| v.as_bool()).unwrap_or(false)
+                && st.get("state").and_then(|v| v.as_str()) == Some("completed")
+        });
+        let mut either_done = false;
+        let mut either_exp_counted = false;
+        for st in &steps {
+            if st.get("optional").and_then(|v| v.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let completed = st.get("state").and_then(|v| v.as_str()) == Some("completed");
+            let exp = st.get("exp").and_then(|v| v.as_i64()).unwrap_or(0);
+            if st.get("either").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if !either_seen {
+                    either_seen = true;
+                    total += 1;
+                }
+                if completed {
+                    either_done = true;
+                }
+                if !either_exp_counted {
+                    either_exp_counted = true;
+                    if !either_done_pre {
+                        route_exp += exp;
+                    }
+                }
+                continue;
+            }
+            total += 1;
+            if completed {
+                done_count += 1;
+            } else {
+                route_exp += exp;
+            }
+        }
+        if either_done {
+            done_count += 1;
+        }
+
+        let mut gates: Vec<Value> = Vec::new();
+        if let Some(lg) = def.level_gate {
+            gates.push(json!({
+                "label": format!("Level {}", lg),
+                "current": player_level,
+                "required": lg,
+                "met": player_level >= lg,
+            }));
+        }
+        let mut ll: Vec<(&String, &i64)> = def.ll_gates.iter().collect();
+        ll.sort_by(|a, b| a.0.cmp(b.0));
+        for (trader, need) in ll {
+            let cur = manual
+                .trader_state
+                .get(trader)
+                .and_then(|t| t.ll)
+                .unwrap_or(0);
+            gates.push(json!({
+                "label": format!("{} LL{}", trader, need),
+                "current": cur,
+                "required": need,
+                "met": cur >= *need,
+            }));
+        }
+        if let Some(fg) = def.fence_rep_gate {
+            let cur = manual
+                .trader_state
+                .get("Fence")
+                .and_then(|t| t.rep)
+                .unwrap_or(0.0);
+            gates.push(json!({
+                "label": format!("Fence rep {:.1}+", fg),
+                "current": cur,
+                "required": fg,
+                "met": cur >= fg - 1e-9,
+            }));
+        }
+        let gates_met = gates.iter().all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
+        out.push(json!({
+            "id": def.id,
+            "title": def.title,
+            "subtitle": def.subtitle,
+            "note": def.note,
+            "kind": def.kind,
+            "gates": gates,
+            "steps": steps,
+            "boundary_missing": boundary_missing,
+            "steps_total": total,
+            "steps_done": done_count,
+            "route_exp": route_exp,
+            "achieved": total > 0 && done_count >= total && gates_met,
+        }));
+    }
+    out
 }
 
 /// WS2: Evaluate Check Item verdict from a snapshot `item_index` row.
@@ -4859,6 +5220,129 @@ mod tests {
         );
         let row2 = snap2["dailies"].as_array().unwrap().iter().find(|d| d["id"] == tpl_elim).unwrap();
         assert!(row2.get("objectives").is_none());
+    }
+
+    #[test]
+    fn v213_targets_routes_order_progress_and_gates() {
+        let dir = TestDir::new("targets");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "daily_templates": [],
+                "quests": {},
+                "traders": {},
+                "target_chains": { "story": ["Chain One", "Chain Two", "Chain Three"] },
+                "targets": [
+                    { "id": "root-t", "title": "Root Target", "kind": "root", "root": "Root Quest",
+                      "level_gate": 40, "ll_gates": { "Prapor": 4 } },
+                    { "id": "until-t", "title": "Until Target", "kind": "chain_until", "chain": "story",
+                      "until": "Chain Two" },
+                    { "id": "either-t", "title": "Either Target", "kind": "chain_either", "chain": "story",
+                      "until_before": "Chain One", "either": ["Chain Two", "Chain Three"] }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": {},
+                "items": { "x": "y" },
+                "quests": {
+                    "qa": { "name": "Quest A", "trader": "Prapor", "experience": 100, "requires": [] },
+                    "qb": { "name": "Quest B", "trader": "Prapor", "experience": 200, "requires": ["qa"] },
+                    "qr": { "name": "Root Quest", "trader": "Fence", "experience": 400, "requires": ["qb", "qa"] },
+                    "c1": { "name": "Chain One", "trader": "Prapor", "experience": 10, "requires": [] },
+                    "c2": { "name": "Chain Two", "trader": "Prapor", "experience": 20, "requires": [] },
+                    "c3": { "name": "Chain Three", "trader": "Prapor", "experience": 30, "requires": [] }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        assert_eq!(meta.targets().len(), 3);
+        let quest_list = vec![json!({ "id": "qa", "name": "Quest A", "state": "completed" })];
+        let targets = compute_targets(&meta, &quest_list, &Manual::default(), 30);
+        assert_eq!(targets.len(), 3);
+
+        let root = &targets[0];
+        let names: Vec<&str> = root["steps"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["Quest A", "Quest B", "Root Quest"], "dependency order");
+        assert_eq!(root["steps_done"], 1);
+        assert_eq!(root["steps_total"], 3);
+        assert_eq!(root["route_exp"], 600);
+        assert_eq!(root["gates"][0]["met"], false, "level 30 < gate 40");
+        assert_eq!(root["gates"][1]["label"], "Prapor LL4");
+        assert_eq!(root["achieved"], false);
+
+        let until = &targets[1];
+        let unames: Vec<&str> = until["steps"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+        assert_eq!(unames, vec!["Chain One", "Chain Two"], "chain_until truncates after the gate quest");
+
+        let either = &targets[2];
+        assert_eq!(either["steps"].as_array().unwrap().len(), 3);
+        assert_eq!(either["steps_total"], 2, "either-group counts once");
+        assert_eq!(either["steps"][1]["either"], true);
+        assert_eq!(either["route_exp"], 30, "prefix 10 + first either option 20");
+    }
+
+    #[test]
+    fn v2131_targets_review_fixes() {
+        // Helium review (Dec 30) caught three defects in compute_targets;
+        // each assertion below pins one fix.
+        let dir = TestDir::new("targets2");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "daily_templates": [],
+                "quests": {},
+                "traders": {},
+                "target_chains": { "story": ["Chain One", "Chain Two", "Chain Three"] },
+                "targets": [
+                    { "id": "either-t", "title": "Either", "kind": "chain_either", "chain": "story",
+                      "until_before": "Chain One", "either": ["Chain Two", "Chain Three"] },
+                    { "id": "missing-root", "title": "Missing Root", "kind": "root", "root": "No Such Quest" },
+                    { "id": "bad-boundary", "title": "Bad Boundary", "kind": "chain_until", "chain": "story",
+                      "until": "Chain Dos" }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": {},
+                "items": { "x": "y" },
+                "quests": {
+                    "c1": { "name": "Chain One", "trader": "Prapor", "experience": 10, "requires": [] },
+                    "c2": { "name": "Chain Two", "trader": "Prapor", "experience": 20, "requires": [] },
+                    "c3": { "name": "Chain Three", "trader": "Prapor", "experience": 30, "requires": [] }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        // Chain Three (the SECOND either option) is completed.
+        let quest_list = vec![json!({ "id": "c3", "name": "Chain Three", "state": "completed" })];
+        let targets = compute_targets(&meta, &quest_list, &Manual::default(), 30);
+
+        let either = &targets[0];
+        assert_eq!(either["steps_done"], 1, "either group done via second option");
+        assert_eq!(either["route_exp"], 10, "only the incomplete prefix step counts; satisfied either-group adds no EXP");
+
+        let missing = &targets[1];
+        assert_eq!(missing["steps"].as_array().unwrap().len(), 1);
+        assert_eq!(missing["steps"][0]["missing"], true, "unresolvable root surfaces as missing, not an empty route");
+        assert_eq!(missing["steps_total"], 1);
+        assert_eq!(missing["achieved"], false);
+
+        let bad = &targets[2];
+        assert_eq!(bad["boundary_missing"], true, "unmatched until boundary is flagged");
+        assert_eq!(bad["steps"].as_array().unwrap().len(), 3, "full chain shown with the flag");
     }
 
     fn snapshot_proposal_confirm_roundtrip() {

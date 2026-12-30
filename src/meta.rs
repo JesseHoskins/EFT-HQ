@@ -313,12 +313,48 @@ struct MetaFile {
     fetch_error: Option<String>,
 }
 
+/// One Target page definition (v2.13), shipped in season_overrides.json.
+/// `root` targets route over the dataset prerequisite graph; `chain*`
+/// targets walk a named list from `target_chains`.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct TargetDef {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub chain: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub until_before: Option<String>,
+    #[serde(default)]
+    pub either: Vec<String>,
+    #[serde(default)]
+    pub optional: Vec<String>,
+    #[serde(default)]
+    pub level_gate: Option<i64>,
+    #[serde(default)]
+    pub ll_gates: HashMap<String, i64>,
+    #[serde(default)]
+    pub fence_rep_gate: Option<f64>,
+}
+
 #[derive(Deserialize, Default)]
 struct OverridesFile {
     #[serde(default)]
     daily_templates: Vec<String>,
     #[serde(default)]
     daily_template_types: HashMap<String, String>,
+    #[serde(default)]
+    targets: Vec<TargetDef>,
+    #[serde(default)]
+    target_chains: HashMap<String, Vec<String>>,
     #[serde(default)]
     quests: HashMap<String, QuestMeta>,
     #[serde(default)]
@@ -580,6 +616,8 @@ pub struct Meta {
     trader_levels_by_name: HashMap<String, Vec<TraderLevel>>,
     daily_templates: HashSet<String>,
     daily_template_types: HashMap<String, String>,
+    targets: Vec<TargetDef>,
+    target_chains: HashMap<String, Vec<String>>,
     hideout_stations: Vec<HideoutStationMeta>,
     hideout_source: Option<String>,
     hideout_fallback: bool,
@@ -778,6 +816,8 @@ impl Meta {
                     .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
                     .filter(|(k, v)| !k.is_empty() && !v.is_empty())
                     .collect();
+                m.targets = f.targets;
+                m.target_chains = f.target_chains;
             }
         }
         if let Ok(b) = std::fs::read(data_dir.join("user_overrides.json")) {
@@ -935,6 +975,15 @@ impl Meta {
     /// repeatables carry no name in any public dataset.
     pub fn daily_template_type(&self, id: &str) -> Option<&str> {
         self.daily_template_types.get(id).map(|s| s.as_str())
+    }
+
+    /// Target page definitions (v2.13) from season_overrides.json.
+    pub fn targets(&self) -> &[TargetDef] {
+        &self.targets
+    }
+
+    pub fn target_chain(&self, name: &str) -> Option<&Vec<String>> {
+        self.target_chains.get(name)
     }
 
     pub fn craft_for(&self, item_id: &str) -> Option<&CraftMeta> {
