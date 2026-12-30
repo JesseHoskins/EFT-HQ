@@ -124,8 +124,15 @@ fn json_response(status: u16, v: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 fn text_response(status: u16, ct: &str, body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    // The UI shell (index/app.js/style.css) must never be served from a
+    // stale cache: after a self-update relaunches the app, a cached
+    // pre-update app.js makes the new build look unchanged (v2.8: the
+    // multi-map Dispatch grouping "didn't ship" on a machine whose
+    // snapshot already carried the new data).
+    let no_store = Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap();
     Response::from_data(body.as_bytes().to_vec())
         .with_header(header(ct))
+        .with_header(no_store)
         .with_status_code(status)
 }
 
