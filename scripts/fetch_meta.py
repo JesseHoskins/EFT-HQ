@@ -4,8 +4,9 @@
 Reuses the patterns of ~/workspace/custom-skills/tarkov_data/tarkov.py:
 extensionless endpoints under https://json.tarkov.dev/pvp-season, a UA header
 (the API 403s default agents), and *_en localization maps for display names.
-On any failure, writes an empty meta so the hub runs on season_overrides.json
-alone, and exits non-zero with the reason on stderr.
+On any failure, PRESERVES the previous tarkov-meta.json (a failed fetch must
+never clobber good data with an empty stub) and exits non-zero with the reason
+on stderr. Writes are atomic (tmp file + os.replace).
 """
 import json, os, sys, time, urllib.request
 
@@ -56,7 +57,11 @@ def main():
                 prices_source = "regular"
             fb_items = fetch("items", required=False, base="https://json.tarkov.dev/regular")
             regular_flea_cfg = fb_items.get("fleaMarket") or {}
-        crafts_raw = fetch("crafts")
+        try:
+            crafts_raw = fetch("crafts")
+        except Exception as e:
+            print(f"warn: crafts unavailable ({e}); continuing without crafts", file=sys.stderr)
+            crafts_raw = []
         hideout = fetch("hideout", required=False)
         hideout_source = "pvp-season" if hideout else None
         hideout_fallback = False
@@ -72,13 +77,9 @@ def main():
                     hideout_fallback = True
                     break
     except Exception as e:
-        os.makedirs(os.path.dirname(OUT), exist_ok=True)
-        with open(OUT, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "fetched_utc": None, "quests": {}, "items": {},
-                       "traders": {}, "crafts": [],
-                       "hideout_source": None, "hideout_fallback": False,
-                       "hideout_stations": {}, "fetch_error": str(e)}, f)
-        print(f"meta fetch FAILED: {e}", file=sys.stderr)
+        # Never clobber: a previous tarkov-meta.json (even a stale one) is
+        # strictly better than an empty stub. Leave OUT untouched.
+        print(f"meta fetch FAILED: {e} (existing tarkov-meta.json preserved)", file=sys.stderr)
         return 1
 
     def item_name(iid):
@@ -533,9 +534,14 @@ def main():
             "hideout_source": hideout_source,
             "hideout_fallback": hideout_fallback,
             "hideout_stations": hideout_stations}
+    if not quests:
+        print("meta fetch FAILED: built 0 quests (existing tarkov-meta.json preserved)", file=sys.stderr)
+        return 1
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as f:
+    tmp_out = OUT + ".tmp"
+    with open(tmp_out, "w", encoding="utf-8") as f:
         json.dump(meta, f)
+    os.replace(tmp_out, OUT)
     extra_info = f" (merged: {merged_extra})" if merged_extra else ""
     hs_label = hideout_source or "none"
     if hideout_fallback:

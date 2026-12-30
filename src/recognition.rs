@@ -618,6 +618,80 @@ impl WalletConfirmer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandingConfirm {
+    /// Nothing read for this trader/level in this frame; clears any pending candidate.
+    Missing,
+    /// Matches the persisted value; no write needed; clears pending.
+    Unchanged,
+    /// Changed from the persisted value and matches the previous consecutive read.
+    Confirmed,
+    /// Changed from the persisted value without two-read agreement; must not write.
+    Unconfirmed,
+}
+
+/// Two-read confirmer for trader standings and character level, mirroring
+/// `WalletConfirmer`. Before this existed, standings/level were written on a
+/// SINGLE read while wallet, quest names, and hideout levels all required two
+/// agreeing reads — one OCR flicker (0.80 vs 0.90) could land in `manual.json`
+/// and skew Need Rep math. Only CHANGED values need confirmation; a read that
+/// matches the persisted value is `Unchanged` and never blocked.
+#[derive(Clone, Debug, Default)]
+pub struct StandingsConfirmer {
+    pending: std::collections::HashMap<String, (Option<f64>, Option<i64>)>,
+    pending_level: Option<i64>,
+}
+
+impl StandingsConfirmer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn check_trader(
+        &mut self,
+        current: Option<&TraderState>,
+        reading: &TraderReading,
+    ) -> StandingConfirm {
+        let key = reading.trader.to_ascii_lowercase();
+        if reading.rep.is_none() && reading.ll.is_none() {
+            self.pending.remove(&key);
+            return StandingConfirm::Missing;
+        }
+        let cur_rep = current.and_then(|c| c.rep);
+        let cur_ll = current.and_then(|c| c.ll);
+        let changed = (reading.rep.is_some() && !rep_eq(reading.rep, cur_rep))
+            || (reading.ll.is_some() && reading.ll != cur_ll);
+        if !changed {
+            self.pending.remove(&key);
+            return StandingConfirm::Unchanged;
+        }
+        let cand = (reading.rep, reading.ll);
+        if self.pending.get(&key) == Some(&cand) {
+            self.pending.remove(&key);
+            return StandingConfirm::Confirmed;
+        }
+        self.pending.insert(key, cand);
+        StandingConfirm::Unconfirmed
+    }
+
+    pub fn check_level(&mut self, current: Option<i64>, level: Option<i64>) -> StandingConfirm {
+        let Some(lv) = level else {
+            self.pending_level = None;
+            return StandingConfirm::Missing;
+        };
+        if current == Some(lv) {
+            self.pending_level = None;
+            return StandingConfirm::Unchanged;
+        }
+        if self.pending_level == Some(lv) {
+            self.pending_level = None;
+            return StandingConfirm::Confirmed;
+        }
+        self.pending_level = Some(lv);
+        StandingConfirm::Unconfirmed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: u32,
     pub y: u32,
@@ -4527,8 +4601,9 @@ pub fn apply_trading_read_to_dir(
     parsed: &ParsedTrading,
     captured_utc: &str,
     wallet_confirmer: &mut WalletConfirmer,
+    standings_confirmer: &mut StandingsConfirmer,
 ) -> RecognitionOutcome {
-    apply_mosaic_read_to_dir(data_dir, ScreenKind::Trading, parsed, captured_utc, wallet_confirmer)
+    apply_mosaic_read_to_dir(data_dir, ScreenKind::Trading, parsed, captured_utc, wallet_confirmer, standings_confirmer)
 }
 
 /// Apply a single trader standing reading (e.g. from a trader's own screen or trade screen)
@@ -4542,6 +4617,7 @@ pub fn apply_single_trader_read_to_dir(
     level: Option<i64>,
     captured_utc: &str,
     wallet_confirmer: &mut WalletConfirmer,
+    standings_confirmer: &mut StandingsConfirmer,
 ) -> RecognitionOutcome {
     let parsed = ParsedTrading {
         traders: vec![reading.clone()],
@@ -4559,6 +4635,7 @@ pub fn apply_single_trader_read_to_dir(
         &effective_wallet,
         captured_utc,
         wallet_confirmer,
+        standings_confirmer,
     )
 }
 
@@ -4568,6 +4645,7 @@ fn apply_mosaic_read_to_dir(
     parsed: &ParsedTrading,
     captured_utc: &str,
     wallet_confirmer: &mut WalletConfirmer,
+    standings_confirmer: &mut StandingsConfirmer,
 ) -> RecognitionOutcome {
     let partial = effective_partial_wallet(parsed);
     apply_mosaic_read_to_dir_with_partial(
@@ -4577,6 +4655,7 @@ fn apply_mosaic_read_to_dir(
         &partial,
         captured_utc,
         wallet_confirmer,
+        standings_confirmer,
     )
 }
 
@@ -4587,6 +4666,7 @@ fn apply_mosaic_read_to_dir_with_partial(
     partial: &PartialWallet,
     captured_utc: &str,
     wallet_confirmer: &mut WalletConfirmer,
+    standings_confirmer: &mut StandingsConfirmer,
 ) -> RecognitionOutcome {
     let captured_utc = captured_utc.to_string();
     let screen_label = screen.as_str();
@@ -4617,11 +4697,54 @@ fn apply_mosaic_read_to_dir_with_partial(
     let wallet_unconfirmed = triple.any_unconfirmed();
     let wallet_truncated = triple.any_truncated();
 
+    // Two-read confirmation for CHANGED standings/level (v2.10): a changed
+    // value must be read identically twice before it may overwrite the
+    // persisted one. Unchanged reads pass straight through.
+    let mut confirmed_traders: Vec<TraderReading> = Vec::with_capacity(valid_traders.len());
+    for r in &valid_traders {
+        let cur = manual
+            .trader_state
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&r.trader))
+            .map(|(_, v)| v);
+        match standings_confirmer.check_trader(cur, r) {
+            StandingConfirm::Confirmed | StandingConfirm::Unchanged | StandingConfirm::Missing => {
+                confirmed_traders.push(r.clone());
+            }
+            StandingConfirm::Unconfirmed => {
+                append_capture_log(
+                    data_dir,
+                    &format!(
+                        "{} {} DISCARDED family=standings trader={} reason=\"changed standing awaiting two-read confirmation\"",
+                        captured_utc, screen_label, r.trader
+                    ),
+                );
+            }
+        }
+    }
+    let confirmed_level = match standings_confirmer.check_level(
+        manual.level_captured.as_ref().map(|c| c.value),
+        valid_level,
+    ) {
+        StandingConfirm::Confirmed | StandingConfirm::Unchanged => valid_level,
+        StandingConfirm::Missing => None,
+        StandingConfirm::Unconfirmed => {
+            append_capture_log(
+                data_dir,
+                &format!(
+                    "{} {} DISCARDED family=level reason=\"changed level awaiting two-read confirmation\"",
+                    captured_utc, screen_label
+                ),
+            );
+            None
+        }
+    };
+
     let filtered = ParsedTrading {
-        traders: valid_traders,
+        traders: confirmed_traders,
         wallet: None,
         wallet_raw_ocr: parsed.wallet_raw_ocr.clone(),
-        level: valid_level,
+        level: confirmed_level,
         reps_count: valid_reps_count,
         lls_count: valid_lls_count,
     };
@@ -4855,6 +4978,7 @@ pub fn apply_character_level_read_to_dir(
     data_dir: &Path,
     reading: &CharacterReading,
     captured_utc: &str,
+    standings_confirmer: &mut StandingsConfirmer,
 ) -> RecognitionOutcome {
     let captured_utc = captured_utc.to_string();
     if !(MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&reading.level) {
@@ -4884,6 +5008,31 @@ pub fn apply_character_level_read_to_dir(
     }
 
     let mut manual = state::load_manual(data_dir);
+    // Two-read confirmation for a CHANGED level (v2.10), same rule as standings.
+    if standings_confirmer.check_level(manual.level_captured.as_ref().map(|c| c.value), Some(reading.level))
+        == StandingConfirm::Unconfirmed
+    {
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} CHARACTER DISCARDED family=level reason=\"changed level awaiting two-read confirmation\" level={}",
+                captured_utc, reading.level
+            ),
+        );
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Character,
+            captured_utc,
+            standings_captured_utc: state::latest_standings_captured_utc(&manual),
+            hideout_captured_utc: state::latest_hideout_captured_utc(&manual),
+            wallet: manual.wallet.clone(),
+            wallet_unconfirmed: false,
+            is_worker_error: false,
+            level: manual.level_captured.as_ref().map(|c| c.value),
+            reason: Some("changed level awaiting two-read confirmation".to_string()),
+        };
+    }
     let updated = apply_captured_level_to_manual(&mut manual, reading.level, &captured_utc);
     if updated {
         if let Err(e) = state::save_manual(data_dir, &manual) {
@@ -5488,12 +5637,14 @@ pub fn process_capture_item(data_dir: &Path, item: &CaptureWorkItem) -> Recognit
     let mut wallet_confirmer = WalletConfirmer::new();
     let mut quest_confirmer = QuestNameConfirmer::new();
     let mut hideout_confirmer = HideoutLevelConfirmer::new();
+    let mut standings_confirmer = StandingsConfirmer::new();
     process_capture_item_with_all_confirmers(
         data_dir,
         item,
         &mut wallet_confirmer,
         &mut quest_confirmer,
         &mut hideout_confirmer,
+        &mut standings_confirmer,
     )
 }
 
@@ -5505,12 +5656,14 @@ pub fn process_capture_item_with_confirmer(
 ) -> RecognitionOutcome {
     let mut quest_confirmer = QuestNameConfirmer::new();
     let mut hideout_confirmer = HideoutLevelConfirmer::new();
+    let mut standings_confirmer = StandingsConfirmer::new();
     process_capture_item_with_all_confirmers(
         data_dir,
         item,
         wallet_confirmer,
         &mut quest_confirmer,
         &mut hideout_confirmer,
+        &mut standings_confirmer,
     )
 }
 
@@ -5522,12 +5675,14 @@ pub fn process_capture_item_with_confirmers(
     quest_confirmer: &mut QuestNameConfirmer,
 ) -> RecognitionOutcome {
     let mut hideout_confirmer = HideoutLevelConfirmer::new();
+    let mut standings_confirmer = StandingsConfirmer::new();
     process_capture_item_with_all_confirmers(
         data_dir,
         item,
         wallet_confirmer,
         quest_confirmer,
         &mut hideout_confirmer,
+        &mut standings_confirmer,
     )
 }
 
@@ -5543,6 +5698,7 @@ pub fn process_capture_item_with_all_confirmers(
     wallet_confirmer: &mut WalletConfirmer,
     quest_confirmer: &mut QuestNameConfirmer,
     hideout_confirmer: &mut HideoutLevelConfirmer,
+    standings_confirmer: &mut StandingsConfirmer,
 ) -> RecognitionOutcome {
     let captured_utc = item.captured_utc.clone();
     match item.screen {
@@ -5578,7 +5734,7 @@ pub fn process_capture_item_with_all_confirmers(
                     };
                 }
             };
-            apply_trading_read_to_dir(data_dir, &parsed, &captured_utc, wallet_confirmer)
+            apply_trading_read_to_dir(data_dir, &parsed, &captured_utc, wallet_confirmer, standings_confirmer)
         }
         ScreenKind::TaskDetail => {
             let reading = match recognize_task_detail_frame_inner(
@@ -5739,7 +5895,7 @@ pub fn process_capture_item_with_all_confirmers(
                     };
                 }
             };
-            apply_character_level_read_to_dir(data_dir, &reading, &captured_utc)
+            apply_character_level_read_to_dir(data_dir, &reading, &captured_utc, standings_confirmer)
         }
         ScreenKind::Stash => {
             let screen = item.screen;
@@ -6001,18 +6157,19 @@ mod tests {
         };
 
         let mut confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let w_6952 = mk_wallet(3_884_008, 6952, 1197);
         let w_6 = mk_wallet(3_884_008, 6, 1197);
         let w_6256 = mk_wallet(3_884_008, 6256, 1197);
 
         // First-ever wallet (no prior value) needs two consecutive agreeing reads.
-        let r1 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:00Z", &mut confirmer);
+        let r1 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:00Z", &mut confirmer, &mut sconf);
         assert!(r1.accepted);
         assert!(r1.wallet_unconfirmed);
         assert_eq!(state::load_manual(&dir).wallet, None);
 
         // Second consecutive read confirms 6952 and writes it.
-        let r2 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:02Z", &mut confirmer);
+        let r2 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:02Z", &mut confirmer, &mut sconf);
         assert!(r2.accepted);
         assert!(!r2.wallet_unconfirmed);
         assert_eq!(
@@ -6021,10 +6178,10 @@ mod tests {
         );
 
         // Regression sequence: 6952 -> 6 -> 6952 must NEVER write 6 (rejected outright as truncation).
-        let r3 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:04Z", &mut confirmer);
+        let r3 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:04Z", &mut confirmer, &mut sconf);
         assert!(r3.accepted && !r3.wallet_unconfirmed && !r3.updated);
 
-        let r4 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6.clone()), Some(17)), "2026-12-28T01:00:06Z", &mut confirmer);
+        let r4 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6.clone()), Some(17)), "2026-12-28T01:00:06Z", &mut confirmer, &mut sconf);
         assert!(r4.accepted && !r4.wallet_unconfirmed);
         assert_eq!(r4.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
         assert_eq!(
@@ -6033,23 +6190,23 @@ mod tests {
             "EUR:6 read must be rejected as suspected truncation and NOT overwrite EUR:6952"
         );
 
-        let r5 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:08Z", &mut confirmer);
+        let r5 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:08Z", &mut confirmer, &mut sconf);
         assert!(r5.accepted && !r5.wallet_unconfirmed && !r5.updated);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
 
         // Non-truncated change interrupted by unchanged read must NOT confirm on retry.
-        let r6 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:10Z", &mut confirmer);
+        let r6 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:10Z", &mut confirmer, &mut sconf);
         assert!(r6.wallet_unconfirmed);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
-        let r6b = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:11Z", &mut confirmer);
+        let r6b = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6952.clone()), Some(17)), "2026-12-28T01:00:11Z", &mut confirmer, &mut sconf);
         assert!(!r6b.wallet_unconfirmed && !r6b.updated);
 
         // Missing wallet between two identical changed reads must NOT confirm.
-        let r7a = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), None), "2026-12-28T01:00:12Z", &mut confirmer);
+        let r7a = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), None), "2026-12-28T01:00:12Z", &mut confirmer, &mut sconf);
         assert!(r7a.wallet_unconfirmed);
-        let r7 = apply_trading_read_to_dir(&dir, &mk_trading(None, None), "2026-12-28T01:00:13Z", &mut confirmer);
+        let r7 = apply_trading_read_to_dir(&dir, &mk_trading(None, None), "2026-12-28T01:00:13Z", &mut confirmer, &mut sconf);
         assert!(r7.accepted);
-        let r8 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), None), "2026-12-28T01:00:14Z", &mut confirmer);
+        let r8 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), None), "2026-12-28T01:00:14Z", &mut confirmer, &mut sconf);
         assert!(r8.wallet_unconfirmed);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
 
@@ -6060,10 +6217,10 @@ mod tests {
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
 
         // Legitimate change confirmed by two consecutive reads (6256 -> 6256) IS written.
-        let r9 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:16Z", &mut confirmer);
+        let r9 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:16Z", &mut confirmer, &mut sconf);
         assert!(r9.wallet_unconfirmed);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6952));
-        let r10 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:18Z", &mut confirmer);
+        let r10 = apply_trading_read_to_dir(&dir, &mk_trading(Some(w_6256.clone()), Some(17)), "2026-12-28T01:00:18Z", &mut confirmer, &mut sconf);
         assert!(!r10.wallet_unconfirmed && r10.updated);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.eur), Some(6256));
 
@@ -6108,9 +6265,12 @@ mod tests {
             lls_count: 8,
         };
         let mut confirmer = WalletConfirmer::new();
-        let r1 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-28T01:00:00Z", &mut confirmer);
-        assert!(r1.accepted && r1.updated);
-        let r2 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-28T01:00:02Z", &mut confirmer);
+        let mut sconf = StandingsConfirmer::new();
+        let r1 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-28T01:00:00Z", &mut confirmer, &mut sconf);
+        // First read: wallet AND standings are both changed values awaiting
+        // two-read confirmation (v2.10), so nothing is written yet.
+        assert!(r1.accepted && !r1.updated);
+        let r2 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-28T01:00:02Z", &mut confirmer, &mut sconf);
         assert!(r2.accepted && r2.updated);
 
         let manual = state::load_manual(&dir);
@@ -6236,7 +6396,8 @@ mod tests {
             lls_count: 8,
         };
         let mut confirmer = WalletConfirmer::new();
-        let out = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T03:00:00Z", &mut confirmer);
+        let mut sconf = StandingsConfirmer::new();
+        let out = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T03:00:00Z", &mut confirmer, &mut sconf);
         assert!(out.accepted);
         assert!(!out.is_worker_error);
 
@@ -6253,7 +6414,7 @@ mod tests {
             reps_count: 3,
             lls_count: 3,
         };
-        let out2 = apply_trading_read_to_dir(&dir, &low_reps, "2026-12-29T03:00:02Z", &mut confirmer);
+        let out2 = apply_trading_read_to_dir(&dir, &low_reps, "2026-12-29T03:00:02Z", &mut confirmer, &mut sconf);
         assert!(out2.accepted);
         assert!(!out2.is_worker_error);
         let log2 = std::fs::read_to_string(dir.join("capture.log")).unwrap();
@@ -6269,7 +6430,7 @@ mod tests {
             reps_count: 0,
             lls_count: 0,
         };
-        let out3 = apply_trading_read_to_dir(&dir, &empty, "2026-12-29T03:00:04Z", &mut confirmer);
+        let out3 = apply_trading_read_to_dir(&dir, &empty, "2026-12-29T03:00:04Z", &mut confirmer, &mut sconf);
         assert!(!out3.accepted);
         assert!(!out3.is_worker_error);
         let log3 = std::fs::read_to_string(dir.join("capture.log")).unwrap();
@@ -6378,6 +6539,7 @@ mod tests {
 
         // Sequence 1 (fresh confirmer simulating restart): [confirmed EUR 6,960 -> 6 -> 6] never writes 6.
         let mut confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         for (ts, ocr) in [
             ("2026-12-29T03:28:23Z", "P 4 953 063 e 6 s 2254"),
             ("2026-12-29T03:28:25Z", "P 4 953 063 e 6 s 2254"),
@@ -6387,7 +6549,7 @@ mod tests {
                 &mk_trading(mk_wallet(4_953_063, 6, 2_254), ocr),
                 ts,
                 &mut confirmer,
-            );
+            &mut sconf);
             assert!(out.accepted);
             assert!(!out.wallet_unconfirmed);
             assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
@@ -6401,7 +6563,7 @@ mod tests {
                 &mk_trading(mk_wallet(5_057, 6_960, 2_254), "P 5 057 e 6 960 s 2254"),
                 ts,
                 &mut confirmer,
-            );
+            &mut sconf);
             assert!(!out.wallet_unconfirmed);
             assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
             assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.rub), Some(4_953_063));
@@ -6414,7 +6576,7 @@ mod tests {
                 &mk_trading(mk_wallet(5, 6_960, 2_254), "P 5 e 6 960 s 2254"),
                 ts,
                 &mut confirmer,
-            );
+            &mut sconf);
             assert!(!out.wallet_unconfirmed);
             assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
             assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.rub), Some(4_953_063));
@@ -6430,6 +6592,7 @@ mod tests {
         });
         state::save_manual(&dir, &restart_manual).unwrap();
         let mut restarted_confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         for (ts, rub, ocr) in [
             ("2026-12-29T03:29:19Z", 5_249, "P 5 249 e 6 960 s 2254"),
             ("2026-12-29T03:29:21Z", 5_249, "P 5 249 e 6 960 s 2254"),
@@ -6441,7 +6604,7 @@ mod tests {
                 &mk_trading(mk_wallet(rub, 6_960, 2_254), ocr),
                 ts,
                 &mut restarted_confirmer,
-            );
+            &mut sconf);
             assert!(!out.wallet_unconfirmed);
             assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
             assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.rub), Some(5_249_736));
@@ -6478,12 +6641,13 @@ mod tests {
         });
         state::save_manual(&dir, &sell_manual).unwrap();
         let mut sell_confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let s1 = apply_trading_read_to_dir(
             &dir,
             &mk_trading(mk_wallet(4_862_342, 6_960, 2_254), "P 4 862 342 e 6 960 s 2254"),
             "2026-12-29T03:27:57Z",
             &mut sell_confirmer,
-        );
+        &mut sconf);
         assert!(s1.accepted && s1.wallet_unconfirmed);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.rub), Some(4_835_179));
 
@@ -6492,7 +6656,7 @@ mod tests {
             &mk_trading(mk_wallet(4_862_342, 6_960, 2_254), "P 4 862 342 e 6 960 s 2254"),
             "2026-12-29T03:27:59Z",
             &mut sell_confirmer,
-        );
+        &mut sconf);
         assert!(s2.accepted && !s2.wallet_unconfirmed && s2.updated);
         assert_eq!(state::load_manual(&dir).wallet.as_ref().map(|w| w.rub), Some(4_862_342));
 
@@ -6568,13 +6732,14 @@ mod tests {
         };
 
         let mut confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         // Read 1: RUB unconfirmed, EUR rejected as suspected truncation, USD unchanged.
         let r1 = apply_trading_read_to_dir(
             &dir,
             &mk_trading(live_ocr),
             "2026-12-29T06:25:14Z",
             &mut confirmer,
-        );
+        &mut sconf);
         assert!(r1.accepted);
         assert!(r1.wallet_unconfirmed);
         assert_eq!(r1.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
@@ -6589,7 +6754,7 @@ mod tests {
             &mk_trading(live_ocr),
             "2026-12-29T06:25:16Z",
             &mut confirmer,
-        );
+        &mut sconf);
         assert!(r2.accepted && r2.updated);
         assert!(!r2.wallet_unconfirmed);
         assert_eq!(
@@ -6600,7 +6765,7 @@ mod tests {
         // Repeat 15 more times: EUR=6 NEVER confirms, RUB and USD hold steady.
         for i in 0..15 {
             let ts = format!("2026-12-29T06:25:{:02}Z", 18 + i * 2);
-            let ri = apply_trading_read_to_dir(&dir, &mk_trading(live_ocr), &ts, &mut confirmer);
+            let ri = apply_trading_read_to_dir(&dir, &mk_trading(live_ocr), &ts, &mut confirmer, &mut sconf);
             assert!(ri.accepted && !ri.updated && !ri.wallet_unconfirmed);
             assert_eq!(
                 state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
@@ -6618,6 +6783,7 @@ mod tests {
         });
         state::save_manual(&dir, &seed_stash).unwrap();
         let mut stash_confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let s1 = apply_stash_partial_read_to_dir_with_ocr(
             &dir,
             &partial,
@@ -6726,14 +6892,15 @@ mod tests {
         };
 
         let mut confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let ocr_rub_corrupt = "P 5 260 0q4 e 7 010 s 2 254";
-        let r1 = apply_trading_read_to_dir(&dir, &mk_trading(ocr_rub_corrupt), "2026-12-29T06:30:00Z", &mut confirmer);
+        let r1 = apply_trading_read_to_dir(&dir, &mk_trading(ocr_rub_corrupt), "2026-12-29T06:30:00Z", &mut confirmer, &mut sconf);
         assert!(r1.accepted && r1.wallet_unconfirmed);
         assert_eq!(
             state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
             Some((5_260_094, 6_960, 2_254))
         );
-        let r2 = apply_trading_read_to_dir(&dir, &mk_trading(ocr_rub_corrupt), "2026-12-29T06:30:02Z", &mut confirmer);
+        let r2 = apply_trading_read_to_dir(&dir, &mk_trading(ocr_rub_corrupt), "2026-12-29T06:30:02Z", &mut confirmer, &mut sconf);
         assert!(r2.accepted && r2.updated && !r2.wallet_unconfirmed);
         assert_eq!(
             state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
@@ -6744,7 +6911,7 @@ mod tests {
         // leaves ALL three stored balances untouched even across repeated reads!
         let ocr_all_bad = "P 5 260 €6 s 2 25z";
         for ts in ["2026-12-29T06:30:04Z", "2026-12-29T06:30:06Z"] {
-            let out = apply_trading_read_to_dir(&dir, &mk_trading(ocr_all_bad), ts, &mut confirmer);
+            let out = apply_trading_read_to_dir(&dir, &mk_trading(ocr_all_bad), ts, &mut confirmer, &mut sconf);
             assert!(out.accepted && !out.updated && !out.wallet_unconfirmed);
             assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
             assert_eq!(
@@ -6759,14 +6926,14 @@ mod tests {
             &mk_trading("P 5 300 000 e 7 010 s 2 300"),
             "2026-12-29T06:30:08Z",
             &mut confirmer,
-        );
+        &mut sconf);
         assert!(r_a.wallet_unconfirmed && !r_a.updated);
         let r_b = apply_trading_read_to_dir(
             &dir,
             &mk_trading("P 5 300 000 e 7 010 s 2 254"),
             "2026-12-29T06:30:10Z",
             &mut confirmer,
-        );
+        &mut sconf);
         assert!(r_b.updated && !r_b.wallet_unconfirmed);
         assert_eq!(
             state::load_manual(&dir).wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)),
@@ -6793,6 +6960,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut confirmer = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let p_partial = PartialWallet {
             rub: Some(5_000_000),
             eur: None,
@@ -7598,6 +7766,7 @@ REWARDS
         assert!(parse_character_skills_text("21", "", "").is_none());
 
         // Apply level-only reading leaves wallet and traders untouched
+        let mut sconf = StandingsConfirmer::new();
         let dir = std::env::temp_dir().join(format!(
             "eft-hq-char-level-only-{}-{}",
             std::process::id(),
@@ -7614,16 +7783,20 @@ REWARDS
         });
         state::save_manual(&dir, &seed).unwrap();
 
-        let out1 = apply_character_level_read_to_dir(&dir, &sk, "2026-12-29T23:55:00Z");
-        assert!(out1.accepted && out1.updated);
-        assert_eq!(out1.level, Some(21));
+        // v2.10: a changed level needs two agreeing reads. The first read is
+        // held; the second (same level, other tab) confirms and writes.
+        let out1 = apply_character_level_read_to_dir(&dir, &sk, "2026-12-29T23:55:00Z", &mut sconf);
+        assert!(!out1.accepted && !out1.updated);
+        let m = state::load_manual(&dir);
+        assert_eq!(m.level_captured, None);
+
+        let out2 = apply_character_level_read_to_dir(&dir, &ov, "2026-12-29T23:55:02Z", &mut sconf);
+        assert!(out2.accepted && out2.updated);
+        assert_eq!(out2.level, Some(21));
         let m = state::load_manual(&dir);
         assert_eq!(m.level_captured.as_ref().map(|c| c.value), Some(21));
         assert_eq!(m.wallet, seed.wallet);
         assert!(m.trader_state.is_empty());
-
-        let out2 = apply_character_level_read_to_dir(&dir, &ov, "2026-12-29T23:55:02Z");
-        assert!(out2.accepted && !out2.updated);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

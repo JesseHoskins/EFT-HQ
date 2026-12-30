@@ -885,8 +885,28 @@ pub fn compute_leverage(
             };
             let h = horizon(gate, player_level, &anchors.horizon);
             let label = format!("{} LL{}", toggle.trader, toggle.next_ll);
+            // "Crosses" is a factual claim: only make it when this quest's rep
+            // reward actually covers the remaining gap to the next LL. When the
+            // gap is known but larger than the reward, say how far the reward
+            // cuts it instead. (rep_gap was computed but never read before.)
             let why = if d == 0 && toggle.need_rep {
-                format!("Crosses {} LL{} threshold", toggle.trader, toggle.next_ll)
+                match toggle.rep_gap {
+                    Some(gap) if rr.standing + 1e-9 >= gap => {
+                        format!("Crosses {} LL{} threshold", toggle.trader, toggle.next_ll)
+                    }
+                    Some(gap) => {
+                        let remaining = round2(gap - rr.standing);
+                        if remaining > 0.0 {
+                            format!(
+                                "Cuts the {} LL{} rep gap to {:.2}",
+                                toggle.trader, toggle.next_ll, remaining
+                            )
+                        } else {
+                            format!("Crosses {} LL{} threshold", toggle.trader, toggle.next_ll)
+                        }
+                    }
+                    None => format!("Near {} LL{} threshold", toggle.trader, toggle.next_ll),
+                }
             } else {
                 format!("Near {} LL{} threshold", toggle.trader, toggle.next_ll)
             };

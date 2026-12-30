@@ -533,6 +533,7 @@ mod fixture_tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut wc = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let mut qc = QuestNameConfirmer::new();
         let mut hc = HideoutLevelConfirmer::new();
 
@@ -668,6 +669,7 @@ mod fixture_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut wc = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let mut qc = QuestNameConfirmer::new();
         let mut hc = HideoutLevelConfirmer::new();
         let item1 = CaptureWorkItem {
@@ -773,6 +775,7 @@ mod fixture_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut wc = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let mut qc = QuestNameConfirmer::new();
         let mut hc = HideoutLevelConfirmer::new();
         let item1 = CaptureWorkItem {
@@ -1168,6 +1171,7 @@ mod fixture_tests {
         state::save_manual(&dir, &seed).unwrap();
 
         let mut wc = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let mut qc = QuestNameConfirmer::new();
         let mut hc = HideoutLevelConfirmer::new();
         let item = CaptureWorkItem {
@@ -1197,7 +1201,8 @@ mod mosaic_v222_tests {
     use eft_hq::recognition::{
         apply_character_wallet_read_to_dir, apply_single_trader_read_to_dir,
         apply_stash_partial_read_to_dir_with_ocr, apply_trading_read_to_dir, ParsedTrading,
-        PartialWallet, TraderReading, WalletConfirmer, TRADERS, WALLET_SUSPECTED_TRUNCATION_REASON,
+        PartialWallet, StandingsConfirmer, TraderReading, WalletConfirmer, TRADERS,
+        WALLET_SUSPECTED_TRUNCATION_REASON,
     };
     use eft_hq::state::{self, Manual, TraderState, Wallet};
     use std::path::PathBuf;
@@ -1263,22 +1268,27 @@ mod mosaic_v222_tests {
         };
 
         let mut wc = WalletConfirmer::new();
-        // Read 1 writes the 3 legible traders immediately; wallet awaits confirmation.
-        let r1 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T20:23:15Z", &mut wc);
-        assert!(r1.accepted && r1.updated && r1.wallet_unconfirmed);
+        let mut sconf = StandingsConfirmer::new();
+        // Read 1 writes nothing: wallet AND the 3 changed standings all await
+        // two-read confirmation (v2.10).
+        let r1 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T20:23:15Z", &mut wc, &mut sconf);
+        assert!(r1.accepted && !r1.updated && r1.wallet_unconfirmed);
         let m1 = state::load_manual(&dir);
         assert_eq!(m1.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_117_600, 6_960, 2_254)));
         assert_eq!(m1.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T18:44:28Z"));
-        assert_eq!(m1.trader_state.get("Prapor").unwrap().rep, Some(0.90));
-        assert_eq!(m1.trader_state.get("Prapor").unwrap().captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
-        assert_eq!(m1.trader_state.get("Therapist").unwrap().rep, Some(0.80));
-        assert_eq!(m1.trader_state.get("Therapist").unwrap().captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
-        assert_eq!(m1.trader_state.get("Skier").unwrap().rep, Some(0.35));
-        assert_eq!(m1.trader_state.get("Skier").unwrap().captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
+        assert_eq!(m1.trader_state.get("Prapor").unwrap().rep, Some(0.20));
+        assert_eq!(m1.trader_state.get("Prapor").unwrap().captured_utc.as_deref(), Some("2026-12-29T18:00:00Z"));
+        assert_eq!(m1.trader_state.get("Therapist").unwrap().rep, Some(0.25));
+        assert_eq!(m1.trader_state.get("Skier").unwrap().rep, Some(0.20 + 3.0 * 0.05));
 
-        // Read 2 confirms the clean wallet while leaving the 6 unparsed traders untouched.
-        let r2 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T20:23:17Z", &mut wc);
+        // Read 2 confirms wallet and standings together, leaving the 6
+        // unparsed traders untouched.
+        let r2 = apply_trading_read_to_dir(&dir, &parsed, "2026-12-29T20:23:17Z", &mut wc, &mut sconf);
         assert!(r2.accepted && r2.updated && !r2.wallet_unconfirmed);
+        let m2b = state::load_manual(&dir);
+        assert_eq!(m2b.trader_state.get("Prapor").unwrap().rep, Some(0.90));
+        assert_eq!(m2b.trader_state.get("Therapist").unwrap().rep, Some(0.80));
+        assert_eq!(m2b.trader_state.get("Skier").unwrap().rep, Some(0.35));
         let m2 = state::load_manual(&dir);
         assert_eq!(m2.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_250_000, 7_000, 2_300)));
         assert_eq!(m2.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T20:23:17Z"));
@@ -1286,7 +1296,7 @@ mod mosaic_v222_tests {
         for (i, &name) in TRADERS.iter().enumerate() {
             let ts = m2.trader_state.get(name).unwrap();
             if matches!(name, "Prapor" | "Therapist" | "Skier") {
-                assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T20:23:15Z"));
+                assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T20:23:17Z"));
             } else {
                 assert_eq!(ts.rep, Some(0.20 + i as f64 * 0.05));
                 assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T18:00:00Z"));
@@ -1326,8 +1336,9 @@ mod mosaic_v222_tests {
         };
 
         let mut wc = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         for ts in ["2026-12-29T20:24:00Z", "2026-12-29T20:24:02Z"] {
-            let out = apply_trading_read_to_dir(&dir, &parsed, ts, &mut wc);
+            let out = apply_trading_read_to_dir(&dir, &parsed, ts, &mut wc, &mut sconf);
             assert!(out.accepted);
             assert!(!out.wallet_unconfirmed);
             assert_eq!(out.reason.as_deref(), Some(WALLET_SUSPECTED_TRUNCATION_REASON));
@@ -1337,12 +1348,12 @@ mod mosaic_v222_tests {
         // Wallet completely untouched.
         assert_eq!(m.wallet.as_ref().map(|w| (w.rub, w.eur, w.usd)), Some((5_117_600, 6_960, 2_254)));
         assert_eq!(m.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T18:44:28Z"));
-        // All 9 standings updated to frame 1's timestamp.
+        // All 9 standings updated on the confirming frame (v2.10 two-read rule).
         for (i, &name) in TRADERS.iter().enumerate() {
             let ts = m.trader_state.get(name).unwrap();
             assert_eq!(ts.ll, Some(3));
             assert_eq!(ts.rep, Some(0.50 + i as f64 * 0.05));
-            assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T20:24:00Z"));
+            assert_eq!(ts.captured_utc.as_deref(), Some("2026-12-29T20:24:02Z"));
         }
 
         let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
@@ -1364,22 +1375,32 @@ mod mosaic_v222_tests {
             locked: false,
         };
         let mut wc = WalletConfirmer::new();
-        let out = apply_single_trader_read_to_dir(
+        let mut sconf = StandingsConfirmer::new();
+        // v2.10: a changed standing lands only on the second agreeing read.
+        let out1 = apply_single_trader_read_to_dir(
             &dir,
             &reading,
             None,
             None,
             None,
             "2026-12-29T20:25:00Z",
-            &mut wc,
-        );
+            &mut wc, &mut sconf);
+        assert!(out1.accepted && !out1.updated);
+        let out = apply_single_trader_read_to_dir(
+            &dir,
+            &reading,
+            None,
+            None,
+            None,
+            "2026-12-29T20:25:02Z",
+            &mut wc, &mut sconf);
         assert!(out.accepted && out.updated);
 
         let m = state::load_manual(&dir);
         let th = m.trader_state.get("Therapist").unwrap();
         assert_eq!(th.ll, Some(3));
         assert_eq!(th.rep, Some(0.80));
-        assert_eq!(th.captured_utc.as_deref(), Some("2026-12-29T20:25:00Z"));
+        assert_eq!(th.captured_utc.as_deref(), Some("2026-12-29T20:25:02Z"));
 
         // Every other trader and wallet stays untouched with original timestamps.
         for (i, &name) in TRADERS.iter().enumerate() {
@@ -1414,6 +1435,7 @@ mod mosaic_v222_tests {
             usd: Some(2_400),
         };
         let mut wc = WalletConfirmer::new();
+        let mut sconf = StandingsConfirmer::new();
         let o1 = apply_character_wallet_read_to_dir(
             &dir,
             &partial,
@@ -1461,9 +1483,10 @@ mod mosaic_v222_tests {
             lls_count: 0,
         };
         let mut wc = WalletConfirmer::new();
-        let r1 = apply_trading_read_to_dir(&dir, &zero_reps, "2026-12-29T20:27:00Z", &mut wc);
+        let mut sconf = StandingsConfirmer::new();
+        let r1 = apply_trading_read_to_dir(&dir, &zero_reps, "2026-12-29T20:27:00Z", &mut wc, &mut sconf);
         assert!(!r1.accepted && r1.wallet_unconfirmed && !r1.updated);
-        let r2 = apply_trading_read_to_dir(&dir, &zero_reps, "2026-12-29T20:27:02Z", &mut wc);
+        let r2 = apply_trading_read_to_dir(&dir, &zero_reps, "2026-12-29T20:27:02Z", &mut wc, &mut sconf);
         assert!(r2.accepted && r2.updated && !r2.wallet_unconfirmed);
 
         let m = state::load_manual(&dir);
@@ -1500,13 +1523,17 @@ mod mosaic_v222_tests {
             lls_count: 0,
         };
         let mut wc = WalletConfirmer::new();
-        let out = apply_trading_read_to_dir(&dir, &level_only, "2026-12-29T20:28:00Z", &mut wc);
+        let mut sconf = StandingsConfirmer::new();
+        // v2.10: a changed level lands only on the second agreeing read.
+        let out1 = apply_trading_read_to_dir(&dir, &level_only, "2026-12-29T20:28:00Z", &mut wc, &mut sconf);
+        assert!(!out1.updated);
+        let out = apply_trading_read_to_dir(&dir, &level_only, "2026-12-29T20:28:02Z", &mut wc, &mut sconf);
         assert!(out.accepted && out.updated);
         assert_eq!(out.level, Some(21));
 
         let m = state::load_manual(&dir);
         assert_eq!(m.level_captured.as_ref().map(|c| c.value), Some(21));
-        assert_eq!(m.level_captured.as_ref().and_then(|c| c.captured_utc.as_deref()), Some("2026-12-29T20:28:00Z"));
+        assert_eq!(m.level_captured.as_ref().and_then(|c| c.captured_utc.as_deref()), Some("2026-12-29T20:28:02Z"));
         assert_eq!(m.wallet.as_ref().and_then(|w| w.captured_utc.as_deref()), Some("2026-12-29T18:44:28Z"));
         let _ = std::fs::remove_dir_all(&dir);
     }

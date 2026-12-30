@@ -304,6 +304,9 @@ struct MetaFile {
     hideout_source: Option<String>,
     #[serde(default)]
     hideout_fallback: bool,
+    /// Set only by legacy failed-fetch stubs; a file carrying it is not data.
+    #[serde(default)]
+    fetch_error: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -716,7 +719,20 @@ impl Meta {
         let mut m = Meta::default();
         let mut raw_trader_levels: HashMap<String, Vec<TraderLevel>> = HashMap::new();
         if let Ok(b) = std::fs::read(data_dir.join("tarkov-meta.json")) {
-            if let Ok(f) = serde_json::from_slice::<MetaFile>(&b) {
+            // A stub dataset left by a failed fetch must never pose as a
+            // real one: skip files carrying `fetch_error`, or with no
+            // quests, items, traders, or hideout stations at all. Partial
+            // files with any real section still load.
+            if let Some(f) = serde_json::from_slice::<MetaFile>(&b)
+                .ok()
+                .filter(|f| {
+                    f.fetch_error.is_none()
+                        && !(f.quests.is_empty()
+                            && f.items.is_empty()
+                            && f.traders.is_empty()
+                            && f.hideout_stations.is_empty())
+                })
+            {
                 m.quests = f.quests;
                 m.items = f.items;
                 m.item_icons = f.item_icons;

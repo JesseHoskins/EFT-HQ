@@ -1104,6 +1104,21 @@ async function patchNeedRep(trader, nextVal) {
   }
 }
 
+async function patchFleaOverride(nextVal) {
+  try {
+    const nextSnap = await fetchSnapshot("/api/manual", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ flea_open_override: nextVal }),
+    });
+    S = nextSnap;
+    showError("");
+  } catch (err) {
+    showError(`Flea toggle failed: ${err.message}`);
+  }
+  render();
+}
+
 async function patchHideoutLevel(stationName, level) {
   if (!stationName || pendingHideoutStations.has(stationName)) return;
   pendingHideoutStations.add(stationName);
@@ -1622,12 +1637,23 @@ function renderItems() {
         <div class="items-panel-head">
           <h2>Best flea pickups</h2>
           <span class="loot-flea-badge${fleaOpen ? " is-live" : ""}" title="${esc(loot?.flea_reason || "")}">${esc(fleaLabel)}</span>
+          ${loot?.flea_override === true
+            ? `<button type="button" class="flea-toggle-btn" data-flea-override="auto" title="You marked the flea market open. Click to return to automatic detection.">Marked open · Auto</button>`
+            : loot?.flea_override === false
+              ? `<button type="button" class="flea-toggle-btn" data-flea-override="auto" title="You marked the flea market closed. Click to return to automatic detection.">Marked closed · Auto</button>`
+              : `<button type="button" class="flea-toggle-btn" data-flea-override="open" title="The hub only auto-opens this on a real flea sale in your logs. If the market has opened in game, mark it here.">Mark flea open</button>`}
         </div>
         ${renderLootTableHtml(fleaRows, true)}
       </div>
     </div>
   </div>`;
 
+  const fleaBtn = root.querySelector("[data-flea-override]");
+  if (fleaBtn) {
+    fleaBtn.addEventListener("click", () => {
+      patchFleaOverride(fleaBtn.dataset.fleaOverride === "open" ? true : null);
+    });
+  }
   const inp = $("#items-check-input");
   const outWrap = $("#items-check-results-wrap");
   if (inp && outWrap) {

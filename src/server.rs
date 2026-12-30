@@ -428,6 +428,7 @@ fn current_snapshot(cfg: &Config) -> Value {
 
 fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
     let has_need_rep = body.get("need_rep").is_some();
+    let has_flea_override = body.get("flea_open_override").is_some();
     let has_trader_state = body.get("trader_state").is_some();
     let has_hideout_levels = body.get("hideout_levels").is_some();
     let key_opt = body
@@ -435,7 +436,7 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if key_opt.is_none() && !has_need_rep && !has_trader_state && !has_hideout_levels {
+    if key_opt.is_none() && !has_need_rep && !has_trader_state && !has_hideout_levels && !has_flea_override {
         return Err("missing key".to_string());
     }
     if let Some(k) = key_opt {
@@ -467,6 +468,12 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
             out
         }
         Some(_) => return Err("invalid need_rep".to_string()),
+    };
+    let flea_override_update: Option<Option<bool>> = match body.get("flea_open_override") {
+        None => None,
+        Some(Value::Bool(b)) => Some(Some(*b)),
+        Some(Value::Null) => Some(None),
+        Some(_) => return Err("invalid flea_open_override".to_string()),
     };
     enum TraderStatePatch {
         Clear,
@@ -553,6 +560,9 @@ fn patch_manual(cfg: &Config, body: &Value) -> Result<Value, String> {
     let (mut manual, warn) = state::load_manual_with_warning(&cfg.data_dir);
     if let Some(w) = warn {
         eprintln!("warn: {}", w);
+    }
+    if let Some(v) = flea_override_update {
+        manual.flea_open_override = v;
     }
     for (trader, val) in need_rep_updates {
         // Normalize case against existing key if present.
@@ -790,7 +800,8 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                     .pointer("/level/value")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
-                json_response(200, &state::compute_loot_rankings(&meta, &events, player_level, limit))
+                let flea_override = state::load_manual(&cfg.data_dir).flea_open_override;
+                json_response(200, &state::compute_loot_rankings(&meta, &events, player_level, limit, flea_override))
             }
             (Method::Get, "/api/item-check") => {
                 let q = query_param(&raw_url, "id")

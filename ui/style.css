@@ -4608,3 +4608,16 @@ th {
   letter-spacing: -0.01em;
   color: var(--text);
 }
+
+/* v2.10: flea override toggle */
+.flea-toggle-btn {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surf-2);
+  color: var(--muted);
+  cursor: pointer;
+}
+.flea-toggle-btn:hover { border-color: var(--amber); color: var(--text); }

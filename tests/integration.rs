@@ -1602,7 +1602,7 @@ fn v121_daily_reward_backfill_upgrades_sealed_v11_state() {
 fn v13_archetype_ordering_rep_on_and_rep_off() {
     use eft_hq::meta::Meta;
     use eft_hq::scoring::Anchors;
-    use eft_hq::state::{build_snapshot_with_anchors, Cursor, Manual, ManualQuest};
+    use eft_hq::state::{build_snapshot_with_anchors, Cursor, Manual, ManualQuest, TraderState};
     use serde_json::json;
 
     let root = tmpdir("v13-archetypes");
@@ -1726,6 +1726,13 @@ fn v13_archetype_ordering_rep_on_and_rep_off() {
         );
     }
 
+    // Jaeger stands at LL1 / 0.58 rep: the LL2 gap is 0.02, so the mover's
+    // +0.05 reward genuinely crosses it (v2.10 why lines check the gap).
+    manual.trader_state.insert(
+        "Jaeger".to_string(),
+        TraderState { ll: Some(1), rep: Some(0.58), captured_utc: None },
+    );
+
     // Rep ON (Jaeger auto-ON default)
     let snap_on = build_snapshot_with_anchors(&[], &manual, &meta, &Cursor::default(), &anchors);
     let qs_on = snap_on["quests"].as_array().unwrap();
@@ -1782,6 +1789,18 @@ fn v13_archetype_ordering_rep_on_and_rep_off() {
     );
     assert!((lev_of(qs_off, "Trader Rep Mover") - 17.3).abs() < 0.2);
     assert_eq!(why_of(qs_off, "Trader Rep Mover"), "Near Jaeger LL2 threshold");
+
+    // Gap NOT covered: at 0.40 rep the gap is 0.20 and the +0.05 reward only
+    // cuts it to 0.15 — the why must say so, not claim a crossing (v2.10).
+    let mut manual_gap = manual.clone();
+    manual_gap.need_rep.remove("Jaeger");
+    manual_gap.trader_state.insert(
+        "Jaeger".to_string(),
+        TraderState { ll: Some(1), rep: Some(0.40), captured_utc: None },
+    );
+    let snap_gap = build_snapshot_with_anchors(&[], &manual_gap, &meta, &Cursor::default(), &anchors);
+    let qs_gap = snap_gap["quests"].as_array().unwrap();
+    assert_eq!(why_of(qs_gap, "Trader Rep Mover"), "Cuts the Jaeger LL2 rep gap to 0.15");
 }
 
 #[test]

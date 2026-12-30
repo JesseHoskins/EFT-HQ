@@ -1544,6 +1544,7 @@ impl CaptureController {
                 let mut wallet_confirmer = recognition::WalletConfirmer::new();
                 let mut quest_confirmer = recognition::QuestNameConfirmer::new();
                 let mut hideout_confirmer = recognition::HideoutLevelConfirmer::new();
+                let mut standings_confirmer = recognition::StandingsConfirmer::new();
                 while let Some(task) = ocr_slot.take_blocking() {
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
@@ -1570,6 +1571,7 @@ impl CaptureController {
                         &mut wallet_confirmer,
                         &mut quest_confirmer,
                         &mut hideout_confirmer,
+                        &mut standings_confirmer,
                     );
                     let is_quest_unconfirmed = outcome.reason.as_deref()
                         == Some(recognition::QUEST_NAME_NOT_CONFIRMED_REASON);

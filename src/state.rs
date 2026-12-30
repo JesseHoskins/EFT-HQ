@@ -571,6 +571,10 @@ pub struct Manual {
     pub level_captured: Option<CapturedLevel>,
     #[serde(default)]
     pub need_rep: BTreeMap<String, bool>,
+    /// Manual flea-market state override: `Some(true)`/`Some(false)` wins over
+    /// every automatic signal; `None` = automatic (log events only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flea_open_override: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trader_state: BTreeMap<String, TraderState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3675,7 +3679,7 @@ pub fn build_snapshot_full(
         .collect();
 
     // WS4: Loot rankings (top 60 each in snapshot; full list via GET /api/loot).
-    let loot_json = compute_loot_rankings(meta, events, player_level, 60);
+    let loot_json = compute_loot_rankings(meta, events, player_level, 60, manual.flea_open_override);
 
     let standings_captured_utc = latest_standings_captured_utc(manual);
     let level_json = match &level.2 {
@@ -3860,15 +3864,19 @@ pub fn build_snapshot_full(
 }
 
 /// WS4: Compute best-to-sell-to-traders and best-flea-pickups rankings by price per slot.
-/// Drives `flea_open` dynamically off existing hub signals:
-///   - `true` if any `flea.sold` / `flea.expired` event has been observed, OR
-///     `flea_meta.source == "pvp-season"` AND `player_level >= flea_meta.min_level`.
-///   - `false` otherwise (`PRE-OPENING MARKET DATA`).
+/// Drives `flea_open` off signals that actually prove the market is open:
+///   - the manual override (`manual.flea_open_override`) wins whenever set;
+///   - otherwise `true` only if a `flea.sold` / `flea.expired` event has been
+///     observed in the logs (the player really used the market);
+///   - dataset prices + player level NEVER open it on their own: in Season 2
+///     the market is gated behind a community goal the dataset knows nothing
+///     about, so that path produced a false `LIVE MARKET DATA` label.
 pub fn compute_loot_rankings(
     meta: &Meta,
     events: &[Event],
     player_level: i64,
     limit: usize,
+    flea_override: Option<bool>,
 ) -> Value {
     let flea_meta = meta.flea_meta();
     let flea_min_level = flea_meta.map(|f| f.min_level.max(1)).unwrap_or(15);
@@ -3878,14 +3886,15 @@ pub fn compute_loot_rankings(
         .any(|e| e.kind == "flea.sold" || e.kind == "flea.expired");
     let has_live_season_prices = flea_source.as_deref() == Some("pvp-season");
 
-    let (flea_open, flea_reason) = if has_flea_event {
-        (true, "flea_event")
-    } else if has_live_season_prices && player_level >= flea_min_level {
-        (true, "level_unlocked")
-    } else if !has_live_season_prices {
-        (false, "no_live_season_prices")
-    } else {
-        (false, "below_level")
+    let (flea_open, flea_reason) = match flea_override {
+        Some(true) => (true, "manual_open"),
+        Some(false) => (false, "manual_closed"),
+        None if has_flea_event => (true, "flea_event"),
+        None if has_live_season_prices && player_level >= flea_min_level => {
+            (false, "prices_ready_not_open")
+        }
+        None if !has_live_season_prices => (false, "no_live_season_prices"),
+        None => (false, "below_level"),
     };
     let flea_label = if flea_open {
         "LIVE MARKET DATA"
@@ -3996,6 +4005,7 @@ pub fn compute_loot_rankings(
     json!({
         "flea_open": flea_open,
         "flea_label": flea_label,
+        "flea_override": flea_override,
         "flea_min_level": flea_min_level,
         "flea_source": flea_source,
         "flea_reason": flea_reason,
@@ -5251,7 +5261,7 @@ mod tests {
         let meta = Meta::load(&dir.0);
 
         // Pre-opening (no flea events, regular source fallback)
-        let loot_locked = compute_loot_rankings(&meta, &[], 10, 10);
+        let loot_locked = compute_loot_rankings(&meta, &[], 10, 10, None);
         assert_eq!(loot_locked["flea_open"], false);
         assert_eq!(loot_locked["flea_label"], "PRE-OPENING MARKET DATA");
         assert_eq!(loot_locked["best_trader"][0]["name"], "Bitcoin");
@@ -5270,7 +5280,7 @@ mod tests {
             session: Some("s1".into()),
             data: json!({"item": "i2"}),
         };
-        let loot_open = compute_loot_rankings(&meta, &[flea_ev], 10, 10);
+        let loot_open = compute_loot_rankings(&meta, &[flea_ev], 10, 10, None);
         assert_eq!(loot_open["flea_open"], true);
         assert_eq!(loot_open["flea_label"], "LIVE MARKET DATA");
     }
