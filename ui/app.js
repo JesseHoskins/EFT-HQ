@@ -131,6 +131,13 @@ let editingHideoutStation = null;
 let itemsSearchQuery = "";
 let lootGroups = new Set(); // empty = All
 let lootViewMode = "table"; // per-session: "table" | "grid"
+const comingUpGroupOpen = new Set(); // per-session expanded Coming Up group keys
+const COMING_UP_GROUPS = [
+  ["key", "Keys", "Future quest keys"],
+  ["next", "Next step", "Unlocks next / 1 quest step away"],
+  ["soon", "Soon (+2–3)", "Unlocks in 2–3 quest steps"],
+  ["later", "Later", "4+ quest steps away or unscheduled"],
+];
 let targetSel = null;
 let lootNameQuery = "";
 const LOOT_GROUP_LABELS = [
@@ -1649,12 +1656,15 @@ function renderLootGridHtml(rows, isFlea) {
         ? `<img class="item-icon loot-card-icon" src="${esc(safeIcon)}" alt="" loading="lazy" decoding="async">`
         : `<span class="loot-card-icon-ph" aria-hidden="true"></span>`;
       return `<div class="loot-card is-${key}" title="${esc(name)} · Total ${esc(total)}">
-        <div class="loot-card-top">
+        <div class="loot-card-head">
           ${iconHtml}
-          <div class="loot-card-pps num">${esc(pps)}</div>
+          <div class="loot-card-name">${esc(name)}</div>
         </div>
-        <div class="loot-card-name">${esc(name)}</div>
-        <div class="loot-card-meta"><span class="num">${slots}s</span><span>${esc(metaRight)}</span></div>
+        <div class="loot-card-pps num">${esc(pps)}<span class="loot-card-unit">/slot</span></div>
+        <div class="loot-card-meta">
+          <span class="loot-card-slots num">${slots}s</span>
+          <span class="loot-card-right">${esc(metaRight)}</span>
+        </div>
       </div>`;
     }).join("");
     return `<div class="loot-tier-section is-${key}">
@@ -1855,6 +1865,129 @@ function renderTargets() {
   }
 }
 
+function classifyComingUp(c) {
+  if (c?.kind === "key") return "key";
+  const distNum = c?.distance != null && Number.isFinite(Number(c.distance)) ? Number(c.distance) : null;
+  if (distNum != null && distNum <= 1) return "next";
+  if (distNum != null && distNum <= 3) return "soon";
+  return "later";
+}
+
+function groupComingUp(comingUpRaw) {
+  const buckets = new Map(COMING_UP_GROUPS.map(([k]) => [k, []]));
+  for (const c of comingUpRaw) {
+    buckets.get(classifyComingUp(c)).push(c);
+  }
+  return COMING_UP_GROUPS
+    .map(([key, label, desc]) => {
+      const items = buckets.get(key) || [];
+      let effectiveLabel = label;
+      if (key === "later" && items.length > 0) {
+        const allDated = items.every((c) => c?.distance != null && Number.isFinite(Number(c.distance)));
+        effectiveLabel = allDated ? "Later (+4+)" : "Later";
+      }
+      const quests = new Set(items.map((c) => String(c?.quest_id || c?.quest || "")).filter(Boolean));
+      return { key, label: effectiveLabel, desc, items, questCount: quests.size };
+    })
+    .filter((g) => g.items.length > 0);
+}
+
+function renderComingUpChipHtml(c) {
+  const isKey = c?.kind === "key";
+  const distNum = c?.distance != null && Number.isFinite(Number(c.distance)) ? Number(c.distance) : null;
+  const distLabel = distNum != null ? (distNum <= 1 ? "next" : `+${distNum}`) : "";
+  const qty = Number(c?.count) > 1 ? `×${Number(c.count)}` : "";
+  const tipParts = [c?.quest || ""];
+  if (isKey) tipParts.push("Key");
+  if (c?.fir) tipParts.push("FiR");
+  if (distNum != null) tipParts.push(distNum <= 1 ? "Unlocks next / available now" : `Unlocks after ${distNum} quest steps`);
+  if (c?.craft?.station) tipParts.push(`Craftable: ${c.craft.station} Lv.${c.craft.level ?? "?"}`);
+  return `<span class="watch-chip is-coming-up${isKey ? " is-key" : ""}" title="${esc(tipParts.filter(Boolean).join(" · "))}">
+    ${renderItemIcon(c?.icon)}
+    <span class="watch-name">${esc(c?.name || c?.item || "")}</span>
+    ${qty ? `<span class="watch-qty num">${esc(qty)}</span>` : ""}
+    ${c?.quest ? `<span class="watch-quests">${esc(c.quest)}</span>` : ""}
+    ${distLabel ? `<span class="watch-dist">${esc(distLabel)}</span>` : ""}
+  </span>`;
+}
+
+function renderComingUpSectionHtml(comingUpRaw) {
+  const groups = groupComingUp(comingUpRaw);
+  const allOpen = groups.length > 0 && groups.every((g) => comingUpGroupOpen.has(g.key));
+  const openGroups = groups.filter((g) => comingUpGroupOpen.has(g.key));
+  const headSub = comingUpRaw.length
+    ? `<span class="num">${comingUpRaw.length}</span> · future quests &amp; keys`
+    : `<span class="num">0</span>`;
+  const toggleAllBtn = groups.length > 1
+    ? `<button type="button" class="watch-expand-all-btn" data-watch-toggle-all="${allOpen ? "collapse" : "expand"}">${allOpen ? "Collapse all" : "Expand all"}</button>`
+    : "";
+  if (!comingUpRaw.length) {
+    return `<div class="watch-tier-head">
+        <span class="watch-tier-label">Coming Up</span>
+        <span class="watch-tier-sub">${headSub}</span>
+      </div>
+      <div class="empty-msg" style="padding:4px 0">No upcoming quest items or keys right now.</div>`;
+  }
+  const summaryHtml = `<div class="watch-group-bar" role="group" aria-label="Coming up groups">${groups.map((g) => {
+    const isOpen = comingUpGroupOpen.has(g.key);
+    const questText = g.questCount ? ` across ${g.questCount} ${g.questCount === 1 ? "quest" : "quests"}` : "";
+    const tip = `${g.desc} — ${g.items.length} ${g.items.length === 1 ? "entry" : "entries"}${questText}. Click to ${isOpen ? "collapse" : "expand"}.`;
+    return `<button type="button" class="watch-group-btn${g.key === "key" ? " is-key" : ""}${isOpen ? " on" : ""}" data-watch-group="${esc(g.key)}" aria-expanded="${isOpen ? "true" : "false"}"${isOpen ? ` aria-controls="watch-coming-body"` : ""} title="${esc(tip)}">
+      <span class="watch-group-caret" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
+      <span class="watch-group-label">${esc(g.label)}</span>
+      <span class="watch-group-count num">${g.items.length}</span>
+    </button>`;
+  }).join("")}</div>`;
+  const bodyHtml = openGroups.length
+    ? `<div id="watch-coming-body" class="watch-coming-body">${openGroups.map((g) => {
+        const subMeta = g.questCount
+          ? `${g.items.length} ${g.items.length === 1 ? "entry" : "entries"} · ${g.questCount} ${g.questCount === 1 ? "quest" : "quests"}`
+          : `${g.items.length} ${g.items.length === 1 ? "entry" : "entries"}`;
+        return `<div class="watch-group-section${g.key === "key" ? " is-key" : ""}">
+          <div class="watch-group-section-head">
+            <span class="watch-group-section-title">${esc(g.label)}</span>
+            <span class="watch-group-section-meta num">${esc(subMeta)}</span>
+          </div>
+          <div class="watch-strip-items">${g.items.map(renderComingUpChipHtml).join("")}</div>
+        </div>`;
+      }).join("")}</div>`
+    : "";
+  return `<div class="watch-tier-head">
+      <div class="watch-tier-title-wrap">
+        <span class="watch-tier-label">Coming Up</span>
+        <span class="watch-tier-sub">${headSub}</span>
+      </div>
+      ${toggleAllBtn}
+    </div>
+    ${summaryHtml}
+    ${bodyHtml}`;
+}
+
+function bindComingUpEvents(container, comingUpRaw) {
+  if (!container) return;
+  container.querySelectorAll("[data-watch-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.watchGroup;
+      if (comingUpGroupOpen.has(key)) comingUpGroupOpen.delete(key);
+      else comingUpGroupOpen.add(key);
+      container.innerHTML = renderComingUpSectionHtml(comingUpRaw);
+      bindComingUpEvents(container, comingUpRaw);
+    });
+  });
+  const toggleAll = container.querySelector("[data-watch-toggle-all]");
+  if (toggleAll) {
+    toggleAll.addEventListener("click", () => {
+      if (toggleAll.dataset.watchToggleAll === "expand") {
+        for (const g of groupComingUp(comingUpRaw)) comingUpGroupOpen.add(g.key);
+      } else {
+        comingUpGroupOpen.clear();
+      }
+      container.innerHTML = renderComingUpSectionHtml(comingUpRaw);
+      bindComingUpEvents(container, comingUpRaw);
+    });
+  }
+}
+
 function renderItems() {
   const root = $("#items-body");
   if (!root || !S) return;
@@ -1872,26 +2005,6 @@ function renderItems() {
     : `<div class="empty-msg" style="padding:4px 0">No active found-in-raid items right now.</div>`;
 
   const comingUpRaw = Array.isArray(S?.coming_up) ? S.coming_up : [];
-  const comingUpHtml = comingUpRaw.length
-    ? `<div class="watch-strip-items">${comingUpRaw.slice(0, 80).map((c) => {
-        const isKey = c?.kind === "key";
-        const distNum = c?.distance != null && Number.isFinite(Number(c.distance)) ? Number(c.distance) : null;
-        const distLabel = distNum != null ? (distNum <= 1 ? "next" : `+${distNum}`) : "";
-        const qty = Number(c?.count) > 1 ? `×${Number(c.count)}` : "";
-        const tipParts = [c?.quest || ""];
-        if (isKey) tipParts.push("Key");
-        if (c?.fir) tipParts.push("FiR");
-        if (distNum != null) tipParts.push(distNum <= 1 ? "Unlocks next / available now" : `Unlocks after ${distNum} quest steps`);
-        if (c?.craft?.station) tipParts.push(`Craftable: ${c.craft.station} Lv.${c.craft.level ?? "?"}`);
-        return `<span class="watch-chip is-coming-up${isKey ? " is-key" : ""}" title="${esc(tipParts.filter(Boolean).join(" · "))}">
-          ${renderItemIcon(c?.icon)}
-          <span class="watch-name">${esc(c?.name || c?.item || "")}</span>
-          ${qty ? `<span class="watch-qty num">${esc(qty)}</span>` : ""}
-          ${c?.quest ? `<span class="watch-quests">${esc(c.quest)}</span>` : ""}
-          ${distLabel ? `<span class="watch-dist">${esc(distLabel)}</span>` : ""}
-        </span>`;
-      }).join("")}</div>`
-    : `<div class="empty-msg" style="padding:4px 0">No upcoming quest items or keys right now.</div>`;
 
   const loot = S?.loot && typeof S.loot === "object" ? S.loot : null;
   const fleaOpen = !!(loot && loot.flea_open);
@@ -1929,17 +2042,13 @@ function renderItems() {
       </div>
       <div class="watch-tier">
         <div class="watch-tier-head">
-          <span class="watch-tier-label">Needed Now</span>
-          <span class="watch-tier-sub"><span class="num">${neededNow.length}</span></span>
+          <span class="watch-tier-label${neededNow.length ? " is-needed" : ""}">Needed Now</span>
+          <span class="watch-tier-sub${neededNow.length ? " is-needed" : ""}"><span class="num">${neededNow.length}</span></span>
         </div>
         ${neededHtml}
       </div>
-      <div class="watch-tier">
-        <div class="watch-tier-head">
-          <span class="watch-tier-label">Coming Up</span>
-          <span class="watch-tier-sub"><span class="num">${comingUpRaw.length}</span> · future quests &amp; keys</span>
-        </div>
-        ${comingUpHtml}
+      <div id="watch-coming-up" class="watch-tier">
+        ${renderComingUpSectionHtml(comingUpRaw)}
       </div>
     </div>
 
@@ -1978,6 +2087,7 @@ function renderItems() {
     </div>
   </div>`;
 
+  bindComingUpEvents(root.querySelector("#watch-coming-up"), comingUpRaw);
   root.querySelectorAll("[data-loot-group]").forEach((btn) => {
     btn.addEventListener("click", () => toggleLootGroup(btn.dataset.lootGroup));
   });
