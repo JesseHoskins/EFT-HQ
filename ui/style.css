@@ -1064,22 +1064,37 @@ summary:focus-visible {
 
 .opp-row {
   display: grid;
-  grid-template-columns: minmax(190px, 28%) minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) 68px;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   padding: 7px 16px;
   font-size: 12.5px;
   cursor: pointer;
 }
 .opp-row:hover { background: var(--surf-2); }
 
-.opp-name-wrap {
+.opp-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
+  min-width: 0;
+}
+.opp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.opp-body-top {
+  display: grid;
+  grid-template-columns: minmax(170px, 31%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
   min-width: 0;
 }
 .opp-name {
+  min-width: 0;
   font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -1111,6 +1126,29 @@ summary:focus-visible {
   align-items: flex-start;
   padding-top: 8px;
   padding-bottom: 8px;
+}
+.opp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 10px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--faint);
+}
+.opp-meta .flag-alert { color: var(--alert); opacity: 0.9; }
+.opp-meta .flag-muted { color: var(--faint); }
+.opp-lev-rail {
+  width: 68px;
+  flex: 0 0 68px;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+.opp-lev-rail .lev-cell {
+  width: 100%;
 }
 .opp-flags {
   display: flex;
@@ -4226,8 +4264,10 @@ th {
   .maps-grid { grid-template-columns: 1fr; }
   .rail-col { position: static; max-height: none; }
   .map-viewport { height: clamp(380px, 65vh, 620px); }
-  .opp-row, .bg-row { grid-template-columns: 1fr auto; gap: 6px 8px; }
-  .opp-obj, .bg-reason { grid-column: 1 / -1; order: 3; }
+  .opp-row { grid-template-columns: minmax(0, 1fr) 68px; gap: 6px 10px; }
+  .opp-body-top { grid-template-columns: 1fr; gap: 2px; }
+  .bg-row { grid-template-columns: 1fr auto; gap: 6px 8px; }
+  .bg-reason { grid-column: 1 / -1; order: 3; }
   .opp-detail { padding-left: 16px; }
   .pack-row, .watch-strip-inner { flex-direction: column; gap: 6px; }
   .pack-label { flex: 0 0 auto; }

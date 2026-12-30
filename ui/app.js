@@ -2995,34 +2995,36 @@ function renderOpportunisticRow(q) {
   const wikiUrl = safeUrl(q.wiki);
   const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
 
-  const flags = [];
-  if (isPassive) flags.push(`<span class="passive-tag">Passive</span>`);
-  if (q.time_gated === true) flags.push(`<span class="timer-tag">starts a timer</span>`);
-  if (hasLeverageScore(q)) {
-    if (q.leverage === 0) {
-      const reason = q.is_seasonal ? "Seasonal hand-in" : "No leverage path yet";
-      flags.push(`<span class="opp-reason-tag">${esc(reason)}</span>`);
-    }
+  const metaItems = [];
+  if (isPassive) metaItems.push(`<span class="passive-tag">Passive</span>`);
+  if (q.time_gated === true) metaItems.push(`<span class="timer-tag">starts a timer</span>`);
+  if (hasLeverageScore(q) && q.leverage === 0) {
+    const reason = q.is_seasonal ? "Seasonal hand-in" : "No leverage path yet";
+    metaItems.push(`<span class="opp-reason-tag">${esc(reason)}</span>`);
   }
-  if (isMs) flags.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
-  if (u > 0) flags.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
-  if (keys.length) flags.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
-  if (markers.length) flags.push(`<span class="flag-alert"><span class="num">${markers.length}</span> ${markers.length === 1 ? "marker" : "markers"}</span>`);
-  if (firs.length) flags.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
-  if (q.note) flags.push(`<span class="flag-muted">Note</span>`);
+  if (isMs) metaItems.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
+  if (u > 0) metaItems.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
+  if (keys.length) metaItems.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
+  if (markers.length) metaItems.push(`<span class="flag-alert"><span class="num">${markers.length}</span> ${markers.length === 1 ? "marker" : "markers"}</span>`);
+  if (firs.length) metaItems.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
+  if (q.note) metaItems.push(`<span class="flag-muted">Note</span>`);
 
   const traderDot = q.trader ? renderTraderPortrait(q.trader) : "";
 
   const levBar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q) : "";
   return `<div class="opp-item ${isMs ? "is-milestone" : ""} ${isPassive ? "is-passive" : ""} ${isExp ? "expanded" : ""}">
     <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
-      <span class="opp-name-wrap">
+      <div class="opp-left">
         ${traderDot}
-        <span class="opp-name">${esc(displayName)}</span>
-      </span>
-      <span class="opp-obj">${shortObj ? esc(shortObj) : ""}</span>
-      ${levBar}
-      <span class="opp-flags">${flags.join(" · ")}</span>
+        <div class="opp-body">
+          <div class="opp-body-top">
+            <span class="opp-name">${esc(displayName)}</span>
+            <span class="opp-obj">${shortObj ? esc(shortObj) : ""}</span>
+          </div>
+          ${metaItems.length ? `<div class="opp-meta">${metaItems.join("")}</div>` : ""}
+        </div>
+      </div>
+      <div class="opp-lev-rail">${levBar}</div>
     </div>
     ${isExp ? oppDetailHtml(q) : ""}
   </div>`;
