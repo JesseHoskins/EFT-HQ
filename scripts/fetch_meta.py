@@ -233,7 +233,7 @@ def main():
             "experience": t.get("experience") or 0,
             "kappa_required": bool(t.get("kappaRequired")),
             "lightkeeper_required": bool(t.get("lightkeeperRequired")),
-            "objectives": objectives[:6],
+            "objectives": objectives[:50],
             "fir_items": fir_items,
             "required_items": required_items,
             "quest_items": quest_items,

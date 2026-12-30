@@ -4199,6 +4199,22 @@ pub fn compute_targets(
             by_name.entry(key).or_insert_with(|| (id.clone(), qm));
         }
     }
+    // Seasonal quests live ONLY in the overrides map (never merged into
+    // the dataset) — without this pass every UNTAR / Guiding Hand chain
+    // step resolved to a "missing" placeholder (v2.13.1). Dataset entries
+    // keep precedence; hex-id override keys go first so state lookups
+    // land on the canonical id rather than a slug alias.
+    let mut ov: Vec<(&String, &QuestMeta)> = meta.all_overrides().collect();
+    ov.sort_by_key(|(id, _)| {
+        if id.len() == 24 && id.chars().all(|c| c.is_ascii_hexdigit()) { 0 } else { 1 }
+    });
+    for (id, qm) in ov {
+        by_id.entry(id.clone()).or_insert(qm);
+        let key = normalize_quest_name(&qm.name);
+        if !key.is_empty() {
+            by_name.entry(key).or_insert_with(|| (id.clone(), qm));
+        }
+    }
     let mut state_by_id: HashMap<String, String> = HashMap::new();
     let mut state_by_name: HashMap<String, String> = HashMap::new();
     for q in quest_list {
@@ -4351,7 +4367,7 @@ pub fn compute_targets(
                         "name": n,
                         "trader": Value::Null,
                         "maps": [],
-                        "state": "unknown",
+                        "state": state_by_name.get(&nk).cloned().unwrap_or_else(|| "unknown".to_string()),
                         "min_level": Value::Null,
                         "exp": 0,
                         "either": either,
@@ -5343,6 +5359,46 @@ mod tests {
         let bad = &targets[2];
         assert_eq!(bad["boundary_missing"], true, "unmatched until boundary is flagged");
         assert_eq!(bad["steps"].as_array().unwrap().len(), 3, "full chain shown with the flag");
+    }
+
+    #[test]
+    fn v2131_chain_steps_resolve_override_only_quests() {
+        // Regression: seasonal quests exist ONLY in season_overrides
+        // (never in the dataset). v2.13 built its target name index from
+        // the dataset alone, so every UNTAR chain step rendered as a
+        // "Not in dataset" placeholder.
+        let dir = TestDir::new("targets3");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "daily_templates": [],
+                "quests": {
+                    "6b13e179f59dfc4a9f698e8d": { "name": "Override Quest", "trader": "Peacekeeper" }
+                },
+                "traders": {},
+                "target_chains": { "story": ["Override Quest"] },
+                "targets": [
+                    { "id": "chain-t", "title": "Chain", "kind": "chain", "chain": "story" }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({ "traders": {}, "items": { "x": "y" }, "quests": {} }).to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let quest_list = vec![json!({
+            "id": "6b13e179f59dfc4a9f698e8d", "name": "Override Quest", "state": "completed"
+        })];
+        let targets = compute_targets(&meta, &quest_list, &Manual::default(), 30);
+        let step = &targets[0]["steps"][0];
+        assert!(step.get("missing").is_none(), "override-only quest must resolve, got: {}", step);
+        assert_eq!(step["trader"], "Peacekeeper");
+        assert_eq!(step["state"], "completed");
+        assert_eq!(targets[0]["steps_done"], 1);
     }
 
     fn snapshot_proposal_confirm_roundtrip() {
