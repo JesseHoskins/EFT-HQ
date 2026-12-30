@@ -2546,14 +2546,18 @@ function renderOpportunisticRow(q) {
   </div>`;
 }
 
-function renderLevBar(q) {
+function renderLevBar(q, compact) {
   const pct = Math.max(4, Math.min(100, Math.round(Number(q.leverage) || 0)));
-  return `<span class="lev-bar" title="Leverage ${esc(fmtLeverage(q))}"><span class="lev-bar-fill" style="width:${pct}%"></span></span>`;
+  const bar = `<span class="lev-bar"><span class="lev-bar-fill" style="width:${pct}%"></span></span>`;
+  if (compact) {
+    return `<span class="lev-chip" title="Leverage ${esc(fmtLeverage(q))}">${bar}<span class="lev-num num">${esc(fmtLeverage(q))}</span></span>`;
+  }
+  return `<span class="lev-cell" title="Leverage score"><span class="lev-cell-top"><span class="lev-cell-label">LEV</span><span class="lev-num num">${esc(fmtLeverage(q))}</span></span>${bar}</span>`;
 }
 
 function renderRideAlongChip(q) {
   const isExp = expandedOppKeys.has(q.key);
-  const bar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q) : "";
+  const bar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q, true) : "";
   return `<div class="ride-chip ${isExp ? "expanded" : ""} ${matchesLens(q) ? "is-milestone" : ""}" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
     ${renderTraderDot(q.trader)}
     <span class="ride-chip-name">${esc(questDisplayName(q))}</span>
