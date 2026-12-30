@@ -517,6 +517,18 @@ pub struct ManualQuest {
     pub source: Option<String>,
 }
 
+/// Objectives for one repeatable (daily/weekly) quest instance, captured
+/// from its TASK_DETAIL screen. Keyed in `Manual` by template quest id.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct DailyObjectives {
+    #[serde(default)]
+    pub trader: String,
+    #[serde(default)]
+    pub objectives: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_utc: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct TraderState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -585,8 +597,116 @@ pub struct Manual {
     pub hideout_statuses: BTreeMap<String, HideoutStationStatus>,
     #[serde(default)]
     pub quests: BTreeMap<String, ManualQuest>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub daily_objectives: BTreeMap<String, DailyObjectives>,
     #[serde(default)]
     pub notes: Vec<Value>,
+}
+
+/// One currently-active repeatable quest instance, paired from log events.
+pub struct DailyInstance {
+    pub qid: String,
+    pub trader: String,
+    pub started_ts: i64,
+}
+
+/// Pair started/finished/failed daily events into the instances still
+/// active. Mirrors the pairing in `build_snapshot_full` (per template +
+/// trader, chronological).
+pub fn active_daily_instances(events: &[Event], meta: &Meta) -> Vec<DailyInstance> {
+    let templates = meta.daily_templates();
+    let mut evs: Vec<&Event> = events
+        .iter()
+        .filter(|e| {
+            matches!(e.kind.as_str(), "quest.started" | "quest.finished" | "quest.failed")
+                && e.data
+                    .get("quest")
+                    .and_then(|v| v.as_str())
+                    .map(|q| templates.contains(q))
+                    .unwrap_or(false)
+        })
+        .collect();
+    evs.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+    let mut active: Vec<DailyInstance> = Vec::new();
+    for e in evs {
+        let qid = e.data.get("quest").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let trader_id = e.data.get("trader").and_then(|v| v.as_str());
+        let trader = trader_id
+            .and_then(|t| meta.trader_name(t))
+            .unwrap_or("Unknown")
+            .to_string();
+        match e.kind.as_str() {
+            "quest.started" => active.push(DailyInstance { qid, trader, started_ts: e.ts }),
+            _ => {
+                // finished/failed closes the earliest matching active instance.
+                let pos = active
+                    .iter()
+                    .position(|r| r.qid == qid && (trader == "Unknown" || r.trader.eq_ignore_ascii_case(&trader)))
+                    .or_else(|| active.iter().position(|r| r.qid == qid));
+                if let Some(idx) = pos {
+                    active.remove(idx);
+                }
+            }
+        }
+    }
+    active
+}
+
+/// Store objectives captured from a repeatable quest's TASK_DETAIL screen.
+///
+/// Matching is deliberately strict — a wrong attach is worse than none:
+/// candidates are the trader's currently-active daily instances; a unique
+/// candidate wins outright, otherwise the reading's name must match
+/// exactly one candidate's verified template type. Returns
+/// `Ok(Some((qid, changed)))` on a store, `Ok(None)` when skipped.
+pub fn record_daily_objectives(
+    data_dir: &Path,
+    meta: &Meta,
+    trader: &str,
+    name: &str,
+    objectives: &[String],
+    captured_utc: &str,
+) -> Result<Option<(String, bool)>, String> {
+    if objectives.is_empty() {
+        return Ok(None);
+    }
+    let events = load_events(data_dir);
+    let instances = active_daily_instances(&events, meta);
+    let mut cands: Vec<&DailyInstance> = instances
+        .iter()
+        .filter(|i| i.trader.eq_ignore_ascii_case(trader))
+        .collect();
+    if cands.len() > 1 {
+        let want = normalize_quest_name(name);
+        let typed: Vec<&DailyInstance> = cands
+            .iter()
+            .filter(|i| {
+                meta.daily_template_type(&i.qid)
+                    .map(|t| normalize_quest_name(t) == want)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if typed.len() == 1 {
+            cands = typed;
+        }
+    }
+    if cands.len() != 1 {
+        return Ok(None);
+    }
+    let qid = cands[0].qid.clone();
+    let mut manual = load_manual(data_dir);
+    let entry = DailyObjectives {
+        trader: trader.to_string(),
+        objectives: objectives.to_vec(),
+        captured_utc: Some(captured_utc.to_string()),
+    };
+    let changed = manual.daily_objectives.get(&qid) != Some(&entry);
+    if changed {
+        manual.daily_objectives.insert(qid.clone(), entry);
+        save_manual(data_dir, &manual).map_err(|e| e.to_string())?;
+    }
+    Ok(Some((qid, changed)))
 }
 
 pub fn latest_standings_captured_utc(manual: &Manual) -> Option<String> {
@@ -1948,7 +2068,26 @@ pub fn build_snapshot_full(
         .into_iter()
         .map(|r| {
             let mut o = Map::new();
+            o.insert("id".into(), json!(r.qid));
             o.insert("trader".into(), json!(r.trader));
+            // Captured objectives attach only to the still-active instance
+            // they were read from: same template + trader, and the capture
+            // must not predate this instance's start (a previous day's
+            // instance of the same template must not inherit them).
+            if r.status == "active" {
+                if let Some(stored) = manual.daily_objectives.get(&r.qid) {
+                    let fresh = match (r.started_ts, stored.captured_utc.as_deref().and_then(timeutil::parse_iso)) {
+                        (Some(started), Some(cap)) => cap >= started,
+                        _ => false,
+                    };
+                    if fresh && stored.trader.eq_ignore_ascii_case(&r.trader) && !stored.objectives.is_empty() {
+                        o.insert("objectives".into(), json!(stored.objectives));
+                        if let Some(c) = &stored.captured_utc {
+                            o.insert("objectives_captured_utc".into(), json!(c));
+                        }
+                    }
+                }
+            }
             o.insert(
                 "started_utc".into(),
                 r.started_ts.map(|ts| json!(timeutil::iso(ts))).unwrap_or(Value::Null),
@@ -4600,6 +4739,105 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn v211_daily_objectives_record_and_snapshot_attach() {
+        let dir = TestDir::new("daily-obj");
+        let tid_therapist = "54cb50c76803fa8b248b4571";
+        let tpl_elim = "6180385770bf5a029372b9ad";
+        let tpl_expl = "6180385770bf5a029372b9aa";
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "daily_templates": [tpl_elim, tpl_expl],
+                "daily_template_types": { tpl_elim: "Elimination", tpl_expl: "Exploration" },
+                "quests": {},
+                "traders": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": { tid_therapist: "Therapist" },
+                "quests": {},
+                "items": { "x": "y" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        assert!(meta.is_daily_template(tpl_elim));
+        assert_eq!(meta.daily_template_type(tpl_elim), Some("Elimination"));
+
+        let started = 1735689600; // 2025-01-01T00:00:00Z
+        let ev = Event {
+            id: "ev1".into(),
+            v: 1,
+            ts: started,
+            kind: "quest.started".into(),
+            session: Some("s1".into()),
+            data: json!({ "quest": tpl_elim, "trader": tid_therapist }),
+        };
+        let evs = vec![ev.clone()];
+        let inst = active_daily_instances(&evs, &meta);
+        assert_eq!(inst.len(), 1);
+        assert_eq!(inst[0].trader, "Therapist");
+
+        // Persist events so record_daily_objectives can pair them.
+        fs::write(
+            dir.0.join("events.ndjson"),
+            serde_json::to_string(&ev).unwrap() + "\n",
+        )
+        .unwrap();
+        let objs = vec!["Eliminate 10 Scavs on Customs".to_string()];
+        let stored = record_daily_objectives(&dir.0, &meta, "Therapist", "Elimination", &objs, "2025-01-01T01:00:00Z")
+            .unwrap();
+        assert_eq!(stored, Some((tpl_elim.to_string(), true)));
+        // Identical re-store is a no-change.
+        let again = record_daily_objectives(&dir.0, &meta, "Therapist", "Elimination", &objs, "2025-01-01T01:00:00Z")
+            .unwrap();
+        assert_eq!(again, Some((tpl_elim.to_string(), false)));
+        // Wrong trader never attaches.
+        let wrong = record_daily_objectives(&dir.0, &meta, "Prapor", "Elimination", &objs, "2025-01-01T01:00:00Z")
+            .unwrap();
+        assert_eq!(wrong, None);
+
+        // Snapshot: fresh capture attaches to the active row.
+        let manual = load_manual(&dir.0);
+        let snap = build_snapshot_full(
+            &evs,
+            &manual,
+            &meta,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &[],
+        );
+        let row = snap["dailies"].as_array().unwrap().iter().find(|d| d["id"] == tpl_elim).unwrap();
+        assert_eq!(row["objectives"][0], "Eliminate 10 Scavs on Customs");
+
+        // Stale capture (predates this instance) must NOT attach.
+        let mut stale_manual = manual.clone();
+        stale_manual.daily_objectives.insert(
+            tpl_elim.to_string(),
+            DailyObjectives {
+                trader: "Therapist".into(),
+                objectives: objs.clone(),
+                captured_utc: Some("2024-12-31T23:00:00Z".into()),
+            },
+        );
+        let snap2 = build_snapshot_full(
+            &evs,
+            &stale_manual,
+            &meta,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &[],
+        );
+        let row2 = snap2["dailies"].as_array().unwrap().iter().find(|d| d["id"] == tpl_elim).unwrap();
+        assert!(row2.get("objectives").is_none());
+    }
+
     fn snapshot_proposal_confirm_roundtrip() {
         let dir = TestDir::new("snap-e2e");
         let qid = "deadbeefdeadbeefdeadbeef";

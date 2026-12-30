@@ -241,6 +241,10 @@ pub struct QuestNameReading {
     pub trader: String,
     pub raw_ocr: String,
     pub screen: ScreenKind,
+    /// Objective lines parsed from a TASK_DETAIL screen's body region.
+    /// Empty for every other screen; used for repeatable (daily) quests,
+    /// whose objectives exist nowhere in the logs or datasets.
+    pub objectives: Vec<String>,
 }
 
 /// Parsed quest name readings returned from a TASKS_LIST or TASK_DETAIL frame.
@@ -2331,7 +2335,76 @@ pub fn parse_task_detail_text(
         trader: trader.to_string(),
         raw_ocr: format_ocr_snippet(title_raw),
         screen: ScreenKind::TaskDetail,
+        objectives: Vec::new(),
     })
+}
+
+/// Extra verbs that start EFT objective lines beyond `OBJECTIVE_PREFIXES`.
+const OBJECTIVE_VERBS_EXTRA: [&str; 16] = [
+    "get ", "destroy ", "place ", "install ", "signal ", "leave ", "reach ",
+    "shoot ", "use ", "open ", "pick up ", "drop off ", "deploy ", "plant ",
+    "repair ", "build ",
+];
+
+/// UI chrome lines that appear in a TASK_DETAIL body but are not objectives.
+const OBJECTIVE_CHROME: [&str; 10] = [
+    "rewards", "reward", "turn in", "complete", "completed", "back", "tasks",
+    "description", "required", "objectives",
+];
+
+/// Parse objective lines out of a TASK_DETAIL body OCR dump.
+///
+/// Keeps lines that read as objectives (known objective verb start, or a
+/// progress ratio like `3/10` anywhere in the line), drops chrome, the
+/// quest's own title line, and near-empty fragments. Caps at 8 lines of
+/// 160 chars. Pure and deterministic — the geometry that feeds it is the
+/// only platform-specific part.
+pub fn parse_task_objectives_text(body_raw: &str, quest_name: &str) -> Vec<String> {
+    let title_norm = state::normalize_quest_name(quest_name);
+    let mut out: Vec<String> = Vec::new();
+    for line in body_raw.lines() {
+        let t = line.trim().trim_matches(|c: char| matches!(c, '•' | '·' | '-' | '|' | '>'));
+        let t = t.trim();
+        if t.len() < 10 || t.len() > 200 {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        if OBJECTIVE_CHROME.iter().any(|&c| lower == c) {
+            continue;
+        }
+        if parse_trader_header_line(t).is_some() {
+            continue;
+        }
+        if state::normalize_quest_name(t) == title_norm {
+            continue;
+        }
+        let has_ratio = {
+            let b = t.as_bytes();
+            let mut found = false;
+            let mut i = 0;
+            while i + 2 < b.len() {
+                if b[i].is_ascii_digit() && b[i + 1] == b'/' && b[i + 2].is_ascii_digit() {
+                    found = true;
+                    break;
+                }
+                i += 1;
+            }
+            found
+        };
+        let verb_start = OBJECTIVE_PREFIXES.iter().any(|&p| lower.starts_with(p))
+            || OBJECTIVE_VERBS_EXTRA.iter().any(|&p| lower.starts_with(p));
+        if !verb_start && !has_ratio {
+            continue;
+        }
+        let cleaned: String = t.chars().take(160).collect();
+        if !out.contains(&cleaned) {
+            out.push(cleaned);
+        }
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    out
 }
 
 /// Parse visible quest title lines from a `TASKS_LIST` OCR dump.
@@ -2378,6 +2451,7 @@ pub fn parse_tasks_list_text(list_raw: &str, strip_trader: Option<&str>) -> Vec<
             trader: trader.clone(),
             raw_ocr: format_ocr_snippet(trimmed),
             screen: ScreenKind::TasksList,
+            objectives: Vec::new(),
         });
     }
 
@@ -3528,13 +3602,31 @@ fn recognize_bgra_with_engine(
                 None
             };
 
-            let reading = parse_task_detail_text(&title_text, ctx_text.as_deref(), strip_trader)
+            let mut reading = parse_task_detail_text(&title_text, ctx_text.as_deref(), strip_trader)
                 .ok_or_else(|| {
                     RecognizeError::discard(
                         "could not parse quest title or trader from TASK_DETAIL region",
                         Some(title_text.clone()),
                     )
                 })?;
+            // Best-effort objectives body (v2.11): the panel below the title
+            // holds the objective lines (the only place daily objectives
+            // exist). Failure or an empty parse never blocks the reading.
+            let body_y0 = (height as f32 * 0.36).round() as u32;
+            let body_y1 = (height as f32 * 0.80).round().min(height as f32) as u32;
+            let body_rect = Rect {
+                x: title_x0,
+                y: body_y0,
+                w: title_x1.saturating_sub(title_x0),
+                h: body_y1.saturating_sub(body_y0),
+            };
+            let (bcrop, bcw, bch) =
+                preprocess_crop_for_ocr(bgra, width, height, body_rect, 2, 16, 70, 210);
+            if bcw > 0 && bch > 0 {
+                if let Ok(body_text) = engine.recognize_bgra(&bcrop, bcw, bch) {
+                    reading.objectives = parse_task_objectives_text(&body_text, &reading.name);
+                }
+            }
             Ok(FrameRead::TaskDetail(reading))
         }
         ScreenKind::TasksList => {
@@ -5265,8 +5357,68 @@ pub fn apply_task_readings_to_dir(
     let mut accepted_count = 0usize;
     let mut last_err: Option<String> = None;
 
+    let mut daily_updated = false;
     for c in &confirmed {
         let known = meta.has_known_quest_name(&c.name);
+        // Daily objectives (v2.11): a confirmed TASK_DETAIL reading with
+        // objectives whose title is NOT a known quest is a repeatable
+        // (daily/weekly) detail screen. Try to attach its objectives to the
+        // trader's active daily instance; an attached reading is explained,
+        // so it must not also become a name candidate.
+        if !known && !c.objectives.is_empty() {
+            match state::record_daily_objectives(
+                data_dir,
+                &meta,
+                &c.trader,
+                &c.name,
+                &c.objectives,
+                &captured_utc,
+            ) {
+                Ok(Some((qid, changed))) => {
+                    accepted_count += 1;
+                    if changed {
+                        daily_updated = true;
+                    }
+                    append_capture_log(
+                        data_dir,
+                        &format!(
+                            "{} {} ACCEPTED family=daily_objectives trader={} quest={} objectives={} changed={}",
+                            captured_utc,
+                            c.screen.as_str(),
+                            c.trader,
+                            qid,
+                            c.objectives.len(),
+                            changed
+                        ),
+                    );
+                    continue;
+                }
+                Ok(None) => {
+                    append_capture_log(
+                        data_dir,
+                        &format!(
+                            "{} {} DISCARDED family=daily_objectives trader={} name=\"{}\" reason=\"no unique active daily instance\"",
+                            captured_utc,
+                            c.screen.as_str(),
+                            c.trader,
+                            format_ocr_snippet(&c.name)
+                        ),
+                    );
+                }
+                Err(e) => {
+                    append_capture_log(
+                        data_dir,
+                        &format!(
+                            "{} {} DISCARDED family=daily_objectives trader={} reason=\"{}\"",
+                            captured_utc,
+                            c.screen.as_str(),
+                            c.trader,
+                            e
+                        ),
+                    );
+                }
+            }
+        }
         let cand = QuestCandidate {
             name: c.name.clone(),
             trader: c.trader.clone(),
@@ -5327,7 +5479,7 @@ pub fn apply_task_readings_to_dir(
 
     RecognitionOutcome {
         accepted,
-        updated: any_unmapped_updated,
+        updated: any_unmapped_updated || daily_updated,
         screen,
         captured_utc,
         standings_captured_utc: None,
@@ -7002,6 +7154,7 @@ mod tests {
             trader: trader.to_string(),
             raw_ocr: name.to_string(),
             screen,
+            objectives: Vec::new(),
         }
     }
 
@@ -7097,6 +7250,36 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn v211_parse_task_objectives_keeps_objectives_drops_chrome() {
+        let body = "\
+ELIMINATION
+Eliminate 10 Scavs on Customs
+0/10
+Find 2 Salewa first aid kits
+Hand over the found items
+Rewards
+Turn in
+Some flavor text that is not an objective at all
+Survive and extract from the location
+Eliminate 10 Scavs on Customs
+";
+        let got = parse_task_objectives_text(body, "Elimination");
+        assert_eq!(
+            got,
+            vec![
+                "Eliminate 10 Scavs on Customs".to_string(),
+                "Find 2 Salewa first aid kits".to_string(),
+                "Hand over the found items".to_string(),
+                "Survive and extract from the location".to_string(),
+            ]
+        );
+        // Ratio-bearing lines count even without a known verb; junk doesn't.
+        let got2 = parse_task_objectives_text("Shoot PMCs in the leg 3 times\nStash the package at the pier\nblah", "Elimination");
+        assert_eq!(got2.len(), 2);
+        assert!(parse_task_objectives_text("", "Elimination").is_empty());
+    }
+
     fn parse_task_detail_and_tasks_list_filter_objectives_and_require_trader() {
         // Task detail prefers strip_trader over context
         let d = parse_task_detail_text("| Bronze Pocket Watch ]", Some("Therapist"), Some("Prapor"))

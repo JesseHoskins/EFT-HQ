@@ -578,5 +578,10 @@
       "trader": "Peacekeeper"
     }
   },
-  "traders": {}
+  "traders": {},
+  "daily_template_types": {
+    "6180385770bf5a029372b9aa": "Exploration",
+    "6180385770bf5a029372b9ab": "Completion",
+    "6180385770bf5a029372b9ad": "Elimination"
+  }
 }

@@ -1878,12 +1878,15 @@ function renderDailiesSection() {
         const rewards = Array.isArray(d.rewards) && d.rewards.length
           ? d.rewards.map(esc).join(", ")
           : `<span class="faint">No item rewards</span>`;
-        return `<div class="daily-row">
+        const objectives = Array.isArray(d.objectives) && d.objectives.length
+          ? `<div class="daily-objectives">${d.objectives.map((o) => `<div class="daily-objective">${esc(o)}</div>`).join("")}</div>`
+          : "";
+        return `<div class="daily-row-wrap"><div class="daily-row">
           <span class="daily-trader">${labelHtml}</span>
           <span class="daily-time num">${esc(times)}</span>
           <span class="daily-status ${statusCls}">${esc(status)}</span>
           <span class="daily-rewards">${rewards}</span>
-        </div>`;
+        </div>${objectives}</div>`;
       }).join("")}</div>`)
     : (allDone ? `<div class="daily-all-done">All dailies done</div>` : "");
   return `<div class="panel band daily-band ${dailiesOpen ? "open" : ""}">

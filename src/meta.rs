@@ -314,6 +314,8 @@ struct OverridesFile {
     #[serde(default)]
     daily_templates: Vec<String>,
     #[serde(default)]
+    daily_template_types: HashMap<String, String>,
+    #[serde(default)]
     quests: HashMap<String, QuestMeta>,
     #[serde(default)]
     traders: HashMap<String, String>,
@@ -573,6 +575,7 @@ pub struct Meta {
     traders: HashMap<String, String>,
     trader_levels_by_name: HashMap<String, Vec<TraderLevel>>,
     daily_templates: HashSet<String>,
+    daily_template_types: HashMap<String, String>,
     hideout_stations: Vec<HideoutStationMeta>,
     hideout_source: Option<String>,
     hideout_fallback: bool,
@@ -765,6 +768,12 @@ impl Meta {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
+                m.daily_template_types = f
+                    .daily_template_types
+                    .into_iter()
+                    .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                    .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+                    .collect();
             }
         }
         if let Ok(b) = std::fs::read(data_dir.join("user_overrides.json")) {
@@ -915,6 +924,13 @@ impl Meta {
 
     pub fn daily_templates(&self) -> &HashSet<String> {
         &self.daily_templates
+    }
+
+    /// Verified display type for a repeatable template (e.g. "Elimination").
+    /// Only a few templates have a verified type; most return `None` —
+    /// repeatables carry no name in any public dataset.
+    pub fn daily_template_type(&self, id: &str) -> Option<&str> {
+        self.daily_template_types.get(id).map(|s| s.as_str())
     }
 
     pub fn craft_for(&self, item_id: &str) -> Option<&CraftMeta> {

@@ -2982,6 +2982,7 @@ fn v20_capture_assisted_quest_identification_e2e() {
         trader: "Peacekeeper".to_string(),
         raw_ocr: "WINTER SIGNAL".to_string(),
         screen: ScreenKind::TaskDetail,
+        objectives: Vec::new(),
     };
     let o1 = apply_task_readings_to_dir(&data, ScreenKind::TaskDetail, &[reading1.clone()], Some("WINTER SIGNAL"), "2026-12-29T15:02:00Z", &mut confirmer);
     assert!(!o1.accepted);
@@ -3007,6 +3008,7 @@ fn v20_capture_assisted_quest_identification_e2e() {
         trader: "Peacekeeper".to_string(),
         raw_ocr: "FROZEN RELAY".to_string(),
         screen: ScreenKind::TasksList,
+        objectives: Vec::new(),
     };
     let _ = apply_task_readings_to_dir(&data, ScreenKind::TasksList, &[reading2.clone()], Some("FROZEN RELAY"), "2026-12-29T15:03:00Z", &mut confirmer);
     let o3 = apply_task_readings_to_dir(&data, ScreenKind::TasksList, &[reading2], Some("FROZEN RELAY"), "2026-12-29T15:03:02Z", &mut confirmer);
