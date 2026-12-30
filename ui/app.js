@@ -1692,6 +1692,41 @@ function renderUnidentifiedSection(idPrefix) {
             </div>`;
           }).join("");
           extraHtml = `<div class="unid-candidates">${candRows}</div>`;
+        } else if (q.inferred_proposal) {
+          const ip = q.inferred_proposal;
+          const ipQuestId = String(ip.quest_id || q.id || q.key || "");
+          const ipName = String(ip.name || "");
+          const ipTrader = String(q.trader || "");
+          const ipReason = String(ip.reason || "");
+          const isPending = pendingMappingKeys.has(ipQuestId);
+          const disabledAttr = isPending ? "disabled" : "";
+          extraHtml = `<div class="unid-proposal">
+            <div class="unid-proposal-msg">Chain inference: this looks like '<strong>${esc(ipName)}</strong>'</div>
+            <div class="unid-proposal-ocr"><span class="unid-ocr-label">why:</span> <code>${esc(ipReason)}</code></div>
+            <div class="unid-proposal-actions">
+              <button type="button" class="unid-btn-confirm" data-map-confirm data-quest-id="${esc(ipQuestId)}" data-map-name="${esc(ipName)}" data-map-trader="${esc(ipTrader)}" data-map-ocr="" ${disabledAttr}>${isPending ? "Saving…" : "Confirm"}</button>
+              <button type="button" class="unid-btn-reject" data-map-reject data-quest-id="${esc(ipQuestId)}" data-map-name="${esc(ipName)}" ${disabledAttr}>Reject</button>
+            </div>
+          </div>`;
+        } else if (Array.isArray(q.inferred_candidates) && q.inferred_candidates.length > 0) {
+          const icQuestId = String(q.id || q.key || "");
+          const isPending = pendingMappingKeys.has(icQuestId);
+          const disabledAttr = isPending ? "disabled" : "";
+          const icRows = q.inferred_candidates.map((c, idx) => {
+            const cName = String(c?.name || "");
+            const cReason = String(c?.reason || "");
+            return `<div class="unid-cand-row">
+              <div class="unid-cand-info">
+                <div class="unid-cand-head">
+                  <span class="unid-cand-name">${esc(cName)}</span>
+                  <span class="unid-cand-meta">chain inference</span>
+                </div>
+                <div class="unid-proposal-ocr"><span class="unid-ocr-label">why:</span> <code>${esc(cReason)}</code></div>
+              </div>
+              <button type="button" class="unid-btn-pick" data-map-pick-inferred data-quest-id="${esc(icQuestId)}" data-cand-idx="${idx}" data-map-name="${esc(cName)}" data-map-trader="${esc(q.trader || "")}" ${disabledAttr}>${isPending ? "Saving…" : "This is it"}</button>
+            </div>`;
+          }).join("");
+          extraHtml = `<div class="unid-candidates">${icRows}</div>`;
         }
         return `<div class="unid-entry">
           <div class="unid-row">
@@ -1766,6 +1801,22 @@ function wireUnidentifiedEvents(container) {
         c ? c.name : (btn.dataset.mapName || ""),
         c ? (c.trader || q.trader || "") : (btn.dataset.mapTrader || ""),
         c ? (c.raw_ocr || "") : (btn.dataset.mapOcr || "")
+      );
+    });
+  });
+
+  container.querySelectorAll("[data-map-pick-inferred]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const questId = btn.dataset.questId || "";
+      const idx = Number(btn.dataset.candIdx);
+      const q = unidentifiedQuests().find((x) => String(x.id || x.key || "") === questId);
+      const c = Number.isInteger(idx) && Array.isArray(q?.inferred_candidates) ? q.inferred_candidates[idx] : null;
+      confirmQuestMapping(
+        questId,
+        c ? c.name : (btn.dataset.mapName || ""),
+        q ? (q.trader || "") : (btn.dataset.mapTrader || ""),
+        ""
       );
     });
   });

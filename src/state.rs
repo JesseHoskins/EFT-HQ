@@ -1409,6 +1409,251 @@ pub fn compute_unlock_graph(meta: &Meta) -> HashMap<String, (usize, Option<Strin
     out
 }
 
+/// v2.6 identity inference: one structurally inferred candidate identity for
+/// an unidentified quest, with the chain evidence that produced it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct InferredCandidate {
+    pub quest_id: String,
+    pub name: String,
+    pub candidate_quest_id: String,
+    pub source_quest_id: String,
+    pub source_name: String,
+    pub reason: String,
+    /// True when the source quest's completion is known to precede this
+    /// quest's first start (the pickup-sequence signal). Only timed
+    /// candidates are eligible to become proposals.
+    pub timed: bool,
+}
+
+/// Infer identities for unidentified quests from the chain graph (`requires`
+/// + `next` edges, resolved exactly like `compute_unlock_graph`) plus log
+/// timing. A known quest Y is a candidate for unidentified quest U when:
+///
+/// - Y is a direct successor of a quest X the player has completed, and
+/// - Y is NOT in the player's quest list at all — never started, completed,
+///   or failed under its own id (elimination) — and
+/// - Y has a known name, and its trader matches U's trader when both known,
+///   and the (U, Y) pair was not previously rejected.
+///
+/// The reason string cites the unlock edge; when X's completion timestamp is
+/// at or before U's first start, it also cites the pickup order. A proposal
+/// is emitted ONLY under the same strict 1-and-1 discipline as capture
+/// proposals: exactly one unidentified quest for the trader AND exactly one
+/// distinct candidate name for it. Otherwise candidates are returned as an
+/// unproposed pick list. Inference never applies a mapping by itself — the
+/// UI routes confirms through the existing user-overrides confirm path.
+pub fn compute_identity_inference(
+    unidentified: &[(String, Option<String>, Option<i64>)],
+    quest_states: &HashMap<String, String>,
+    completed_ts: &HashMap<String, i64>,
+    meta: &Meta,
+    rejections: &[QuestRejection],
+) -> (
+    HashMap<String, InferredCandidate>,
+    HashMap<String, Vec<InferredCandidate>>,
+) {
+    let resolve_node = |raw: &str| -> String {
+        if parser::is_24hex(raw) {
+            raw.to_string()
+        } else if let Some(id) = meta.id_for_slug(raw) {
+            id
+        } else {
+            raw.to_string()
+        }
+    };
+
+    // Canonical names + traders per node id (overrides, then meta, then user).
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut traders: HashMap<String, String> = HashMap::new();
+    for (slug, qm) in meta.all_overrides() {
+        let node = resolve_node(slug);
+        if !qm.name.is_empty() {
+            names.insert(node.clone(), qm.name.clone());
+        }
+        if let Some(t) = &qm.trader {
+            traders.insert(node, t.clone());
+        }
+    }
+    for (qid, qm) in meta.all_quests() {
+        if !qm.name.is_empty() {
+            names.insert(qid.clone(), qm.name.clone());
+        }
+        if let Some(t) = &qm.trader {
+            traders.insert(qid.clone(), t.clone());
+        }
+    }
+    for (key, qm) in meta.all_user_overrides() {
+        let node = resolve_node(key);
+        if !qm.name.is_empty() {
+            names.insert(node.clone(), qm.name.clone());
+        }
+        if let Some(t) = &qm.trader {
+            traders.insert(node, t.clone());
+        }
+    }
+
+    // Forward adjacency (prereq -> successors), mirroring compute_unlock_graph.
+    let mut adj: HashMap<String, HashSet<String>> = HashMap::new();
+    for (qid, qm) in meta.all_quests() {
+        for req in &qm.requires {
+            let from = resolve_node(req);
+            if from != *qid {
+                adj.entry(from).or_default().insert(qid.clone());
+            }
+        }
+        if let Some(nxt) = &qm.next {
+            let to = resolve_node(nxt);
+            if to != *qid && names.contains_key(&to) {
+                adj.entry(qid.clone()).or_default().insert(to);
+            }
+        }
+    }
+    for (slug, qm) in meta.all_overrides() {
+        let node = resolve_node(slug);
+        for req in &qm.requires {
+            let from = resolve_node(req);
+            if from != node {
+                adj.entry(from).or_default().insert(node.clone());
+            }
+        }
+        if let Some(nxt) = &qm.next {
+            let to = resolve_node(nxt);
+            if to != node && names.contains_key(&to) {
+                adj.entry(node).or_default().insert(to);
+            }
+        }
+    }
+
+    // Completed quest ids in sorted order so candidate sources are stable.
+    let mut completed_sorted: Vec<&str> = quest_states
+        .iter()
+        .filter(|(_, s)| s.as_str() == "completed")
+        .map(|(k, _)| k.as_str())
+        .collect();
+    completed_sorted.sort_unstable();
+
+    // Raw candidates per unidentified quest.
+    let mut raw: HashMap<String, Vec<InferredCandidate>> = HashMap::new();
+    for (uid, utrader, started_ts) in unidentified {
+        let mut cands: Vec<InferredCandidate> = Vec::new();
+        let mut seen_names: HashSet<String> = HashSet::new();
+        for x in &completed_sorted {
+            let Some(succs) = adj.get(*x) else { continue };
+            let mut succ_sorted: Vec<&String> = succs.iter().collect();
+            succ_sorted.sort();
+            for y in succ_sorted {
+                if quest_states.contains_key(y) {
+                    continue; // elimination: already bound to a state under its own id
+                }
+                let Some(yname) = names.get(y) else { continue };
+                if yname.is_empty() {
+                    continue;
+                }
+                if let (Some(ut), Some(yt)) = (utrader, traders.get(y)) {
+                    if !ut.eq_ignore_ascii_case(yt) {
+                        continue;
+                    }
+                }
+                if is_pair_rejected(rejections, uid, yname) {
+                    continue;
+                }
+                // Causal order: a quest unlocked BY X cannot have been
+                // started before X was completed. When both timestamps are
+                // known and the start predates the completion, the edge
+                // cannot explain this pickup — skip it. (Live case: the
+                // Therapist ghost finished minutes BEFORE Supply Plans, so
+                // Supply Plans' successor Dangerous Road is not the ghost.)
+                if let (Some(cts), Some(sts)) = (completed_ts.get(*x), started_ts) {
+                    if *sts < *cts {
+                        continue;
+                    }
+                }
+                let xname = names.get(*x).cloned().unwrap_or_else(|| x.to_string());
+                let timed = match (completed_ts.get(*x), started_ts) {
+                    (Some(cts), Some(sts)) => *cts <= *sts,
+                    _ => false,
+                };
+                let reason = if timed {
+                    format!(
+                        "Unlocked by {xname}, which you completed before picking this up"
+                    )
+                } else {
+                    format!("Unlocked by {xname}, which you have completed")
+                };
+                let cand = InferredCandidate {
+                    quest_id: uid.clone(),
+                    name: yname.clone(),
+                    candidate_quest_id: y.clone(),
+                    source_quest_id: x.to_string(),
+                    source_name: xname,
+                    reason,
+                    timed,
+                };
+                // Dedupe by normalized name; a timed instance replaces an
+                // untimed one for the same name (stronger evidence wins).
+                let norm = normalize_quest_name(yname);
+                if seen_names.insert(norm.clone()) {
+                    cands.push(cand);
+                } else if cand.timed {
+                    if let Some(existing) =
+                        cands.iter_mut().find(|c| normalize_quest_name(&c.name) == norm)
+                    {
+                        if !existing.timed {
+                            *existing = cand;
+                        }
+                    }
+                }
+            }
+        }
+        cands.sort_by(|a, b| a.name.cmp(&b.name));
+        if !cands.is_empty() {
+            raw.insert(uid.clone(), cands);
+        }
+    }
+
+    // Strict 1-and-1 per trader, mirroring compute_quest_proposals.
+    let mut proposals: HashMap<String, InferredCandidate> = HashMap::new();
+    let mut lists: HashMap<String, Vec<InferredCandidate>> = HashMap::new();
+    let mut by_trader: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (uid, utrader, _) in unidentified {
+        if let Some(t) = utrader.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            by_trader
+                .entry(t.to_ascii_lowercase())
+                .or_default()
+                .push(uid.clone());
+        }
+    }
+    for uids in by_trader.values() {
+        if uids.len() == 1 {
+            let uid = &uids[0];
+            if let Some(cands) = raw.get(uid) {
+                let distinct: HashSet<String> =
+                    cands.iter().map(|c| normalize_quest_name(&c.name)).collect();
+                // Proposals require the pickup-sequence signal: without a
+                // known completion-before-start ordering, a unique frontier
+                // candidate is only a coincidence of the current frontier
+                // (real-data leave-one-out showed untimed pools mislead).
+                if distinct.len() == 1 && cands[0].timed {
+                    proposals.insert(uid.clone(), cands[0].clone());
+                    continue;
+                }
+            }
+        }
+        for uid in uids {
+            if let Some(cands) = raw.get(uid) {
+                lists.insert(uid.clone(), cands.clone());
+            }
+        }
+    }
+    // Unidentified quests without a trader keep their raw candidate lists.
+    for (uid, cands) in &raw {
+        if !proposals.contains_key(uid) && !lists.contains_key(uid) {
+            lists.insert(uid.clone(), cands.clone());
+        }
+    }
+    (proposals, lists)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct QuestProposal {
     pub quest_id: String,
@@ -2197,6 +2442,84 @@ pub fn build_snapshot_full(
         } else if let Some(cs) = candidates_by_quest.get(&key) {
             if !cs.is_empty() {
                 obj.insert("candidates".into(), json!(cs));
+            }
+        }
+    }
+
+    // v2.6 identity inference: structural candidates from the chain graph for
+    // unidentified quests that capture has not already proposed for (capture
+    // evidence outranks inference). Proposals still require a manual confirm.
+    {
+        let mut quest_states: HashMap<String, String> = HashMap::new();
+        let mut completed_ts: HashMap<String, i64> = HashMap::new();
+        for q in &quest_list {
+            let Some(id) = q
+                .get("id")
+                .and_then(|v| v.as_str())
+                .or_else(|| q.get("key").and_then(|v| v.as_str()))
+            else {
+                continue;
+            };
+            let st = q
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if st == "completed" {
+                if let Some(a) = acc.get(id) {
+                    completed_ts.insert(id.to_string(), a.log_ts);
+                }
+            }
+            quest_states.insert(id.to_string(), st);
+        }
+        let unids_inf: Vec<(String, Option<String>, Option<i64>)> = quest_list
+            .iter()
+            .filter(|q| q.get("unidentified").and_then(|v| v.as_bool()) == Some(true))
+            .filter_map(|q| {
+                let id = q
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| q.get("key").and_then(|v| v.as_str()))?
+                    .to_string();
+                let trader = q
+                    .get("trader")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let started = acc.get(&id).and_then(|a| a.first_started_ts);
+                Some((id, trader, started))
+            })
+            .collect();
+        if !unids_inf.is_empty() {
+            let (inf_proposals, inf_lists) = compute_identity_inference(
+                &unids_inf,
+                &quest_states,
+                &completed_ts,
+                meta,
+                meta.rejections(),
+            );
+            for q in quest_list.iter_mut() {
+                if q.get("unidentified").and_then(|v| v.as_bool()) != Some(true) {
+                    continue;
+                }
+                let Some(id) = q
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| q.get("key").and_then(|v| v.as_str()))
+                    .map(|s| s.to_string())
+                else {
+                    continue;
+                };
+                let obj = q.as_object_mut().unwrap();
+                if obj.contains_key("proposal") || obj.contains_key("candidates") {
+                    continue;
+                }
+                if let Some(p) = inf_proposals.get(&id) {
+                    obj.insert("inferred_proposal".into(), json!(p));
+                } else if let Some(cs) = inf_lists.get(&id) {
+                    if !cs.is_empty() {
+                        obj.insert("inferred_candidates".into(), json!(cs));
+                    }
+                }
             }
         }
     }
@@ -4041,6 +4364,176 @@ mod tests {
         assert!(!cands_by_q.contains_key(&q1));
         assert_eq!(by_q.get(&q2).unwrap().name, "Good Name");
         assert_eq!(all.len(), 1);
+    }
+
+    fn write_chain_meta(dir: &TestDir) {
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": { "5a7c2eca46aef81a7ca2145d": "Mechanic" },
+                "quests": {
+                    "111111111111111111111111": {"name": "Chain Start", "trader": "Mechanic"},
+                    "222222222222222222222222": {"name": "Chain Middle", "trader": "Mechanic", "requires": ["111111111111111111111111"]},
+                    "333333333333333333333333": {"name": "Chain End", "trader": "Mechanic", "requires": ["222222222222222222222222"]}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn identity_inference_single_candidate_proposes() {
+        let dir = TestDir::new("infer-single");
+        write_chain_meta(&dir);
+        let meta = Meta::load(&dir.0);
+        let uid = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(uid.clone(), Some("Mechanic".to_string()), Some(200))];
+        let mut states = HashMap::new();
+        states.insert("111111111111111111111111".to_string(), "completed".to_string());
+        states.insert(uid.clone(), "active".to_string());
+        let mut cts = HashMap::new();
+        cts.insert("111111111111111111111111".to_string(), 100);
+        let (props, lists) = compute_identity_inference(&unids, &states, &cts, &meta, &[]);
+        let p = props.get(&uid).expect("expected an inferred proposal");
+        assert_eq!(p.name, "Chain Middle");
+        assert_eq!(p.candidate_quest_id, "222222222222222222222222");
+        assert!(p.reason.contains("before picking this up"), "reason: {}", p.reason);
+        assert!(lists.is_empty());
+    }
+
+    #[test]
+    fn identity_inference_branch_lists_then_elimination_proposes() {
+        let dir = TestDir::new("infer-branch");
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": { "5a7c2eca46aef81a7ca2145d": "Mechanic" },
+                "quests": {
+                    "111111111111111111111111": {"name": "Chain Start", "trader": "Mechanic"},
+                    "222222222222222222222222": {"name": "Branch One", "trader": "Mechanic", "requires": ["111111111111111111111111"]},
+                    "333333333333333333333333": {"name": "Branch Two", "trader": "Mechanic", "requires": ["111111111111111111111111"]}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let uid = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(uid.clone(), Some("Mechanic".to_string()), None)];
+        let mut states = HashMap::new();
+        states.insert("111111111111111111111111".to_string(), "completed".to_string());
+        states.insert(uid.clone(), "active".to_string());
+        // Two unbound successors -> no proposal, both listed.
+        let (props, lists) = compute_identity_inference(&unids, &states, &HashMap::new(), &meta, &[]);
+        assert!(props.is_empty());
+        assert_eq!(lists.get(&uid).map(|v| v.len()), Some(2));
+        // Bind Branch One under its own id -> eliminated. A single untimed
+        // candidate still only lists: proposals need the timing signal.
+        states.insert("222222222222222222222222".to_string(), "active".to_string());
+        let (props2, lists2) = compute_identity_inference(&unids, &states, &HashMap::new(), &meta, &[]);
+        assert!(props2.is_empty());
+        assert_eq!(lists2.get(&uid).map(|v| v.len()), Some(1));
+        // With completion-before-start timing, Branch Two proposes.
+        let unids_t = vec![(uid.clone(), Some("Mechanic".to_string()), Some(200))];
+        let mut cts = HashMap::new();
+        cts.insert("111111111111111111111111".to_string(), 100);
+        let (props3, _) = compute_identity_inference(&unids_t, &states, &cts, &meta, &[]);
+        assert_eq!(props3.get(&uid).map(|p| p.name.as_str()), Some("Branch Two"));
+    }
+
+    #[test]
+    fn identity_inference_causal_order_excludes_late_unlock() {
+        // A successor cannot explain a pickup that started BEFORE its
+        // predecessor completed (the live Therapist-ghost / Supply Plans
+        // case): with both timestamps known and start < completion, the
+        // edge is skipped entirely.
+        let dir = TestDir::new("infer-causal");
+        write_chain_meta(&dir);
+        let meta = Meta::load(&dir.0);
+        let uid = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(uid.clone(), Some("Mechanic".to_string()), Some(50))];
+        let mut states = HashMap::new();
+        states.insert("111111111111111111111111".to_string(), "completed".to_string());
+        states.insert(uid.clone(), "completed".to_string());
+        let mut cts = HashMap::new();
+        cts.insert("111111111111111111111111".to_string(), 100);
+        let (props, lists) = compute_identity_inference(&unids, &states, &cts, &meta, &[]);
+        assert!(props.is_empty());
+        assert!(lists.is_empty());
+    }
+
+    #[test]
+    fn identity_inference_outside_graph_gets_nothing() {
+        let dir = TestDir::new("infer-ghost");
+        write_chain_meta(&dir);
+        let meta = Meta::load(&dir.0);
+        let uid = "6180385770bf5a029372b9ad".to_string();
+        let unids = vec![(uid.clone(), Some("Therapist".to_string()), None)];
+        let mut states = HashMap::new();
+        states.insert(uid.clone(), "completed".to_string());
+        let (props, lists) = compute_identity_inference(&unids, &states, &HashMap::new(), &meta, &[]);
+        assert!(props.is_empty());
+        assert!(lists.is_empty());
+    }
+
+    #[test]
+    fn identity_inference_rejection_suppresses() {
+        let dir = TestDir::new("infer-reject");
+        write_chain_meta(&dir);
+        let meta = Meta::load(&dir.0);
+        let uid = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(uid.clone(), Some("Mechanic".to_string()), None)];
+        let mut states = HashMap::new();
+        states.insert("111111111111111111111111".to_string(), "completed".to_string());
+        states.insert(uid.clone(), "active".to_string());
+        let rej = vec![QuestRejection {
+            quest_id: uid.clone(),
+            name: "chain-middle".into(),
+            rejected_utc: None,
+        }];
+        let (props, lists) = compute_identity_inference(&unids, &states, &HashMap::new(), &meta, &rej);
+        assert!(props.is_empty());
+        assert!(lists.is_empty());
+    }
+
+    #[test]
+    fn snapshot_inferred_proposal_attached() {
+        let dir = TestDir::new("infer-snap");
+        write_chain_meta(&dir);
+        let meta = Meta::load(&dir.0);
+        let trader_id = "5a7c2eca46aef81a7ca2145d";
+        let evs = vec![
+            Event {
+                id: "e1".into(),
+                v: 1,
+                ts: 100,
+                kind: "quest.finished".into(),
+                session: Some("s1".into()),
+                data: json!({"quest": "111111111111111111111111", "trader": trader_id}),
+            },
+            Event {
+                id: "e2".into(),
+                v: 1,
+                ts: 200,
+                kind: "quest.started".into(),
+                session: Some("s1".into()),
+                data: json!({"quest": "aaaaaaaaaaaaaaaaaaaaaaaa", "trader": trader_id}),
+            },
+        ];
+        let snap = build_snapshot(&evs, &Manual::default(), &meta, &Cursor::default());
+        let q = snap["quests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["id"] == json!("aaaaaaaaaaaaaaaaaaaaaaaa"))
+            .expect("unidentified quest present");
+        assert_eq!(q["unidentified"], json!(true));
+        assert_eq!(q["inferred_proposal"]["name"], json!("Chain Middle"));
+        assert_eq!(
+            q["inferred_proposal"]["candidate_quest_id"],
+            json!("222222222222222222222222")
+        );
     }
 
     #[test]
