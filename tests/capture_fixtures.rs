@@ -486,7 +486,7 @@ mod fixture_tests {
         use eft_hq::capture::{classify_frame, region_hash, CaptureWorkItem, CapturedFrame, ScreenKind};
         use eft_hq::recognition::{
             process_capture_item_with_all_confirmers, recognize_hideout_frame,
-            HideoutLevelConfirmer, QuestNameConfirmer, WalletConfirmer,
+            HideoutLevelConfirmer, QuestNameConfirmer, StandingsConfirmer, WalletConfirmer,
             HIDEOUT_LEVEL_NOT_CONFIRMED_REASON,
         };
         use eft_hq::state;
@@ -548,12 +548,12 @@ mod fixture_tests {
             ..h_item_1.clone()
         };
 
-        let out1 = process_capture_item_with_all_confirmers(&dir, &h_item_1, &mut wc, &mut qc, &mut hc);
+        let out1 = process_capture_item_with_all_confirmers(&dir, &h_item_1, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(!out1.accepted && !out1.updated);
         assert_eq!(out1.reason.as_deref(), Some(HIDEOUT_LEVEL_NOT_CONFIRMED_REASON));
         assert!(state::load_manual(&dir).hideout_levels.is_empty());
 
-        let out2 = process_capture_item_with_all_confirmers(&dir, &h_item_2, &mut wc, &mut qc, &mut hc);
+        let out2 = process_capture_item_with_all_confirmers(&dir, &h_item_2, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(out2.accepted && out2.updated);
         let manual_after_h = state::load_manual(&dir);
         assert_eq!(manual_after_h.hideout_levels.get("Heating").map(|s| s.level), Some(2));
@@ -573,9 +573,9 @@ mod fixture_tests {
             captured_utc: "2026-12-29T06:10:06Z".into(),
             ..m_item_1.clone()
         };
-        let mout1 = process_capture_item_with_all_confirmers(&dir, &m_item_1, &mut wc, &mut qc, &mut hc);
+        let mout1 = process_capture_item_with_all_confirmers(&dir, &m_item_1, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(!mout1.accepted && !mout1.updated);
-        let mout2 = process_capture_item_with_all_confirmers(&dir, &m_item_2, &mut wc, &mut qc, &mut hc);
+        let mout2 = process_capture_item_with_all_confirmers(&dir, &m_item_2, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(mout2.accepted && mout2.updated);
 
         let manual_after_m = state::load_manual(&dir);
@@ -622,7 +622,7 @@ mod fixture_tests {
         };
         use eft_hq::recognition::{
             process_capture_item_with_all_confirmers, recognize_hideout_frame_full,
-            HideoutLevelConfirmer, QuestNameConfirmer, WalletConfirmer,
+            HideoutLevelConfirmer, QuestNameConfirmer, StandingsConfirmer, WalletConfirmer,
             HIDEOUT_STATUS_LOCKED, HIDEOUT_STATUS_READY_TO_UPGRADE,
         };
         use eft_hq::state;
@@ -682,9 +682,9 @@ mod fixture_tests {
             captured_utc: "2026-12-29T20:16:02Z".into(),
             ..item1.clone()
         };
-        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc);
+        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(!o1.accepted && !o1.updated);
-        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc);
+        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(o2.accepted && o2.updated);
         let manual = state::load_manual(&dir);
         assert!(manual.hideout_levels.is_empty());
@@ -709,7 +709,7 @@ mod fixture_tests {
         use eft_hq::recognition::{
             process_capture_item_with_all_confirmers, recognize_hideout_detail_panel,
             recognize_hideout_frame_full, HideoutLevelConfirmer, QuestNameConfirmer,
-            WalletConfirmer,
+            StandingsConfirmer, WalletConfirmer,
         };
         use eft_hq::state;
 
@@ -788,9 +788,9 @@ mod fixture_tests {
             captured_utc: "2026-12-29T23:40:02Z".into(),
             ..item1.clone()
         };
-        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc);
+        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(!o1.accepted && !o1.updated);
-        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc);
+        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(o2.accepted && o2.updated);
         let manual = state::load_manual(&dir);
         assert_eq!(
@@ -1098,7 +1098,7 @@ mod fixture_tests {
         };
         use eft_hq::recognition::{
             process_capture_item_with_all_confirmers, recognize_character_frame,
-            HideoutLevelConfirmer, QuestNameConfirmer, WalletConfirmer,
+            HideoutLevelConfirmer, QuestNameConfirmer, StandingsConfirmer, WalletConfirmer,
         };
         use eft_hq::state::{self, Manual, Wallet};
 
@@ -1180,7 +1180,11 @@ mod fixture_tests {
             region_hash: region_hash(&sframe, ScreenKind::Character),
             captured_utc: "2026-12-29T23:50:00Z".into(),
         };
-        let out = process_capture_item_with_all_confirmers(&dir, &item, &mut wc, &mut qc, &mut hc);
+        // v2.10: a changed level needs two agreeing reads — the first frame is
+        // held, the identical second frame confirms and writes.
+        let out1 = process_capture_item_with_all_confirmers(&dir, &item, &mut wc, &mut qc, &mut hc, &mut sconf);
+        assert!(!out1.accepted && !out1.updated);
+        let out = process_capture_item_with_all_confirmers(&dir, &item, &mut wc, &mut qc, &mut hc, &mut sconf);
         assert!(out.accepted && out.updated);
         assert_eq!(out.level, Some(21));
 
