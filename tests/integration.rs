@@ -222,11 +222,30 @@ fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String
         method, path, body.len(), body
     );
     s.write_all(req.as_bytes()).unwrap();
-    let mut raw = String::new();
-    s.read_to_string(&mut raw).unwrap();
-    let status: u16 = raw.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let body_out = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
-    (status, body_out)
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..sep]);
+    let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body_bytes = &raw[sep + 4..];
+    let decoded = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        let mut out = Vec::new();
+        let mut cur = body_bytes;
+        while let Some(pos) = cur.windows(2).position(|w| w == b"\r\n") {
+            let len_str = std::str::from_utf8(&cur[..pos]).unwrap().trim();
+            let len = usize::from_str_radix(len_str, 16).unwrap();
+            if len == 0 {
+                break;
+            }
+            cur = &cur[pos + 2..];
+            out.extend_from_slice(&cur[..len]);
+            cur = &cur[len + 2..];
+        }
+        out
+    } else {
+        body_bytes.to_vec()
+    };
+    (status, String::from_utf8_lossy(&decoded).into_owned())
 }
 
 struct KillOnDrop(Child);
@@ -552,7 +571,9 @@ fn high5_network_parser_counts_unrecognized_headers() {
     assert_eq!(out.events.len(), 2);
     assert_eq!(out.events[0].kind, "net.connect");
     assert_eq!(out.events[1].kind, "net.disconnect");
-    assert_eq!(out.parse_errors, 3);
+    // Malformed header + other-channel = 2 genuine parse errors; Heartbeat ok = 1 unrecognized line.
+    assert_eq!(out.parse_errors, 2);
+    assert_eq!(out.unrecognized_lines, 1);
 }
 
 #[test]
@@ -951,17 +972,16 @@ fn dispatch_blocked_excluded_from_map_runnable_counts() {
     let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
     let maps = snap["maps"].as_array().unwrap();
     assert_eq!(maps.len(), 2);
-    assert_eq!(maps[0]["map"], "Woods");
+    // WS6: active quests are NEVER counted as blocked even when manual tstate == "blocked".
+    // Customs has 2 runnable (unlock_sum=3) so it ranks ahead of Woods (2 runnable, unlock_sum=0).
+    assert_eq!(maps[0]["map"], "Customs");
     assert_eq!(maps[0]["runnable"], 2);
     assert_eq!(maps[0]["blocked"], 0);
-    assert_eq!(maps[1]["map"], "Customs");
-    assert_eq!(maps[1]["runnable"], 1);
-    assert_eq!(maps[1]["blocked"], 1);
-    // Blocked quest's unlock weight (2) must NOT inflate Customs' unlock_sum/unlock_max.
-    assert_eq!(maps[1]["unlock_sum"], 1);
-    assert_eq!(maps[1]["unlock_max"], 1);
+    assert_eq!(maps[1]["map"], "Woods");
+    assert_eq!(maps[1]["runnable"], 2);
+    assert_eq!(maps[1]["blocked"], 0);
 
-    // Blocked quest still appears in quests[] with tstate == "blocked".
+    // Active quest still preserves its note/tstate metadata without blocked_kind.
     let cblock = snap["quests"]
         .as_array()
         .unwrap()
@@ -969,6 +989,7 @@ fn dispatch_blocked_excluded_from_map_runnable_counts() {
         .find(|q| q["key"] == "cccccccccccccccccccccccc")
         .unwrap();
     assert_eq!(cblock["tstate"], "blocked");
+    assert!(cblock.get("blocked_kind").is_none());
 }
 
 #[test]
@@ -1093,19 +1114,23 @@ fn v11_a1_notifications_summary_and_parse_errors_by_kind_and_sandbox_start() {
                2099-02-01 10:02:10.000|1.4.0.0.1|Info|application|GameStarted:1.0 real:2.0\n";
     fs::write(session.join("application_000.log"), app).unwrap();
 
-    // One deliberate bad line in network-connection must surface under parse_errors_by_kind["network"].
-    let net = "2099-02-01 10:02:00.000|1.4.0.0.1|Info|network-connection|Unexpected line\n";
+    // One deliberate channel error surfaces under parse_errors_by_kind["network"];
+    // an unknown network-connection line is informational unrecognized_lines.
+    let net = "2099-02-01 10:02:00.000|1.4.0.0.1|Info|network-connection|Unexpected line\n\
+               2099-02-01 10:02:01.000|1.4.0.0.1|Info|other-channel|Invalid channel\n";
     fs::write(session.join("network-connection_000.log"), net).unwrap();
 
     let report = run_digest(&cfg(&logs, &data)).unwrap();
     assert_eq!(report.parse_errors, 1);
     assert_eq!(report.parse_errors_by_kind.get("network").copied(), Some(1));
+    assert_eq!(report.unrecognized_lines, 1);
     assert!(report.parse_errors_by_kind.get("notifications").is_none());
     assert!(report.parse_errors_by_kind.get("application").is_none());
 
     let snap: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
     assert_eq!(snap["health"]["parse_errors"], 1);
     assert_eq!(snap["health"]["parse_errors_by_kind"]["network"], 1);
+    assert_eq!(snap["health"]["unrecognized_lines"], 1);
     assert_eq!(snap["raids"][0]["map"], "Ground Zero");
 }
 
@@ -1849,13 +1874,36 @@ fn v13_time_gated_unmapped_seasonal_and_blocked_split() {
     assert_eq!(timed["time_gated"], true);
     assert_eq!(timed["leverage"], 12.0);
 
-    // soft vs hard blocked
+    // WS6: active quests NEVER emit blocked_kind regardless of tstate or min_level.
     let soft = qs.iter().find(|q| q["name"] == "Key Gated").unwrap();
-    assert_eq!(soft["blocked_kind"], "soft");
-    assert_eq!(soft["blocked_keys"], json!(["Dorm room 206 key"]));
+    assert_eq!(soft["state"], "active");
+    assert!(soft.get("blocked_kind").is_none());
+    assert!(soft.get("blocked_keys").is_none());
 
     let hard = qs.iter().find(|q| q["name"] == "Level Gated").unwrap();
-    assert_eq!(hard["blocked_kind"], "hard");
+    assert_eq!(hard["state"], "active");
+    assert!(hard.get("blocked_kind").is_none());
+
+    // classify_blocked still classifies not-yet-started quests as soft/hard.
+    let (bk_soft, bkeys) = eft_hq::scoring::classify_blocked(
+        16,
+        None,
+        &[],
+        &std::collections::HashMap::new(),
+        Some("blocked"),
+        &["Dorm room 206 key".to_string()],
+    );
+    assert_eq!(bk_soft, Some("soft"));
+    assert_eq!(bkeys, vec!["Dorm room 206 key"]);
+    let (bk_hard, _) = eft_hq::scoring::classify_blocked(
+        16,
+        Some(30),
+        &[],
+        &std::collections::HashMap::new(),
+        None,
+        &[],
+    );
+    assert_eq!(bk_hard, Some("hard"));
 
     // no anchor fallback text
     let fan = qs.iter().find(|q| q["name"] == "No Anchor Fan").unwrap();
@@ -3177,10 +3225,17 @@ fn v21_hideout_e2e_patch_update_safety_and_item_check() {
     ).unwrap();
     run_digest(&cfg(&logs, &data)).unwrap();
 
-    // 1. Empty manual.json -> empty hideout computation (never invents levels).
+    // 1. Empty manual.json -> full canonical roster spine (Not built + Lv.1 reqs), never invents levels.
     let snap0: Value = serde_json::from_slice(&fs::read(data.join("snapshot.json")).unwrap()).unwrap();
     assert_eq!(snap0["hideout"]["has_captured_levels"], false);
-    assert_eq!(snap0["hideout"]["stations"].as_array().unwrap().len(), 0);
+    assert_eq!(snap0["hideout"]["total_stations"], 2);
+    assert_eq!(snap0["hideout"]["built_count"], 0);
+    let sts0 = snap0["hideout"]["stations"].as_array().unwrap();
+    assert_eq!(sts0.len(), 2);
+    assert_eq!(sts0[0]["name"], "Heating");
+    assert!(sts0[0]["level"].is_null());
+    assert_eq!(sts0[0]["state_label"], "Not built");
+    assert_eq!(sts0[0]["next_level"], 1);
     assert_eq!(snap0["hideout_fallback"], true);
     assert_eq!(snap0["hideout_source"], "regular");
 
@@ -3217,8 +3272,9 @@ fn v21_hideout_e2e_patch_update_safety_and_item_check() {
     assert_eq!(st, 200, "patch Heating failed: {}", body);
     let snap1: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(snap1["hideout"]["has_captured_levels"], true);
+    assert_eq!(snap1["hideout"]["built_count"], 1);
     let sts1 = snap1["hideout"]["stations"].as_array().unwrap();
-    assert_eq!(sts1.len(), 1);
+    assert_eq!(sts1.len(), 2);
     assert_eq!(sts1[0]["name"], "Heating");
     assert_eq!(sts1[0]["level"], 1);
     assert_eq!(sts1[0]["next_level"], 2);
@@ -3558,4 +3614,57 @@ fn server_logs_endpoints_and_persistence() {
 
     let (sh_st, _) = http(port, "POST", "/api/shutdown", None);
     assert_eq!(sh_st, 200);
+}
+
+#[test]
+fn ws5d_maps_meta_has_zero_cyrillic() {
+    let raw = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("data/maps-meta.json")).unwrap();
+    let has_cyrillic = raw.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    assert!(!has_cyrillic, "data/maps-meta.json must contain zero Cyrillic characters");
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let ic_labels = parsed["maps"]["interchange"]["labels"].as_array().unwrap();
+    assert_eq!(ic_labels[51]["text"], "Tarzdrav");
+    assert_eq!(ic_labels[52]["text"], "Mebel MK");
+    assert_eq!(ic_labels[60]["text"], "Pushkin");
+    assert_eq!(ic_labels[66]["text"], "History Museum");
+    assert_eq!(ic_labels[68]["text"], "Closed for Renovation");
+    assert_eq!(ic_labels[69]["text"], "Na-Svyazi");
+    assert_eq!(ic_labels[70]["text"], "Opening Soon");
+    assert_eq!(ic_labels[72]["text"], "Pharmacy");
+    let res_labels = parsed["maps"]["reserve"]["labels"].as_array().unwrap();
+    assert_eq!(res_labels[14]["text"], "D - Warehouse Bunkers");
+}
+
+#[test]
+fn ws3_ws4_real_dataset_27_hideout_stations_loot_and_snapshot_cap() {
+    use eft_hq::meta::Meta;
+    use eft_hq::state::{build_snapshot, Cursor, Manual};
+
+    let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+    let meta = Meta::load(&data_dir);
+    assert_eq!(meta.hideout_stations().len(), 27, "expected canonical 27 hideout stations");
+
+    let snap = build_snapshot(&[], &Manual::default(), &meta, &Cursor::default());
+    let bytes = serde_json::to_vec(&snap).unwrap();
+    assert!(bytes.len() <= 512_000, "snapshot exceeded 512 KB cap: {} bytes", bytes.len());
+
+    assert_eq!(snap["hideout"]["total_stations"], 27);
+    assert_eq!(snap["hideout"]["built_count"], 0);
+    assert_eq!(snap["hideout"]["stations"].as_array().unwrap().len(), 27);
+    assert_eq!(snap["health"]["parse_errors"], 0);
+    assert_eq!(snap["health"]["unrecognized_lines"], 0);
+
+    let best_trader = snap["loot"]["best_trader"].as_array().unwrap();
+    let best_flea = snap["loot"]["best_flea"].as_array().unwrap();
+    assert!(best_trader.len() >= 20, "expected trader loot rankings");
+    assert!(best_flea.len() >= 20, "expected flea loot rankings");
+    assert_eq!(snap["loot"]["flea_label"], "PRE-OPENING MARKET DATA");
+    assert_eq!(snap["loot"]["flea_open"], false);
+    for w in best_trader.windows(2) {
+        assert!(w[0]["price_per_slot"].as_i64().unwrap() >= w[1]["price_per_slot"].as_i64().unwrap());
+    }
+    for w in best_flea.windows(2) {
+        assert!(w[0]["price_per_slot"].as_i64().unwrap() >= w[1]["price_per_slot"].as_i64().unwrap());
+    }
+    assert!(snap["coming_up"].as_array().unwrap().len() >= 10, "expected Coming Up future needs");
 }

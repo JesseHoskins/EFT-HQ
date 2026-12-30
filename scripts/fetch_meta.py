@@ -36,8 +36,26 @@ def main():
         traders_en = fetch("traders_en", required=False)
         maps = fetch("maps")["maps"]
         maps_en = fetch("maps_en", required=False)
-        items = fetch("items")["items"]
+        items_payload = fetch("items")
+        items = items_payload["items"]
+        item_categories = items_payload.get("itemCategories") or {}
+        flea_cfg = items_payload.get("fleaMarket") or {}
         items_en = fetch("items_en", required=False)
+        prices_raw = fetch("prices", required=False)
+        prices_source = "pvp-season"
+        pvp_rub_count = sum(
+            1 for v in (prices_raw.get("prices") or {}).values()
+            if isinstance(v, dict) and isinstance(v.get("RUB"), dict)
+            and ((v["RUB"].get("avg24hPrice") or 0) > 0 or (v["RUB"].get("lastLowPrice") or 0) > 0)
+        )
+        regular_flea_cfg = {}
+        if pvp_rub_count < 50:
+            fb_prices = fetch("prices", required=False, base="https://json.tarkov.dev/regular")
+            if fb_prices.get("prices"):
+                prices_raw = fb_prices
+                prices_source = "regular"
+            fb_items = fetch("items", required=False, base="https://json.tarkov.dev/regular")
+            regular_flea_cfg = fb_items.get("fleaMarket") or {}
         crafts_raw = fetch("crafts")
         hideout = fetch("hideout", required=False)
         hideout_source = "pvp-season" if hideout else None
@@ -87,18 +105,50 @@ def main():
     }
 
     def build_quest(qid, t, t_en, src_label):
-        objectives, fir_items = [], []
+        objectives, fir_items, required_items, quest_items = [], [], [], []
+        seen_req = set()
+        seen_qi = set()
         for o in t.get("objectives", []):
             desc = t_en.get(o.get("description", ""), "")
             otype = o.get("type", "")
+            optional = bool(o.get("optional"))
+            cnt = int(o.get("count") or 1)
+            fir = bool(o.get("foundInRaid"))
             its = o.get("items") or ([o["item"]] if o.get("item") else [])
             names = [item_name(x) for x in its if item_name(x)]
+            if its and otype != "sellItem" and len(its) <= 5:
+                for iid in its:
+                    iname = item_name(iid)
+                    if not iname:
+                        continue
+                    req_key = (iid, otype, fir, optional)
+                    if req_key not in seen_req:
+                        seen_req.add(req_key)
+                        required_items.append({
+                            "item": iid,
+                            "name": iname,
+                            "count": cnt,
+                            "fir": fir,
+                            "kind": otype or "item",
+                            "optional": optional,
+                        })
+            qitem_id = o.get("questItem")
+            if isinstance(qitem_id, str) and qitem_id:
+                q_label = items_en.get(qitem_id) or item_name(qitem_id) or (desc[:80] if desc else qitem_id)
+                if (qitem_id, otype) not in seen_qi:
+                    seen_qi.add((qitem_id, otype))
+                    quest_items.append({
+                        "item": qitem_id,
+                        "name": q_label,
+                        "count": cnt,
+                        "kind": otype or "questItem",
+                    })
             if otype in ("findItem", "giveItem") and names:
-                line = f"{'Find' if otype == 'findItem' else 'Hand over'} {' or '.join(names)} x{o.get('count') or 1}"
-                if o.get("foundInRaid"):
+                line = f"{'Find' if otype == 'findItem' else 'Hand over'} {' or '.join(names)} x{cnt}"
+                if fir:
                     line += " (FiR)"
-                if o.get("foundInRaid") and len(its) == 1:
-                    fir_items.append({"item": its[0], "name": names[0], "count": o.get("count") or 1})
+                if fir and len(its) == 1:
+                    fir_items.append({"item": its[0], "name": names[0], "count": cnt})
             elif desc:
                 line = desc
             elif names:
@@ -112,11 +162,18 @@ def main():
                     line = (cut if cut else line[:240]) + "…"
                 objectives.append(line)
         keys = []
+        key_items = []
+        seen_keys = set()
         for nk in t.get("neededKeys") or []:
             for k in (nk.get("keys") or []) if isinstance(nk, dict) else []:
                 kid = k.get("id") if isinstance(k, dict) else k
                 if kid in items:
-                    keys.append(item_name(kid))
+                    kn = item_name(kid)
+                    keys.append(kn)
+                    if kid not in seen_keys:
+                        seen_keys.add(kid)
+                        key_items.append({"item": kid, "name": kn})
+        key_items.sort(key=lambda x: x["name"].lower())
         fr = t.get("finishRewards") or {}
         rep_rewards = []
         for ts in fr.get("traderStanding") or []:
@@ -167,6 +224,9 @@ def main():
             "lightkeeper_required": bool(t.get("lightkeeperRequired")),
             "objectives": objectives[:6],
             "fir_items": fir_items,
+            "required_items": required_items,
+            "quest_items": quest_items,
+            "key_items": key_items,
             "keys": sorted(set(keys)),
             "requires": [r.get("task") for r in t.get("taskRequirements") or [] if r.get("task")],
             "rep_rewards": rep_rewards,
@@ -307,6 +367,7 @@ def main():
                 })
             levels_out.append({
                 "level": lv_num,
+                "construction_time": int(lv.get("constructionTime") or 0),
                 "items": items_req,
                 "trader_requirements": trader_reqs,
                 "skill_requirements": skill_reqs,
@@ -320,11 +381,142 @@ def main():
             "levels": levels_out,
         }
 
-    meta = {"version": 2,
+    # Build item_market: best trader sell price (RUB traders) and flea market price per slot.
+    # Expand category ancestry once so buyAllowed / buyProhibited match accurately.
+    cat_ancestors = {}
+    for cid in item_categories:
+        seen_c = set()
+        cur = cid
+        while cur and cur not in seen_c:
+            seen_c.add(cur)
+            cobj = item_categories.get(cur)
+            cur = cobj.get("parent") if isinstance(cobj, dict) else None
+        cat_ancestors[cid] = seen_c
+
+    rub_traders = []
+    for tid, t in traders.items():
+        if t.get("currency") != "RUB":
+            continue
+        lvls = t.get("levels") or []
+        if not lvls:
+            continue
+        pay_rate = float(lvls[0].get("payRate") or 0.0)
+        if pay_rate <= 0.01:
+            continue
+        ba = t.get("buyAllowed") or {}
+        bp = t.get("buyProhibited") or {}
+        rub_traders.append({
+            "name": trader_name(tid) or tid,
+            "pay_rate": pay_rate,
+            "allow_items": set(ba.get("items") or []),
+            "allow_cats": set(ba.get("category") or []),
+            "deny_items": set(bp.get("items") or []),
+            "deny_cats": set(bp.get("category") or []),
+        })
+    rub_traders.sort(key=lambda x: (-x["pay_rate"], x["name"]))
+
+    prices_map = prices_raw.get("prices") or {}
+    item_market = {}
+    for iid, it in items.items():
+        if iid in CURRENCY_IDS:
+            continue
+        types = it.get("types") or []
+        if "preset" in types:
+            continue
+        w = max(1, int(it.get("width") or 1))
+        h = max(1, int(it.get("height") or 1))
+        slots = max(1, w * h)
+        base_price = int(it.get("basePrice") or 0)
+        no_flea = "noFlea" in types
+
+        all_cats = set()
+        for cid in (it.get("categories") or []):
+            all_cats.update(cat_ancestors.get(cid, {cid}))
+
+        best_trader = None
+        best_trader_price = 0
+        best_trader_rate = 0.0
+        if base_price > 0:
+            for tr in rub_traders:
+                if iid in tr["deny_items"] or (all_cats & tr["deny_cats"]):
+                    continue
+                if iid in tr["allow_items"] or (all_cats & tr["allow_cats"]):
+                    val = int(round(base_price * tr["pay_rate"]))
+                    if val > best_trader_price:
+                        best_trader_price = val
+                        best_trader = tr["name"]
+                        best_trader_rate = tr["pay_rate"]
+
+        flea_price = 0
+        flea_low = 0
+        flea_high = 0
+        flea_offers = 0
+        flea_chg = None
+        if not no_flea:
+            pentry = prices_map.get(iid) or {}
+            rub_p = pentry.get("RUB") if isinstance(pentry, dict) else None
+            if isinstance(rub_p, dict):
+                avg = int(rub_p.get("avg24hPrice") or 0)
+                last_low = int(rub_p.get("lastLowPrice") or 0)
+                flea_price = avg if avg > 0 else last_low
+                flea_low = int(rub_p.get("low24hPrice") or last_low or 0)
+                flea_high = int(rub_p.get("high24hPrice") or 0)
+                flea_offers = int(rub_p.get("lastOfferCount") or 0)
+                chg = rub_p.get("changeLast48hPercent")
+                if isinstance(chg, (int, float)):
+                    flea_chg = round(float(chg), 1)
+
+        if best_trader_price <= 0 and flea_price <= 0:
+            continue
+
+        entry = {
+            "w": w,
+            "h": h,
+            "s": slots,
+        }
+        if no_flea:
+            entry["nf"] = True
+        if best_trader_price > 0 and best_trader:
+            entry["t"] = best_trader
+            entry["tp"] = best_trader_price
+            entry["tps"] = int(round(best_trader_price / slots))
+            entry["tr"] = round(best_trader_rate, 2)
+        if flea_price > 0:
+            entry["fp"] = flea_price
+            entry["fps"] = int(round(flea_price / slots))
+            if flea_low > 0:
+                entry["fl"] = flea_low
+            if flea_high > 0:
+                entry["fh"] = flea_high
+            if flea_offers > 0:
+                entry["fo"] = flea_offers
+            if flea_chg is not None:
+                entry["fc"] = flea_chg
+        item_market[iid] = entry
+
+    effective_min_level = int(
+        (regular_flea_cfg.get("minPlayerLevel") if prices_source == "regular" else None)
+        or flea_cfg.get("minPlayerLevel")
+        or 15
+    )
+    if effective_min_level < 1:
+        effective_min_level = 15
+    flea_meta = {
+        "source": prices_source,
+        "min_level": effective_min_level,
+        "enabled": bool(flea_cfg.get("enabled", True)),
+        "allowed_currencies": flea_cfg.get("allowedCurrencies") or [],
+        "pvp_season_rub_count": pvp_rub_count,
+        "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+    meta = {"version": 3,
             "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "quests": quests,
             "items": {iid: item_name(iid) for iid in items},
             "item_icons": item_icons,
+            "item_market": item_market,
+            "flea_meta": flea_meta,
             "traders": {tid: trader_name(tid) for tid in traders},
             "trader_levels": trader_levels,
             "crafts": crafts,
@@ -338,7 +530,7 @@ def main():
     hs_label = hideout_source or "none"
     if hideout_fallback:
         hs_label += " [fallback]"
-    print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(crafts)} crafts, {len(hideout_stations)} hideout stations ({hs_label})")
+    print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(item_market)} priced items (flea={prices_source}), {len(crafts)} crafts, {len(hideout_stations)} hideout stations ({hs_label})")
     return 0
 
 

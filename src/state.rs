@@ -207,7 +207,7 @@ pub struct SessionCursor {
     pub seen_short_ids: Vec<String>,
 }
 
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Cursor {
@@ -219,6 +219,10 @@ pub struct Cursor {
     pub parse_errors_by_kind: BTreeMap<String, u64>,
     #[serde(default)]
     pub parse_error_details: Vec<ParseErrorDetail>,
+    #[serde(default)]
+    pub unrecognized_lines: u64,
+    #[serde(default)]
+    pub unrecognized_line_details: Vec<ParseErrorDetail>,
     pub level_max: i64,
     #[serde(default)]
     pub parser_version: u32,
@@ -226,6 +230,41 @@ pub struct Cursor {
     pub daily_templates_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_digest_utc: Option<String>,
+}
+
+/// Migrate legacy `unknown_network_line` entries out of `parse_errors` so upgrading
+/// an existing cursor immediately clears benign Rejected-packets noise and moves
+/// remaining unknown network lines to informational `unrecognized_lines`.
+pub fn migrate_cursor_parse_errors(cursor: &mut Cursor) -> bool {
+    let mut changed = false;
+    let mut kept: Vec<ParseErrorDetail> = Vec::with_capacity(cursor.parse_error_details.len());
+    for mut d in cursor.parse_error_details.drain(..) {
+        if d.kind == "network" && d.reason == "unknown_network_line" {
+            changed = true;
+            let cnt = d.count;
+            cursor.parse_errors = cursor.parse_errors.saturating_sub(cnt);
+            if let Some(kc) = cursor.parse_errors_by_kind.get_mut("network") {
+                *kc = kc.saturating_sub(cnt);
+                if *kc == 0 {
+                    cursor.parse_errors_by_kind.remove("network");
+                }
+            }
+            let is_rejected_packets = d
+                .template
+                .as_deref()
+                .map(|t| t == "Rejected packets" || t == "Rejected packet")
+                .unwrap_or(false);
+            if !is_rejected_packets {
+                d.reason = "unrecognized_network_line".to_string();
+                cursor.unrecognized_lines = cursor.unrecognized_lines.saturating_add(cnt);
+                parser::record_error_detail(&mut cursor.unrecognized_line_details, d);
+            }
+        } else {
+            kept.push(d);
+        }
+    }
+    cursor.parse_error_details = kept;
+    changed
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -281,7 +320,9 @@ fn read_json_with_warning<T: for<'de> Deserialize<'de> + Default>(path: &Path) -
 }
 
 pub fn load_cursor_with_warning(data_dir: &Path) -> (Cursor, Option<String>) {
-    read_json_with_warning(&data_dir.join("cursor.json"))
+    let (mut c, w) = read_json_with_warning::<Cursor>(&data_dir.join("cursor.json"));
+    migrate_cursor_parse_errors(&mut c);
+    (c, w)
 }
 
 pub fn load_cursor(data_dir: &Path) -> Cursor {
@@ -574,20 +615,91 @@ const CURRENCY_IDS: &[&str] = &[
     "569668774bdc2da2298b4568", // Euros
 ];
 
+fn build_level_reqs(
+    smeta: &crate::meta::HideoutStationMeta,
+    lmeta: &crate::meta::HideoutLevelMeta,
+    meta: &Meta,
+) -> (Vec<Value>, Vec<String>, i64) {
+    let mut items: Vec<Value> = Vec::new();
+    let mut prerequisites: Vec<String> = Vec::new();
+    for ir in &lmeta.items {
+        let icon = meta
+            .item_icon(&ir.item)
+            .or_else(|| meta.item_icon_by_name(&ir.name));
+        items.push(json!({
+            "item": ir.item,
+            "name": ir.name,
+            "count": ir.count,
+            "icon": icon,
+            "fir": ir.fir,
+        }));
+    }
+    for tr in &lmeta.trader_requirements {
+        let note = if !tr.note.trim().is_empty() {
+            tr.note.clone()
+        } else {
+            format!("{} LL{}", tr.trader, tr.level)
+        };
+        prerequisites.push(note);
+    }
+    for sk in &lmeta.skill_requirements {
+        let note = if !sk.note.trim().is_empty() {
+            sk.note.clone()
+        } else {
+            format!("{} Lv. {}", sk.skill, sk.level)
+        };
+        prerequisites.push(note);
+    }
+    for sr in &lmeta.station_requirements {
+        if sr.station.eq_ignore_ascii_case(&smeta.name)
+            || (!smeta.normalized_name.is_empty()
+                && sr.station.eq_ignore_ascii_case(&smeta.normalized_name))
+            || sr.station == smeta.id
+        {
+            continue;
+        }
+        let note = if !sr.note.trim().is_empty() {
+            sr.note.clone()
+        } else {
+            format!("{} Lv. {}", sr.station, sr.level)
+        };
+        prerequisites.push(note);
+    }
+    (items, prerequisites, lmeta.construction_time)
+}
+
+fn build_all_levels_json(smeta: &crate::meta::HideoutStationMeta, meta: &Meta) -> Vec<Value> {
+    smeta
+        .levels
+        .iter()
+        .map(|l| {
+            let (items, prerequisites, construction_time) = build_level_reqs(smeta, l, meta);
+            json!({
+                "level": l.level,
+                "construction_time": construction_time,
+                "items": items,
+                "prerequisites": prerequisites,
+                "trader_requirements": l.trader_requirements,
+                "skill_requirements": l.skill_requirements,
+                "station_requirements": l.station_requirements,
+            })
+        })
+        .collect()
+}
+
 pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
     let source = meta.hideout_source();
     let fallback = meta.hideout_fallback();
     let has_levels = !manual.hideout_levels.is_empty();
     let has_statuses = !manual.hideout_statuses.is_empty();
-    if !has_levels && !has_statuses {
-        return json!({
-            "has_captured_levels": false,
-            "has_captured_statuses": false,
-            "source": source,
-            "fallback": fallback,
-            "captured_utc": Value::Null,
-            "stations": []
-        });
+
+    let mut level_by_lower: HashMap<String, &HideoutStationState> = HashMap::new();
+    for (k, st) in &manual.hideout_levels {
+        let canon = meta
+            .find_hideout_station(k)
+            .map(|m| m.name.to_ascii_lowercase())
+            .unwrap_or_else(|| k.to_ascii_lowercase());
+        level_by_lower.insert(canon, st);
     }
 
     let mut status_by_lower: HashMap<String, &HideoutStationStatus> = HashMap::new();
@@ -601,117 +713,111 @@ pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
 
     let mut stations: Vec<Value> = Vec::new();
     let mut seen_lower: HashSet<String> = HashSet::new();
+    let mut built_count = 0usize;
 
-    for (key, st) in &manual.hideout_levels {
-        let Some(smeta) = meta.find_hideout_station(key) else {
-            continue;
-        };
+    // Canonical roster spine: always emit every station from hideout metadata (27 in Tarkov).
+    for smeta in meta.hideout_stations() {
         let lower = smeta.name.to_ascii_lowercase();
         seen_lower.insert(lower.clone());
+        let level_opt = level_by_lower.get(&lower).copied();
         let status_opt = status_by_lower.get(&lower).copied();
 
         let max_level = smeta.levels.iter().map(|l| l.level).max().unwrap_or(0);
-        let next_level = if st.level >= max_level {
-            None
-        } else {
-            Some(st.level + 1)
-        };
-        let maxed = next_level.is_none();
-
-        let mut items: Vec<Value> = Vec::new();
-        let mut prerequisites: Vec<String> = Vec::new();
-        if let Some(nl) = next_level {
-            if let Some(lmeta) = smeta.levels.iter().find(|l| l.level == nl) {
-                for ir in &lmeta.items {
-                    let icon = meta
-                        .item_icon(&ir.item)
-                        .or_else(|| meta.item_icon_by_name(&ir.name));
-                    items.push(json!({
-                        "item": ir.item,
-                        "name": ir.name,
-                        "count": ir.count,
-                        "icon": icon,
-                        "fir": ir.fir,
-                    }));
+        let (level_val, built, next_level, maxed, state_label) = match level_opt {
+            Some(st) => {
+                let nl = if st.level >= max_level {
+                    None
+                } else {
+                    Some(st.level + 1)
+                };
+                let mx = nl.is_none() && max_level > 0;
+                let is_built = st.level > 0;
+                if is_built {
+                    built_count += 1;
                 }
-                for tr in &lmeta.trader_requirements {
-                    let note = if !tr.note.trim().is_empty() {
-                        tr.note.clone()
-                    } else {
-                        format!("{} LL{}", tr.trader, tr.level)
-                    };
-                    prerequisites.push(note);
-                }
-                for sk in &lmeta.skill_requirements {
-                    let note = if !sk.note.trim().is_empty() {
-                        sk.note.clone()
-                    } else {
-                        format!("{} Lv. {}", sk.skill, sk.level)
-                    };
-                    prerequisites.push(note);
-                }
-                for sr in &lmeta.station_requirements {
-                    if sr.station.eq_ignore_ascii_case(&smeta.name)
-                        || (!smeta.normalized_name.is_empty()
-                            && sr.station.eq_ignore_ascii_case(&smeta.normalized_name))
-                        || sr.station == smeta.id
-                    {
-                        continue;
-                    }
-                    let note = if !sr.note.trim().is_empty() {
-                        sr.note.clone()
-                    } else {
-                        format!("{} Lv. {}", sr.station, sr.level)
-                    };
-                    prerequisites.push(note);
-                }
+                let lbl = if mx {
+                    "Maxed"
+                } else if is_built {
+                    "Built"
+                } else {
+                    "Not built"
+                };
+                (Some(st.level), is_built, nl, mx, lbl)
             }
-        }
+            None => {
+                let nl = if max_level >= 1 { Some(1) } else { None };
+                let lbl = status_opt
+                    .map(|s| s.status.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Not built");
+                (None, false, nl, false, lbl)
+            }
+        };
+
+        let (items, prerequisites, construction_time) = match next_level
+            .and_then(|nl| smeta.levels.iter().find(|l| l.level == nl))
+        {
+            Some(lmeta) => {
+                let (its, pre, ct) = build_level_reqs(smeta, lmeta, meta);
+                (its, pre, Some(ct))
+            }
+            None => (Vec::new(), Vec::new(), None),
+        };
+
+        let levels_json = build_all_levels_json(smeta, meta);
 
         stations.push(json!({
             "id": smeta.id,
             "name": smeta.name,
-            "level": st.level,
+            "normalized_name": smeta.normalized_name,
+            "level": level_val,
+            "built": built,
             "max_level": max_level,
             "next_level": next_level,
             "maxed": maxed,
+            "state_label": state_label,
             "status": status_opt.map(|s| s.status.as_str()),
+            "status_source": status_opt.and_then(|s| s.source.as_deref()),
             "status_captured_utc": status_opt.and_then(|s| s.captured_utc.as_deref()),
-            "captured_utc": st.captured_utc,
-            "source": st.source,
+            "captured_utc": level_opt.and_then(|s| s.captured_utc.as_deref())
+                .or_else(|| status_opt.and_then(|s| s.captured_utc.as_deref())),
+            "source": level_opt.and_then(|s| s.source.as_deref())
+                .or_else(|| status_opt.and_then(|s| s.source.as_deref())),
+            "construction_time": construction_time,
             "items": items,
             "prerequisites": prerequisites,
+            "levels": levels_json,
         }));
     }
 
-    // Status-only stations (seen on the overview bottom bar; never invent a level).
+    // Preserve any unknown status-only stations not present in canonical metadata.
     for (key, st) in &manual.hideout_statuses {
-        let smeta_opt = meta.find_hideout_station(key);
-        let (id, name, max_level) = match smeta_opt {
-            Some(smeta) => (
-                smeta.id.clone(),
-                smeta.name.clone(),
-                smeta.levels.iter().map(|l| l.level).max().unwrap_or(0),
-            ),
-            None => (key.to_ascii_lowercase(), key.clone(), 0),
-        };
-        let lower = name.to_ascii_lowercase();
+        if meta.find_hideout_station(key).is_some() {
+            continue;
+        }
+        let lower = key.to_ascii_lowercase();
         if !seen_lower.insert(lower) {
             continue;
         }
         stations.push(json!({
-            "id": id,
-            "name": name,
+            "id": key.to_ascii_lowercase(),
+            "name": key,
+            "normalized_name": slugify(key),
             "level": Value::Null,
-            "max_level": max_level,
+            "built": false,
+            "max_level": 0,
             "next_level": Value::Null,
             "maxed": false,
+            "state_label": st.status,
             "status": st.status,
+            "status_source": st.source,
             "status_captured_utc": st.captured_utc,
             "captured_utc": st.captured_utc,
             "source": st.source,
+            "construction_time": Value::Null,
             "items": [],
             "prerequisites": [],
+            "levels": [],
         }));
     }
 
@@ -724,6 +830,8 @@ pub fn compute_hideout_status(manual: &Manual, meta: &Meta) -> Value {
     });
 
     json!({
+        "total_stations": meta.hideout_stations().len(),
+        "built_count": built_count,
         "has_captured_levels": has_levels,
         "has_captured_statuses": has_statuses,
         "source": source,
@@ -787,6 +895,8 @@ pub struct DigestReport {
     pub parse_errors: u64,
     pub parse_errors_by_kind: BTreeMap<String, u64>,
     pub parse_error_details: Vec<ParseErrorDetail>,
+    pub unrecognized_lines: u64,
+    pub unrecognized_line_details: Vec<ParseErrorDetail>,
     pub by_kind: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
 }
@@ -962,7 +1072,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                 .and_then(|s| s.tz_correction)
                 .unwrap_or_else(|| cfg.default_tz_correction());
             let new_events: Vec<Event>;
-            let (consumed, file_errs, file_details) = match *kind {
+            let (consumed, file_errs, file_details, file_unrec, file_unrec_details) = match *kind {
                 "notifications" => {
                     let out = parser::parse_notifications_with_dailies_from_line(
                         session,
@@ -977,7 +1087,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                         cursor.sessions.entry(session.clone()).or_default().tz_correction = Some(anchor);
                     }
                     new_events = out.events;
-                    (out.consumed, out.parse_errors, out.error_details)
+                    (out.consumed, out.parse_errors, out.error_details, 0u64, Vec::new())
                 }
                 "application" => {
                     let (mut pending, mut seen) = {
@@ -1001,12 +1111,24 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                     sc.pending = pending;
                     sc.seen_short_ids = seen.into_iter().collect();
                     new_events = out.events;
-                    (out.consumed, out.parse_errors, out.error_details)
+                    (
+                        out.consumed,
+                        out.parse_errors,
+                        out.error_details,
+                        out.unrecognized_lines,
+                        out.unrecognized_line_details,
+                    )
                 }
                 "network" => {
                     let out = parser::parse_network_from_line(session, fname, base, base_line, &data, tz);
                     new_events = out.events;
-                    (out.consumed, out.parse_errors, out.error_details)
+                    (
+                        out.consumed,
+                        out.parse_errors,
+                        out.error_details,
+                        out.unrecognized_lines,
+                        out.unrecognized_line_details,
+                    )
                 }
                 _ => {
                     let out = parser::parse_output_from_line(
@@ -1020,7 +1142,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                         &mut last_ts,
                     );
                     new_events = out.events;
-                    (out.consumed, out.parse_errors, out.error_details)
+                    (out.consumed, out.parse_errors, out.error_details, 0u64, Vec::new())
                 }
             };
             if file_errs > 0 {
@@ -1028,6 +1150,12 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
                 *cursor.parse_errors_by_kind.entry((*kind).to_string()).or_default() += file_errs;
                 for d in file_details {
                     parser::record_error_detail(&mut cursor.parse_error_details, d);
+                }
+            }
+            if file_unrec > 0 {
+                cursor.unrecognized_lines += file_unrec;
+                for d in file_unrec_details {
+                    parser::record_error_detail(&mut cursor.unrecognized_line_details, d);
                 }
             }
             let fc = cursor.files.get_mut(&key).unwrap();
@@ -1059,6 +1187,8 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     report.parse_errors = cursor.parse_errors;
     report.parse_errors_by_kind = cursor.parse_errors_by_kind.clone();
     report.parse_error_details = cursor.parse_error_details.clone();
+    report.unrecognized_lines = cursor.unrecognized_lines;
+    report.unrecognized_line_details = cursor.unrecognized_line_details.clone();
     report.total_events = known.len();
     save_cursor(&cfg.data_dir, &cursor).map_err(|e| e.to_string())?;
 
@@ -1966,18 +2096,22 @@ pub fn build_snapshot_full(
             continue;
         }
 
-        let (blocked_kind, blocked_keys) = scoring::classify_blocked(
-            player_level,
-            min_level,
-            &requires,
-            &quest_states,
-            tstate_opt.as_deref(),
-            &keys_vec,
-        );
-        if let Some(bk) = blocked_kind {
-            obj.insert("blocked_kind".into(), json!(bk));
-            if bk == "soft" && !blocked_keys.is_empty() {
-                obj.insert("blocked_keys".into(), json!(blocked_keys));
+        // WS6: A quest whose state is active or completed NEVER renders as blocked.
+        // blocked_kind applies only to not-yet-started quests.
+        if state_str != "active" && state_str != "completed" {
+            let (blocked_kind, blocked_keys) = scoring::classify_blocked(
+                player_level,
+                min_level,
+                &requires,
+                &quest_states,
+                tstate_opt.as_deref(),
+                &keys_vec,
+            );
+            if let Some(bk) = blocked_kind {
+                obj.insert("blocked_kind".into(), json!(bk));
+                if bk == "soft" && !blocked_keys.is_empty() {
+                    obj.insert("blocked_keys".into(), json!(blocked_keys));
+                }
             }
         }
 
@@ -2493,8 +2627,11 @@ pub fn build_snapshot_full(
             unlock_max: 0,
             last_raid_utc: None,
         });
-        if q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
-            || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked")
+        // WS6: active/completed quests are never counted as blocked on maps.
+        if st != "active"
+            && st != "completed"
+            && (q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
+                || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked"))
         {
             entry.blocked += 1;
         } else {
@@ -2615,8 +2752,10 @@ pub fn build_snapshot_full(
             continue;
         }
         let quest_name = q.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let blocked = q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
-            || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked");
+        let blocked = st != "active"
+            && st != "completed"
+            && (q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
+                || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked"));
         if let Some(firs) = q.get("fir_items").and_then(|v| v.as_array()) {
             for fv in firs {
                 let id = fv.get("item").and_then(|v| v.as_str()).unwrap_or("");
@@ -2629,6 +2768,9 @@ pub fn build_snapshot_full(
     }
     if let Some(stations) = hideout_json.get("stations").and_then(|v| v.as_array()) {
         for s in stations {
+            if s.get("level").is_none() || s.get("level").map(|v| v.is_null()).unwrap_or(true) {
+                continue;
+            }
             if s.get("maxed").and_then(|v| v.as_bool()).unwrap_or(false) {
                 continue;
             }
@@ -2669,6 +2811,317 @@ pub fn build_snapshot_full(
         }
     }
 
+    // ---------- WS2: Unified item -> quests graph + BFS distance + Bring line ----------
+    // BFS distance definition:
+    //   - Seed frontier (distance = 0): all quests currently active or failed.
+    //   - Traverse forward edges (prereq -> dependent quest via `requires` + override `next`).
+    //     Each unstarted (not active/failed/completed) dependent quest gets min(depth + 1).
+    //   - Any remaining unstarted quest whose `requires` are ALL completed (or empty) is
+    //     available now, so it receives distance = 1.
+    //   - Unreachable unstarted quests (prereq chain not yet met or unknown) get None.
+    let mut forward_edges: HashMap<String, Vec<String>> = HashMap::new();
+    let mut all_meta_quests: Vec<(String, crate::meta::QuestMeta)> = Vec::new();
+    let mut seen_mq: HashSet<String> = HashSet::new();
+    for (qid, qm) in meta.all_quests() {
+        seen_mq.insert(qid.clone());
+        all_meta_quests.push((qid.clone(), qm.clone()));
+    }
+    for (slug, qm) in meta.all_overrides() {
+        let resolved_id = meta.id_for_slug(slug).unwrap_or_else(|| slug.clone());
+        if seen_mq.insert(resolved_id.clone()) {
+            all_meta_quests.push((resolved_id, qm.clone()));
+        }
+    }
+    let resolve_qnode = |raw: &str| -> String {
+        if parser::is_24hex(raw) {
+            raw.to_string()
+        } else {
+            meta.id_for_slug(raw).unwrap_or_else(|| raw.to_string())
+        }
+    };
+    for (qid, qm) in &all_meta_quests {
+        for req in &qm.requires {
+            let rnode = resolve_qnode(req);
+            forward_edges.entry(rnode).or_default().push(qid.clone());
+        }
+        if let Some(next_ref) = &qm.next {
+            let nnode = resolve_qnode(next_ref);
+            forward_edges.entry(qid.clone()).or_default().push(nnode);
+        }
+    }
+    let mut distance_map: HashMap<String, u32> = HashMap::new();
+    let mut bfs_q: std::collections::VecDeque<(String, u32)> = std::collections::VecDeque::new();
+    for q in &quest_list {
+        let st = q.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        if st == "active" || st == "failed" {
+            let key = q.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let id = q.get("id").and_then(|v| v.as_str()).unwrap_or(key);
+            for cand in [id, key] {
+                if !cand.is_empty() && !distance_map.contains_key(cand) {
+                    distance_map.insert(cand.to_string(), 0);
+                    bfs_q.push_back((cand.to_string(), 0));
+                }
+            }
+        }
+    }
+    while let Some((cur, d)) = bfs_q.pop_front() {
+        if let Some(nexts) = forward_edges.get(&cur) {
+            for nxt in nexts {
+                if completed_keys.contains(nxt) || active_ids.contains(nxt) {
+                    continue;
+                }
+                if !distance_map.contains_key(nxt) {
+                    distance_map.insert(nxt.clone(), d + 1);
+                    bfs_q.push_back((nxt.clone(), d + 1));
+                }
+            }
+        }
+    }
+    for (qid, qm) in &all_meta_quests {
+        let st = quest_states.get(qid).map(|s| s.as_str()).unwrap_or("");
+        if st == "active" || st == "failed" || st == "completed" {
+            continue;
+        }
+        if distance_map.contains_key(qid) {
+            continue;
+        }
+        let all_reqs_done = qm.requires.iter().all(|r| {
+            let rn = resolve_qnode(r);
+            completed_keys.contains(&rn) || completed_keys.contains(r)
+        });
+        if all_reqs_done {
+            distance_map.insert(qid.clone(), 1);
+        }
+    }
+
+    // Helper: extract unified (keys, fir_items, items, quest_items) for a QuestMeta.
+    let extract_quest_bring = |qm: &crate::meta::QuestMeta| -> Value {
+        let mut keys_out: Vec<Value> = Vec::new();
+        let mut seen_k: HashSet<String> = HashSet::new();
+        if !qm.key_items.is_empty() {
+            for ki in &qm.key_items {
+                if seen_k.insert(ki.item.clone()) {
+                    let icon = meta.item_icon(&ki.item).or_else(|| meta.item_icon_by_name(&ki.name));
+                    keys_out.push(json!({ "item": ki.item, "name": ki.name, "icon": icon }));
+                }
+            }
+        } else {
+            for kn in &qm.keys {
+                let id = meta.item_id_by_name(kn).unwrap_or("");
+                if seen_k.insert(if id.is_empty() { kn.clone() } else { id.to_string() }) {
+                    let icon = (!id.is_empty())
+                        .then(|| meta.item_icon(id))
+                        .flatten()
+                        .or_else(|| meta.item_icon_by_name(kn));
+                    keys_out.push(json!({ "item": id, "name": kn, "icon": icon }));
+                }
+            }
+        }
+        let mut fir_out: Vec<Value> = Vec::new();
+        let mut items_out: Vec<Value> = Vec::new();
+        let mut seen_fir: HashMap<String, usize> = HashMap::new();
+        let mut seen_it: HashMap<String, usize> = HashMap::new();
+        if !qm.required_items.is_empty() {
+            for ri in &qm.required_items {
+                if CURRENCY_IDS.contains(&ri.item.as_str()) {
+                    continue;
+                }
+                let icon = meta.item_icon(&ri.item).or_else(|| meta.item_icon_by_name(&ri.name));
+                if ri.fir {
+                    if let Some(&idx) = seen_fir.get(&ri.item) {
+                        let cur = fir_out[idx].get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+                        if ri.count > cur {
+                            fir_out[idx]["count"] = json!(ri.count);
+                        }
+                    } else {
+                        seen_fir.insert(ri.item.clone(), fir_out.len());
+                        fir_out.push(json!({
+                            "item": ri.item,
+                            "name": ri.name,
+                            "count": ri.count.max(1),
+                            "icon": icon,
+                        }));
+                    }
+                } else if let Some(&idx) = seen_it.get(&ri.item) {
+                    let cur = items_out[idx].get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+                    if ri.count > cur {
+                        items_out[idx]["count"] = json!(ri.count);
+                    }
+                } else {
+                    seen_it.insert(ri.item.clone(), items_out.len());
+                    items_out.push(json!({
+                        "item": ri.item,
+                        "name": ri.name,
+                        "count": ri.count.max(1),
+                        "kind": if ri.kind.is_empty() { "item" } else { ri.kind.as_str() },
+                        "fir": false,
+                        "icon": icon,
+                    }));
+                }
+            }
+        } else {
+            for fi in &qm.fir_items {
+                if CURRENCY_IDS.contains(&fi.item.as_str()) {
+                    continue;
+                }
+                let icon = meta.item_icon(&fi.item).or_else(|| meta.item_icon_by_name(&fi.name));
+                if let Some(&idx) = seen_fir.get(&fi.item) {
+                    let cur = fir_out[idx].get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+                    if fi.count > cur {
+                        fir_out[idx]["count"] = json!(fi.count);
+                    }
+                } else {
+                    seen_fir.insert(fi.item.clone(), fir_out.len());
+                    fir_out.push(json!({
+                        "item": fi.item,
+                        "name": fi.name,
+                        "count": fi.count.max(1),
+                        "icon": icon,
+                    }));
+                }
+            }
+        }
+        let qitems_out: Vec<Value> = qm
+            .quest_items
+            .iter()
+            .map(|qi| {
+                json!({
+                    "item": qi.item,
+                    "name": qi.name,
+                    "count": qi.count.max(1),
+                    "kind": if qi.kind.is_empty() { "quest_item" } else { qi.kind.as_str() },
+                })
+            })
+            .collect();
+        json!({
+            "keys": keys_out,
+            "fir_items": fir_out,
+            "items": items_out,
+            "quest_items": qitems_out,
+        })
+    };
+
+    // Attach `bring` line to every quest card from the same graph.
+    for q in quest_list.iter_mut() {
+        let id_opt = q.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let key = q.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(qm) = meta.resolve_quest(id_opt.as_deref(), &key) {
+            let bring = extract_quest_bring(&qm);
+            q.as_object_mut().unwrap().insert("bring".into(), bring);
+        }
+    }
+
+    // Build future_needs_by_id & coming_up across ALL not-yet-started quests.
+    #[derive(Clone)]
+    struct FutureNeed {
+        quest: String,
+        quest_id: String,
+        count: i64,
+        kind: String, // "item" | "key" | "quest_item"
+        fir: bool,
+        distance: Option<u32>,
+    }
+    let mut future_needs_by_id: HashMap<String, Vec<FutureNeed>> = HashMap::new();
+    let mut coming_up: Vec<Value> = Vec::new();
+    let mut coming_seen: HashSet<(String, String, String)> = HashSet::new();
+
+    for (qid, qm) in &all_meta_quests {
+        let st = quest_states.get(qid).map(|s| s.as_str()).unwrap_or("");
+        if st == "active" || st == "failed" || st == "completed" {
+            continue;
+        }
+        let qname = if qm.name.is_empty() { qid.clone() } else { qm.name.clone() };
+        let dist = distance_map.get(qid).copied();
+
+        let mut push_future = |item_id: &str, item_name: &str, count: i64, kind: &str, fir: bool| {
+            if item_id.is_empty() || CURRENCY_IDS.contains(&item_id) {
+                return;
+            }
+            let cnt = count.max(1);
+            let list = future_needs_by_id.entry(item_id.to_string()).or_default();
+            if let Some(ex) = list.iter_mut().find(|n| n.quest_id == *qid && n.kind == kind) {
+                if cnt > ex.count {
+                    ex.count = cnt;
+                }
+                if fir {
+                    ex.fir = true;
+                }
+            } else {
+                list.push(FutureNeed {
+                    quest: qname.clone(),
+                    quest_id: qid.clone(),
+                    count: cnt,
+                    kind: kind.to_string(),
+                    fir,
+                    distance: dist,
+                });
+            }
+            if !item_name.is_empty() {
+                needs_fallback_names
+                    .entry(item_id.to_string())
+                    .or_insert_with(|| item_name.to_string());
+            }
+            let icon = meta.item_icon(item_id).or_else(|| meta.item_icon_by_name(item_name));
+            if let Some(ic) = icon {
+                needs_fallback_icons
+                    .entry(item_id.to_string())
+                    .or_insert_with(|| ic.to_string());
+            }
+            if kind != "quest_item" && coming_seen.insert((item_id.to_string(), qid.clone(), kind.to_string())) {
+                let craft = meta
+                    .craft_for(item_id)
+                    .map(|c| json!({"station": c.station, "level": c.level}));
+                coming_up.push(json!({
+                    "item": item_id,
+                    "name": if item_name.is_empty() { item_id } else { item_name },
+                    "icon": icon,
+                    "count": cnt,
+                    "kind": kind,
+                    "fir": fir,
+                    "quest": qname,
+                    "quest_id": qid,
+                    "distance": dist,
+                    "craft": craft.unwrap_or(Value::Null),
+                }));
+            }
+        };
+
+        if !qm.required_items.is_empty() {
+            for ri in &qm.required_items {
+                push_future(&ri.item, &ri.name, ri.count, "item", ri.fir);
+            }
+        } else {
+            for fi in &qm.fir_items {
+                push_future(&fi.item, &fi.name, fi.count, "item", true);
+            }
+        }
+        if !qm.key_items.is_empty() {
+            for ki in &qm.key_items {
+                push_future(&ki.item, &ki.name, 1, "key", false);
+            }
+        } else {
+            for kn in &qm.keys {
+                if let Some(kid) = meta.item_id_by_name(kn) {
+                    push_future(kid, kn, 1, "key", false);
+                }
+            }
+        }
+        for qi in &qm.quest_items {
+            push_future(&qi.item, &qi.name, qi.count, "quest_item", false);
+        }
+    }
+
+    coming_up.sort_by(|a, b| {
+        let da = a.get("distance").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+        let db = b.get("distance").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+        let ka = if a.get("kind").and_then(|v| v.as_str()) == Some("key") { 0 } else { 1 };
+        let kb = if b.get("kind").and_then(|v| v.as_str()) == Some("key") { 0 } else { 1 };
+        let na = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let nb = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        da.cmp(&db).then_with(|| ka.cmp(&kb)).then_with(|| na.cmp(nb))
+    });
+    coming_up.truncate(120);
+
     // Dedupe meta items by lowercase name, preferring: has_any_needs > has_icon > smallest id.
     let mut best_by_name: HashMap<String, (String, String)> = HashMap::new();
     let consider_item = |best: &mut HashMap<String, (String, String)>, id: &str, name: &str| {
@@ -2676,13 +3129,16 @@ pub fn build_snapshot_full(
             return;
         }
         let low = name.to_ascii_lowercase();
-        let has_needs = needs_by_id.contains_key(id) || hideout_needs_by_id.contains_key(id);
+        let has_needs = needs_by_id.contains_key(id)
+            || hideout_needs_by_id.contains_key(id)
+            || future_needs_by_id.contains_key(id);
         let has_icon = meta.item_icon(id).is_some() || needs_fallback_icons.contains_key(id);
         let rank = (has_needs, has_icon);
         match best.get(&low) {
             Some((old_id, _)) => {
                 let old_needs = needs_by_id.contains_key(old_id.as_str())
-                    || hideout_needs_by_id.contains_key(old_id.as_str());
+                    || hideout_needs_by_id.contains_key(old_id.as_str())
+                    || future_needs_by_id.contains_key(old_id.as_str());
                 let old_icon = meta.item_icon(old_id).is_some() || needs_fallback_icons.contains_key(old_id.as_str());
                 let old_rank = (old_needs, old_icon);
                 if rank > old_rank || (rank == old_rank && id < old_id.as_str()) {
@@ -2752,6 +3208,30 @@ pub fn build_snapshot_full(
             }
         }
     }
+    let mut merged_future_needs: HashMap<String, Vec<FutureNeed>> = HashMap::new();
+    for (id, list) in &future_needs_by_id {
+        let name = meta
+            .item_name(id)
+            .or_else(|| needs_fallback_names.get(id).map(|s| s.as_str()))
+            .unwrap_or(id);
+        let target_id = best_by_name
+            .get(&name.to_ascii_lowercase())
+            .map(|(cid, _)| cid.as_str())
+            .unwrap_or(id.as_str());
+        let dst = merged_future_needs.entry(target_id.to_string()).or_default();
+        for n in list {
+            if let Some(ex) = dst.iter_mut().find(|x| x.quest_id == n.quest_id && x.kind == n.kind) {
+                if n.count > ex.count {
+                    ex.count = n.count;
+                }
+                if n.fir {
+                    ex.fir = true;
+                }
+            } else {
+                dst.push(n.clone());
+            }
+        }
+    }
     let mut item_entries: Vec<(String, String, String)> = best_by_name
         .into_iter()
         .map(|(low, (id, name))| (low, id, name))
@@ -2774,7 +3254,14 @@ pub fn build_snapshot_full(
             needs.sort_by(|a, b| a.ahead.cmp(&b.ahead).then_with(|| a.quest.cmp(&b.quest)));
             let mut hneeds = merged_hideout_needs.remove(&id).unwrap_or_default();
             hneeds.sort_by(|a, b| a.station.cmp(&b.station).then_with(|| a.next_level.cmp(&b.next_level)));
-            if needs.is_empty() && hneeds.is_empty() {
+            let mut fneeds = merged_future_needs.remove(&id).unwrap_or_default();
+            fneeds.sort_by(|a, b| {
+                a.distance
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.distance.unwrap_or(u32::MAX))
+                    .then_with(|| a.quest.cmp(&b.quest))
+            });
+            if needs.is_empty() && hneeds.is_empty() && fneeds.is_empty() {
                 match icon_val {
                     None => json!([id, name]),
                     Some(iv) => json!([id, name, iv]),
@@ -2791,7 +3278,7 @@ pub fn build_snapshot_full(
                         })
                     })
                     .collect();
-                if hneeds.is_empty() {
+                if hneeds.is_empty() && fneeds.is_empty() {
                     json!([id, name, icon_val.unwrap_or(Value::Null), needs_json])
                 } else {
                     let hneeds_json: Vec<Value> = hneeds
@@ -2804,11 +3291,31 @@ pub fn build_snapshot_full(
                             })
                         })
                         .collect();
-                    json!([id, name, icon_val.unwrap_or(Value::Null), needs_json, hneeds_json])
+                    if fneeds.is_empty() {
+                        json!([id, name, icon_val.unwrap_or(Value::Null), needs_json, hneeds_json])
+                    } else {
+                        let fneeds_json: Vec<Value> = fneeds
+                            .into_iter()
+                            .map(|n| {
+                                json!({
+                                    "quest": n.quest,
+                                    "quest_id": n.quest_id,
+                                    "count": n.count,
+                                    "kind": n.kind,
+                                    "fir": n.fir,
+                                    "distance": n.distance
+                                })
+                            })
+                            .collect();
+                        json!([id, name, icon_val.unwrap_or(Value::Null), needs_json, hneeds_json, fneeds_json])
+                    }
                 }
             }
         })
         .collect();
+
+    // WS4: Loot rankings (top 60 each in snapshot; full list via GET /api/loot).
+    let loot_json = compute_loot_rankings(meta, events, player_level, 60);
 
     let standings_captured_utc = latest_standings_captured_utc(manual);
     let level_json = match &level.2 {
@@ -2836,6 +3343,8 @@ pub fn build_snapshot_full(
         "activity_summary": activity_summary,
         "signals": signals,
         "radar": radar,
+        "coming_up": coming_up,
+        "loot": loot_json,
         "item_icons": item_icons_map,
         "item_icon_base": ITEM_ICON_BASE,
         "item_index": item_index,
@@ -2844,6 +3353,8 @@ pub fn build_snapshot_full(
             "parse_errors": cursor.parse_errors,
             "parse_errors_by_kind": cursor.parse_errors_by_kind,
             "parse_error_details": cursor.parse_error_details,
+            "unrecognized_lines": cursor.unrecognized_lines,
+            "unrecognized_line_details": cursor.unrecognized_line_details,
             "unknown_template_ids": unknown,
             "last_event_utc": if last_event_ts > 0 { json!(timeutil::iso(last_event_ts)) } else { Value::Null },
             "raids_parsed": raids_parsed
@@ -2851,7 +3362,7 @@ pub fn build_snapshot_full(
     });
 
     // Enforce the 512 KB safety cap with staged trims.
-    for stage in 0..6 {
+    for stage in 0..8 {
         if serde_json::to_vec(&snap).map(|v| v.len()).unwrap_or(0) <= 512_000 {
             break;
         }
@@ -2890,6 +3401,18 @@ pub fn build_snapshot_full(
                 }
             }
             2 => {
+                if let Some(sts) = snap.pointer_mut("/hideout/stations").and_then(|v| v.as_array_mut()) {
+                    for s in sts.iter_mut() {
+                        if let Some(o) = s.as_object_mut() {
+                            o.remove("levels");
+                        }
+                    }
+                }
+                if let Some(cu) = snap.get_mut("coming_up").and_then(|v| v.as_array_mut()) {
+                    cu.truncate(80);
+                }
+            }
+            3 => {
                 if let Some(r) = snap.get_mut("radar").and_then(|v| v.as_array_mut()) {
                     r.truncate(40);
                 }
@@ -2899,8 +3422,14 @@ pub fn build_snapshot_full(
                 if let Some(a) = snap.get_mut("activity").and_then(|v| v.as_array_mut()) {
                     a.truncate(80);
                 }
+                if let Some(bt) = snap.pointer_mut("/loot/best_trader").and_then(|v| v.as_array_mut()) {
+                    bt.truncate(30);
+                }
+                if let Some(bf) = snap.pointer_mut("/loot/best_flea").and_then(|v| v.as_array_mut()) {
+                    bf.truncate(30);
+                }
             }
-            3 => {
+            4 => {
                 if let Some(r) = snap.get_mut("raids").and_then(|v| v.as_array_mut()) {
                     r.truncate(10);
                 }
@@ -2912,8 +3441,11 @@ pub fn build_snapshot_full(
                         q.as_object_mut().map(|o| o.remove("objectives"));
                     }
                 }
+                if let Some(cu) = snap.get_mut("coming_up").and_then(|v| v.as_array_mut()) {
+                    cu.truncate(40);
+                }
             }
-            4 => {
+            5 => {
                 if let Some(r) = snap.get_mut("radar").and_then(|v| v.as_array_mut()) {
                     r.truncate(15);
                 }
@@ -2921,8 +3453,8 @@ pub fn build_snapshot_full(
                     a.truncate(20);
                 }
             }
-            _ => {
-                // Last resort: drop zero-need entries from item_index so quest/hideout needed items survive.
+            6 => {
+                // Trim zero-need entries from item_index before touching needed items.
                 if let Some(idx) = snap.get_mut("item_index").and_then(|v| v.as_array_mut()) {
                     idx.retain(|row| {
                         row.as_array()
@@ -2935,9 +3467,262 @@ pub fn build_snapshot_full(
                     });
                 }
             }
+            _ => {
+                if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
+                    for q in qs.iter_mut() {
+                        if q.get("state").and_then(|v| v.as_str()) == Some("completed") {
+                            if let Some(o) = q.as_object_mut() {
+                                o.remove("bring");
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     snap
+}
+
+/// WS4: Compute best-to-sell-to-traders and best-flea-pickups rankings by price per slot.
+/// Drives `flea_open` dynamically off existing hub signals:
+///   - `true` if any `flea.sold` / `flea.expired` event has been observed, OR
+///     `flea_meta.source == "pvp-season"` AND `player_level >= flea_meta.min_level`.
+///   - `false` otherwise (`PRE-OPENING MARKET DATA`).
+pub fn compute_loot_rankings(
+    meta: &Meta,
+    events: &[Event],
+    player_level: i64,
+    limit: usize,
+) -> Value {
+    let flea_meta = meta.flea_meta();
+    let flea_min_level = flea_meta.map(|f| f.min_level.max(1)).unwrap_or(15);
+    let flea_source = flea_meta.and_then(|f| f.source.clone());
+    let has_flea_event = events
+        .iter()
+        .any(|e| e.kind == "flea.sold" || e.kind == "flea.expired");
+    let has_live_season_prices = flea_source.as_deref() == Some("pvp-season");
+
+    let (flea_open, flea_reason) = if has_flea_event {
+        (true, "flea_event")
+    } else if has_live_season_prices && player_level >= flea_min_level {
+        (true, "level_unlocked")
+    } else if !has_live_season_prices {
+        (false, "no_live_season_prices")
+    } else {
+        (false, "below_level")
+    };
+    let flea_label = if flea_open {
+        "LIVE MARKET DATA"
+    } else {
+        "PRE-OPENING MARKET DATA"
+    };
+
+    let mut trader_rows: Vec<(i64, i64, Value)> = Vec::new();
+    let mut flea_rows: Vec<(i64, i64, Value)> = Vec::new();
+
+    for (id, mk) in meta.all_item_market() {
+        let name = meta.item_name(id).unwrap_or(id.as_str());
+        let icon = meta.item_icon(id).or_else(|| meta.item_icon_by_name(name));
+        let slots = mk.s.max(1);
+        let w = mk.w.max(1);
+        let h = mk.h.max(1);
+
+        if mk.tp > 0 {
+            if let Some(trader) = mk.t.as_deref() {
+                let pps = if mk.tps > 0 { mk.tps } else { (mk.tp + slots / 2) / slots };
+                let why = if mk.tr > 0.0 {
+                    format!("Best trader payout ({:.0}% pay rate)", mk.tr * 100.0)
+                } else {
+                    "Best trader payout".to_string()
+                };
+                trader_rows.push((
+                    pps,
+                    mk.tp,
+                    json!({
+                        "item": id,
+                        "name": name,
+                        "icon": icon,
+                        "slots": slots,
+                        "width": w,
+                        "height": h,
+                        "price": mk.tp,
+                        "price_per_slot": pps,
+                        "sell_to": trader,
+                        "why": why,
+                        "currency": "RUB",
+                    }),
+                ));
+            }
+        }
+
+        if !mk.nf && mk.fp > 0 {
+            let pps = if mk.fps > 0 { mk.fps } else { (mk.fp + slots / 2) / slots };
+            let trader_price = (mk.tp > 0).then_some(mk.tp);
+            let flea_vs_trader = trader_price.map(|tp| mk.fp - tp);
+            let why = match (flea_vs_trader, mk.fo) {
+                (Some(delta), offers) if delta > 0 && offers > 0 => format!(
+                    "+{} RUB over {} ({} offers)",
+                    delta,
+                    mk.t.as_deref().unwrap_or("trader"),
+                    offers
+                ),
+                (Some(delta), _) if delta > 0 => format!(
+                    "+{} RUB over {}",
+                    delta,
+                    mk.t.as_deref().unwrap_or("trader")
+                ),
+                (_, offers) if offers > 0 => format!("24h avg flea ({} offers)", offers),
+                _ => "24h avg flea price".to_string(),
+            };
+            flea_rows.push((
+                pps,
+                mk.fp,
+                json!({
+                    "item": id,
+                    "name": name,
+                    "icon": icon,
+                    "slots": slots,
+                    "width": w,
+                    "height": h,
+                    "price": mk.fp,
+                    "price_per_slot": pps,
+                    "sell_to": "Flea Market",
+                    "why": why,
+                    "currency": "RUB",
+                    "trader_price": trader_price,
+                    "offers": (mk.fo > 0).then_some(mk.fo),
+                    "change_48h_pct": mk.fc,
+                    "flea_vs_trader": flea_vs_trader,
+                }),
+            ));
+        }
+    }
+
+    trader_rows.sort_by(|a, b| {
+        b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| {
+            let na = a.2.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let nb = b.2.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            na.cmp(nb)
+        })
+    });
+    flea_rows.sort_by(|a, b| {
+        b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| {
+            let na = a.2.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let nb = b.2.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            na.cmp(nb)
+        })
+    });
+
+    let cap = limit.max(1);
+    let best_trader: Vec<Value> = trader_rows.into_iter().take(cap).map(|(_, _, v)| v).collect();
+    let best_flea: Vec<Value> = flea_rows.into_iter().take(cap).map(|(_, _, v)| v).collect();
+
+    json!({
+        "flea_open": flea_open,
+        "flea_label": flea_label,
+        "flea_min_level": flea_min_level,
+        "flea_source": flea_source,
+        "flea_reason": flea_reason,
+        "best_trader": best_trader,
+        "best_flea": best_flea,
+    })
+}
+
+/// WS2: Evaluate Check Item verdict from a snapshot `item_index` row.
+/// Precedence order: active quest > hideout next level > future quest > sell.
+pub fn compute_item_check(snap: &Value, id_or_query: &str) -> Option<Value> {
+    let needle = id_or_query.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_low = needle.to_ascii_lowercase();
+    let idx = snap.get("item_index")?.as_array()?;
+    let row = idx
+        .iter()
+        .find(|r| {
+            r.get(0)
+                .and_then(|v| v.as_str())
+                .map(|s| s.eq_ignore_ascii_case(needle))
+                .unwrap_or(false)
+        })
+        .or_else(|| {
+            idx.iter().find(|r| {
+                r.get(1)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_ascii_lowercase() == needle_low)
+                    .unwrap_or(false)
+            })
+        })
+        .or_else(|| {
+            idx.iter().find(|r| {
+                r.get(1)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_ascii_lowercase().contains(&needle_low))
+                    .unwrap_or(false)
+            })
+        })?;
+    let id = row.get(0)?.as_str()?;
+    let name = row.get(1)?.as_str()?;
+    let icon_base = snap
+        .get("item_icon_base")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://assets.tarkov.dev/");
+    let icon = match row.get(2) {
+        None | Some(Value::Null) => Some(format!("{}{}-icon.webp", icon_base, id)),
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let quest_needs: Vec<Value> = row
+        .get(3)
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let hideout_needs: Vec<Value> = row
+        .get(4)
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let future_needs: Vec<Value> = row
+        .get(5)
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let active_quest = quest_needs
+        .iter()
+        .find(|n| !n.get("ahead").and_then(|v| v.as_bool()).unwrap_or(false));
+    let ahead_quest = quest_needs
+        .iter()
+        .find(|n| n.get("ahead").and_then(|v| v.as_bool()).unwrap_or(false));
+
+    let (verdict, reason) = if let Some(aq) = active_quest {
+        let qn = aq.get("quest").and_then(|v| v.as_str()).unwrap_or("active quest");
+        ("KEEP FOR QUEST", format!("Needed for active quest: {qn}"))
+    } else if let Some(hn) = hideout_needs.first() {
+        let st = hn.get("station").and_then(|v| v.as_str()).unwrap_or("Hideout");
+        let lv = hn.get("next_level").and_then(|v| v.as_i64()).unwrap_or(1);
+        ("KEEP FOR HIDEOUT", format!("Needed for {st} Lv. {lv}"))
+    } else if let Some(fn_) = future_needs.first() {
+        let qn = fn_.get("quest").and_then(|v| v.as_str()).unwrap_or("future quest");
+        ("KEEP FOR FUTURE", format!("Needed for future quest: {qn}"))
+    } else if let Some(aq) = ahead_quest {
+        let qn = aq.get("quest").and_then(|v| v.as_str()).unwrap_or("upcoming quest");
+        ("KEEP FOR FUTURE", format!("Needed for upcoming quest: {qn}"))
+    } else {
+        ("SAFE TO SELL", "No active, hideout, or future quest need".to_string())
+    };
+
+    Some(json!({
+        "id": id,
+        "name": name,
+        "icon": icon,
+        "verdict": verdict,
+        "reason": reason,
+        "quest_needs": quest_needs,
+        "hideout_needs": hideout_needs,
+        "future_needs": future_needs,
+    }))
 }
 
 // ---------- live raid gate helpers ----------
@@ -3451,13 +4236,29 @@ mod tests {
         );
 
         assert_eq!(snap["hideout"]["has_captured_levels"], false);
-        assert_eq!(snap["hideout"]["stations"].as_array().unwrap().len(), 0);
+        assert_eq!(snap["hideout"]["total_stations"], 2);
+        assert_eq!(snap["hideout"]["built_count"], 0);
+        let sts = snap["hideout"]["stations"].as_array().unwrap();
+        assert_eq!(sts.len(), 2);
+        let heating = sts.iter().find(|s| s["name"] == "Heating").unwrap();
+        assert!(heating["level"].is_null());
+        assert_eq!(heating["built"], false);
+        assert_eq!(heating["state_label"], "Not built");
+        assert_eq!(heating["next_level"], 1);
         assert!(snap["hideout_captured_utc"].is_null());
         assert_eq!(snap["hideout_source"], "pvp-season");
         assert_eq!(snap["hideout_fallback"], false);
 
         for row in snap["item_index"].as_array().unwrap() {
-            assert!(row.as_array().unwrap().len() < 5);
+            // No hideout needs (index 4) may be fabricated when no station level is captured.
+            assert!(
+                row.get(4)
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.is_empty())
+                    .unwrap_or(true),
+                "unexpected hideout_needs on {:?}",
+                row
+            );
         }
     }
 
@@ -3621,15 +4422,21 @@ mod tests {
         assert_eq!(snap["hideout"]["has_captured_statuses"], true);
         assert_eq!(snap["hideout_captured_utc"], "2026-12-29T20:15:02Z");
         let stations = snap["hideout"]["stations"].as_array().unwrap();
-        assert_eq!(stations.len(), 2);
+        assert_eq!(stations.len(), 3); // 2 canonical (Heating, Vents) + unknown status-only Cultist Circle
         let cultist = stations.iter().find(|s| s["name"] == "Cultist Circle").unwrap();
         assert!(cultist["level"].is_null());
         assert_eq!(cultist["status"], "Locked");
+        assert_eq!(cultist["status_source"], "overview");
         assert!(cultist["items"].as_array().unwrap().is_empty());
 
-        // No hideout needs fabricated in item_index when level is unknown.
+        // No hideout needs (index 4) fabricated in item_index when level is unknown.
         let idx = snap["item_index"].as_array().unwrap();
-        assert!(idx.iter().all(|r| r.as_array().map(|a| a.len() < 5).unwrap_or(true)));
+        assert!(idx.iter().all(|r| {
+            r.get(4)
+                .and_then(|v| v.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true)
+        }));
     }
 
     #[test]
@@ -3683,47 +4490,319 @@ mod tests {
             utc_offset_minutes: Some(0),
         };
         let r1 = run_digest(&cfg).unwrap();
-        assert_eq!(r1.parse_errors, 1);
-        assert_eq!(r1.parse_error_details.len(), 1);
-        assert_eq!(r1.parse_error_details[0].line, 3);
-        assert_eq!(r1.parse_error_details[0].offset, (l0.len() + l1.len()) as u64);
-        assert_eq!(r1.parse_error_details[0].count, 1);
-        assert_eq!(r1.parse_error_details[0].template.as_deref(), Some("Rejected packets"));
-        assert_eq!(
-            r1.parse_error_details[0].log_file,
-            format!("{sess_name}/{net_name}")
-        );
-        assert_eq!(
-            r1.parse_error_details[0].client_version.as_deref(),
-            Some("1.4.0.1.49629")
-        );
+        // WS1: Rejected packets is a known-benign network template -> 0 errors, 0 unrecognized.
+        assert_eq!(r1.parse_errors, 0);
+        assert!(r1.parse_error_details.is_empty());
+        assert_eq!(r1.unrecognized_lines, 0);
+        assert!(r1.unrecognized_line_details.is_empty());
 
         let c1 = load_cursor(&data2);
         assert_eq!(c1.files[&format!("{sess_name}/{net_name}")].line_no, 3);
 
-        // Append more lines and verify incremental line_no == 5 and dedup count == 2.
+        // Append another Rejected packets line (benign) + one unknown notice (informational).
         let l3 = "2026-12-29 13:20:10.000|1.4.0.1.49629|Info|network-connection|Rejected packets (malformed: 1, unknown source: 1, connections: 1/2)\n";
         let l4 = "2026-12-29 13:20:15.000|1.4.0.1.49629|Info|network-connection|Another notice (ip=198.51.100.5, id=507f1f77bcf86cd799439011)\n";
         fs::write(&net_path, format!("{l0}{l1}{l2}{l3}{l4}")).unwrap();
 
         let r2 = run_digest(&cfg).unwrap();
-        assert_eq!(r2.parse_errors, 3);
-        assert_eq!(r2.parse_error_details.len(), 2);
-        assert_eq!(r2.parse_error_details[0].line, 3);
-        assert_eq!(r2.parse_error_details[0].count, 2);
-        assert_eq!(r2.parse_error_details[1].template.as_deref(), Some("Another notice"));
-        assert_eq!(r2.parse_error_details[1].line, 5);
-        assert_eq!(r2.parse_error_details[1].count, 1);
+        assert_eq!(r2.parse_errors, 0);
+        assert!(r2.parse_error_details.is_empty());
+        assert_eq!(r2.unrecognized_lines, 1);
+        assert_eq!(r2.unrecognized_line_details.len(), 1);
+        assert_eq!(r2.unrecognized_line_details[0].template.as_deref(), Some("Another notice"));
+        assert_eq!(r2.unrecognized_line_details[0].line, 5);
+        assert_eq!(r2.unrecognized_line_details[0].count, 1);
+        assert_eq!(
+            r2.unrecognized_line_details[0].log_file,
+            format!("{sess_name}/{net_name}")
+        );
+        assert_eq!(
+            r2.unrecognized_line_details[0].client_version.as_deref(),
+            Some("1.4.0.1.49629")
+        );
 
         let snap = load_snapshot(&data2);
-        let h_details = snap["health"]["parse_error_details"].as_array().unwrap();
-        assert_eq!(h_details.len(), 2);
+        assert_eq!(snap["health"]["parse_errors"], 0);
+        assert_eq!(snap["health"]["unrecognized_lines"], 1);
+        assert_eq!(snap["health"]["unrecognized_line_details"].as_array().unwrap().len(), 1);
         let snap_text = serde_json::to_string(&snap["health"]).unwrap();
         assert!(!snap_text.contains("203.0.113.10"));
         assert!(!snap_text.contains("198.51.100.5"));
         assert!(!snap_text.contains("507f1f77bcf86cd799439011"));
         assert!(!snap_text.contains("C:\\"));
         assert!(c1.last_digest_utc.is_some());
+    }
+
+    #[test]
+    fn ws1_cursor_migration_reclassifies_legacy_network_errors() {
+        let mut cursor = Cursor {
+            parse_errors: 5,
+            parse_errors_by_kind: [("network".into(), 4), ("notifications".into(), 1)]
+                .into_iter()
+                .collect(),
+            parse_error_details: vec![
+                ParseErrorDetail {
+                    kind: "network".into(),
+                    reason: "unknown_network_line".into(),
+                    template: Some("Rejected packets".into()),
+                    log_file: "s/net.log".into(),
+                    line: 2,
+                    offset: 10,
+                    count: 3,
+                    client_version: Some("1.4.0.1.49629".into()),
+                },
+                ParseErrorDetail {
+                    kind: "network".into(),
+                    reason: "unknown_network_line".into(),
+                    template: Some("CustomNotice".into()),
+                    log_file: "s/net.log".into(),
+                    line: 9,
+                    offset: 90,
+                    count: 1,
+                    client_version: Some("1.4.0.1.49629".into()),
+                },
+                ParseErrorDetail {
+                    kind: "notifications".into(),
+                    reason: "bad_json".into(),
+                    template: None,
+                    log_file: "s/pn.log".into(),
+                    line: 4,
+                    offset: 40,
+                    count: 1,
+                    client_version: Some("1.4.0.1.49629".into()),
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(migrate_cursor_parse_errors(&mut cursor));
+        assert_eq!(cursor.parse_errors, 1);
+        assert_eq!(cursor.parse_errors_by_kind.get("network"), None);
+        assert_eq!(cursor.parse_errors_by_kind.get("notifications"), Some(&1));
+        assert_eq!(cursor.parse_error_details.len(), 1);
+        assert_eq!(cursor.parse_error_details[0].reason, "bad_json");
+        assert_eq!(cursor.unrecognized_lines, 1);
+        assert_eq!(cursor.unrecognized_line_details.len(), 1);
+        assert_eq!(cursor.unrecognized_line_details[0].reason, "unrecognized_network_line");
+        assert_eq!(cursor.unrecognized_line_details[0].template.as_deref(), Some("CustomNotice"));
+    }
+
+    #[test]
+    fn ws2_future_needs_coming_up_verdict_and_bring() {
+        let dir = TestDir::new("ws2-future-needs");
+        let meta_json = json!({
+            "version": 3,
+            "quests": {
+                "100000000000000000000001": {
+                    "name": "Active Op",
+                    "trader": "Prapor",
+                    "map": "Customs",
+                    "requires": [],
+                    "fir_items": [{"item": "aaaa00000000000000000001", "name": "Active FiR", "count": 1}],
+                    "required_items": [{"item": "aaaa00000000000000000001", "name": "Active FiR", "count": 1, "fir": true, "kind": "giveItem", "optional": false}],
+                    "key_items": [{"item": "bbbb00000000000000000001", "name": "Active Key"}],
+                    "keys": ["Active Key"],
+                    "quest_items": [{"item": "cccc00000000000000000001", "name": "Bronze Pocket Watch", "count": 1, "kind": "findQuestItem"}]
+                },
+                "100000000000000000000002": {
+                    "name": "Next Step Op",
+                    "trader": "Therapist",
+                    "requires": ["100000000000000000000001"],
+                    "required_items": [
+                        {"item": "aaaa00000000000000000002", "name": "Future Only Item", "count": 2, "fir": true, "kind": "giveItem", "optional": false},
+                        {"item": "aaaa00000000000000000003", "name": "Hideout Beats Future", "count": 1, "fir": false, "kind": "plantItem", "optional": false}
+                    ],
+                    "key_items": [{"item": "bbbb00000000000000000002", "name": "Future Key"}],
+                    "keys": ["Future Key"]
+                },
+                "100000000000000000000003": {
+                    "name": "Two Steps Op",
+                    "trader": "Skier",
+                    "requires": ["100000000000000000000002"],
+                    "required_items": [
+                        {"item": "aaaa00000000000000000004", "name": "Deep Future Item", "count": 3, "fir": true, "kind": "giveItem", "optional": false}
+                    ]
+                }
+            },
+            "items": {
+                "aaaa00000000000000000001": "Active FiR",
+                "aaaa00000000000000000002": "Future Only Item",
+                "aaaa00000000000000000003": "Hideout Beats Future",
+                "aaaa00000000000000000004": "Deep Future Item",
+                "aaaa00000000000000000005": "Junk Item",
+                "bbbb00000000000000000001": "Active Key",
+                "bbbb00000000000000000002": "Future Key"
+            },
+            "hideout_stations": {
+                "h1": {
+                    "id": "h1",
+                    "name": "Workbench",
+                    "normalized_name": "workbench",
+                    "levels": [{
+                        "level": 1,
+                        "construction_time": 0,
+                        "items": [{"item": "aaaa00000000000000000003", "name": "Hideout Beats Future", "count": 1, "fir": false}]
+                    }]
+                }
+            }
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let mut manual = Manual::default();
+        manual.quests.insert(
+            "100000000000000000000001".into(),
+            ManualQuest { state: Some("active".into()), ..Default::default() },
+        );
+        manual.hideout_levels.insert(
+            "Workbench".into(),
+            HideoutStationState { level: 0, captured_utc: None, source: Some("manual".into()) },
+        );
+
+        let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+
+        // (a) Coming Up has future items/keys with exact BFS distances
+        let cu = snap["coming_up"].as_array().unwrap();
+        let fk = cu.iter().find(|r| r["item"] == "bbbb00000000000000000002").unwrap();
+        assert_eq!(fk["kind"], "key");
+        assert_eq!(fk["quest"], "Next Step Op");
+        assert_eq!(fk["distance"], 1);
+        let df = cu.iter().find(|r| r["item"] == "aaaa00000000000000000004").unwrap();
+        assert_eq!(df["quest"], "Two Steps Op");
+        assert_eq!(df["distance"], 2);
+
+        // (b) Check Item verdict precedence: active quest > hideout next level > future quest > sell
+        assert_eq!(compute_item_check(&snap, "aaaa00000000000000000001").unwrap()["verdict"], "KEEP FOR QUEST");
+        assert_eq!(compute_item_check(&snap, "aaaa00000000000000000003").unwrap()["verdict"], "KEEP FOR HIDEOUT");
+        let fcheck = compute_item_check(&snap, "aaaa00000000000000000002").unwrap();
+        assert_eq!(fcheck["verdict"], "KEEP FOR FUTURE");
+        assert!(fcheck["reason"].as_str().unwrap().contains("Next Step Op"));
+        assert_eq!(compute_item_check(&snap, "aaaa00000000000000000005").unwrap()["verdict"], "SAFE TO SELL");
+
+        // (c) Quest card Bring line populated from same graph
+        let active_q = snap["quests"].as_array().unwrap().iter().find(|q| q["name"] == "Active Op").unwrap();
+        assert_eq!(active_q["bring"]["keys"][0]["name"], "Active Key");
+        assert_eq!(active_q["bring"]["fir_items"][0]["name"], "Active FiR");
+        assert_eq!(active_q["bring"]["quest_items"][0]["name"], "Bronze Pocket Watch");
+    }
+
+    #[test]
+    fn ws4_loot_rankings_and_flea_flag() {
+        let dir = TestDir::new("ws4-loot");
+        let meta_json = json!({
+            "version": 3,
+            "items": {
+                "i1": "Big Gun",
+                "i2": "LEDX",
+                "i3": "Bitcoin"
+            },
+            "item_market": {
+                "i1": {"w": 4, "h": 2, "s": 8, "t": "Mechanic", "tp": 80000, "tps": 10000, "tr": 0.44, "fp": 120000, "fps": 15000, "fo": 12},
+                "i2": {"w": 1, "h": 1, "s": 1, "t": "Therapist", "tp": 426800, "tps": 426800, "tr": 0.44, "fp": 620000, "fps": 620000, "fo": 37},
+                "i3": {"w": 1, "h": 1, "s": 1, "nf": true, "t": "Therapist", "tp": 500000, "tps": 500000, "tr": 0.44, "fp": 999999, "fps": 999999}
+            },
+            "flea_meta": {"source": "regular", "min_level": 15, "enabled": true}
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+
+        // Pre-opening (no flea events, regular source fallback)
+        let loot_locked = compute_loot_rankings(&meta, &[], 10, 10);
+        assert_eq!(loot_locked["flea_open"], false);
+        assert_eq!(loot_locked["flea_label"], "PRE-OPENING MARKET DATA");
+        assert_eq!(loot_locked["best_trader"][0]["name"], "Bitcoin");
+        assert_eq!(loot_locked["best_trader"][0]["price_per_slot"], 500000);
+        assert_eq!(loot_locked["best_trader"][0]["sell_to"], "Therapist");
+        // noFlea Bitcoin excluded from best_flea
+        let flea_names: Vec<&str> = loot_locked["best_flea"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(flea_names, vec!["LEDX", "Big Gun"]);
+
+        // Flips to live when a flea.sold event is observed
+        let flea_ev = Event {
+            id: "f1".into(),
+            v: 1,
+            ts: 1700000000,
+            kind: "flea.sold".into(),
+            session: Some("s1".into()),
+            data: json!({"item": "i2"}),
+        };
+        let loot_open = compute_loot_rankings(&meta, &[flea_ev], 10, 10);
+        assert_eq!(loot_open["flea_open"], true);
+        assert_eq!(loot_open["flea_label"], "LIVE MARKET DATA");
+    }
+
+    #[test]
+    fn ws6_shipping_delay_and_healthy_alternative_never_blocked() {
+        let dir = TestDir::new("ws6-precedence");
+        let meta_json = json!({
+            "version": 3,
+            "quests": {
+                "6752f6d83038f7df520c83e8": {"name": "Prereq BTR", "trader": "Prapor", "requires": []},
+                "673f348dd3346c21670217e7": {
+                    "name": "Shipping Delay - Part 1",
+                    "trader": "Prapor",
+                    "map": "Woods",
+                    "min_level": 20,
+                    "requires": ["6752f6d83038f7df520c83e8"]
+                },
+                "669fa38fad7f1eac2607ed46": {"name": "Prereq Health", "trader": "Therapist", "requires": []},
+                "669fa3910c828825de06d69f": {
+                    "name": "A Healthy Alternative",
+                    "trader": "Therapist",
+                    "map": "Shoreline",
+                    "min_level": 35,
+                    "requires": ["669fa38fad7f1eac2607ed46"]
+                }
+            }
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let events = vec![
+            Event {
+                id: "sd1".into(),
+                v: 1,
+                ts: 1700000100,
+                kind: "quest.started".into(),
+                session: Some("s1".into()),
+                data: json!({"quest": "673f348dd3346c21670217e7", "trader": "54cb50c76803fa8b248b4571"}),
+            },
+            Event {
+                id: "ha1".into(),
+                v: 1,
+                ts: 1700000200,
+                kind: "quest.started".into(),
+                session: Some("s1".into()),
+                data: json!({"quest": "669fa3910c828825de06d69f", "trader": "54cb57776803fa99248b456e"}),
+            },
+        ];
+        let mut manual = Manual::default();
+        manual.level = Some(10); // below both min_levels
+        // Also mark prereq active to verify active prereq never blocks an active quest
+        manual.quests.insert(
+            "6752f6d83038f7df520c83e8".into(),
+            ManualQuest { state: Some("active".into()), ..Default::default() },
+        );
+        manual.quests.insert(
+            "669fa38fad7f1eac2607ed46".into(),
+            ManualQuest { state: Some("active".into()), ..Default::default() },
+        );
+
+        let snap = build_snapshot(&events, &manual, &meta, &Cursor::default());
+        for qname in ["Shipping Delay - Part 1", "A Healthy Alternative"] {
+            let q = snap["quests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["name"] == qname)
+                .unwrap_or_else(|| panic!("missing quest {qname}"));
+            assert_eq!(q["state"], "active");
+            assert!(q.get("blocked_kind").is_none(), "{qname} must not have blocked_kind");
+            assert!(q.get("blocked_keys").is_none(), "{qname} must not have blocked_keys");
+        }
+        // Both counted as runnable on their respective maps
+        for mp in ["Woods", "Shoreline"] {
+            let m = snap["maps"].as_array().unwrap().iter().find(|x| x["map"] == mp).unwrap();
+            assert_eq!(m["runnable"], 1, "{mp} runnable");
+            assert_eq!(m["blocked"], 0, "{mp} blocked");
+        }
     }
 
     #[test]

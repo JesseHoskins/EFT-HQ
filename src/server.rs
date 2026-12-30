@@ -771,6 +771,30 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
             (Method::Get, "/api/snapshot") => {
                 json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture, &runtime))
             }
+            (Method::Get, "/api/loot") => {
+                let limit = query_param(&raw_url, "limit")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .map(|n| n.clamp(1, 500))
+                    .unwrap_or(100);
+                let snap = current_snapshot(&cfg);
+                let events = state::load_events(&cfg.data_dir);
+                let meta = Meta::load(&cfg.data_dir);
+                let player_level = snap
+                    .pointer("/level/value")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                json_response(200, &state::compute_loot_rankings(&meta, &events, player_level, limit))
+            }
+            (Method::Get, "/api/item-check") => {
+                let q = query_param(&raw_url, "id")
+                    .or_else(|| query_param(&raw_url, "q"))
+                    .unwrap_or_default();
+                let snap = current_snapshot(&cfg);
+                match state::compute_item_check(&snap, &q) {
+                    Some(v) => json_response(200, &v),
+                    None => json_response(404, &json!({ "error": "item not found" })),
+                }
+            }
             (Method::Get, "/api/logs") => {
                 json_response(200, &runtime.build_logs_info(&cfg, None))
             }

@@ -4159,4 +4159,369 @@ th {
 .session-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .activity-row { grid-template-columns: 48px auto minmax(0, 1fr); gap: 6px 8px; }
   .session-logs-path { max-width: 100%; }
+  .items-loot-grid { grid-template-columns: 1fr; }
+}
+
+/* ---------- v2.5: Items tab (Check Item, Watch For, Loot) ---------- */
+.items-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.items-panel {
+  padding: 12px 16px;
+}
+.items-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+}
+.items-panel-head h2 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.items-panel-sub {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--faint);
+}
+.items-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.items-check-input {
+  flex: 1 1 320px;
+  max-width: 480px;
+  height: 32px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  font: 12.5px/1 var(--sans);
+}
+.items-check-input:hover { border-color: var(--faint); }
+.items-check-input::placeholder { color: var(--faint); }
+.items-check-results {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line-soft);
+}
+.items-check-row-item {
+  display: grid;
+  grid-template-columns: 24px minmax(140px, 240px) minmax(0, 1fr);
+  align-items: start;
+  gap: 6px 12px;
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.items-check-row-item:last-child { border-bottom: 0; }
+.items-check-row-item:hover { background: var(--surf-2); }
+.items-check-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.items-check-verdicts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.item-result-verdict.future {
+  color: var(--amber);
+  font-weight: 500;
+}
+.verdict.future {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.watch-tier {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.watch-tier + .watch-tier {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.watch-tier-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.watch-tier-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.watch-tier-sub {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--faint);
+}
+.watch-dist {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--faint);
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--surf);
+  white-space: nowrap;
+}
+.watch-chip.is-coming-up {
+  opacity: 0.9;
+}
+.watch-chip.is-key {
+  border-color: var(--alert-border);
+  background: var(--alert-soft);
+}
+.watch-chip.is-key .watch-name {
+  color: var(--alert);
+}
+
+.items-loot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.loot-flea-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+  white-space: nowrap;
+}
+.loot-flea-badge.is-live {
+  border-color: var(--sell-border);
+  background: var(--sell-soft);
+  color: var(--sell);
+}
+.loot-table-wrap {
+  overflow-x: auto;
+}
+.loot-table th,
+.loot-table td {
+  padding: 6px 8px 6px 0;
+  vertical-align: middle;
+}
+.loot-table th.num-col,
+.loot-table td.num-col {
+  text-align: right;
+  white-space: nowrap;
+}
+.loot-item-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.loot-why {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.loot-pps {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* ---------- v2.5: Tasks collapsible leverage groups ---------- */
+.task-group {
+  border-bottom: 1px solid var(--line);
+}
+.task-group:last-child {
+  border-bottom: 0;
+}
+.task-group-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 16px;
+  background: var(--surf);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.task-group-toggle:hover {
+  background: var(--surf-2);
+  color: var(--text);
+}
+.task-group-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.task-group-chev {
+  display: inline-block;
+  width: 10px;
+  font-size: 10px;
+  color: var(--faint);
+}
+.task-group-band-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--faint);
+}
+.task-group-toggle.is-high .task-group-label {
+  color: var(--amber);
+}
+.task-group-body {
+  border-top: 1px solid var(--line-soft);
+}
+
+/* ---------- v2.5: Quest card Bring line ---------- */
+.quest-bring-line {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.quest-bring-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+.bring-key {
+  color: var(--alert);
+}
+.bring-fir {
+  color: var(--muted);
+}
+
+/* ---------- v2.5: Session Parser Health collapsible rows ---------- */
+.health-collapse {
+  margin-top: 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.health-collapse-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.health-collapse-toggle:hover {
+  background: var(--surf-2);
+  color: var(--text);
+}
+.health-collapse-toggle.is-bad {
+  color: var(--alert);
+}
+.health-collapse-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.health-collapse-body {
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.health-info-row {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  padding: 5px 8px;
+  background: var(--surf);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.health-info-row code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+/* ---------- v2.5: Hideout roster additions ---------- */
+.hideout-status-badge.not-built {
+  color: var(--faint);
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.hideout-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.hideout-source-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 5px;
+}
+
+/* ---------- v2.5: Style consistency sweep ---------- */
+.subview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.view-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.view-head h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
 }

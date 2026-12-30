@@ -389,6 +389,21 @@ def find_tarkov_dev_map_cfg(td_maps, slug):
     return None
 
 
+
+# v2.5 WS5(d): upstream tarkov.dev labels for these POIs are Cyrillic;
+# the app renders English only. Keys are the exact upstream strings.
+LABEL_TEXT_OVERRIDES = {
+    "ТАРЗДРАВ": "Tarzdrav",
+    "МЕБЕЛЬ МК": "Mebel MK",
+    "ПУШКИН": "Pushkin",
+    "МУЗЕЙ ИСТОРИИ": "History Museum",
+    "ЗАКРЫТО НА РЕМОНТ": "Closed for Renovation",
+    "НА-СВЯЗИ": "Na-Svyazi",
+    "СКОРО ОТКРЫТИЕ": "Opening Soon",
+    "АПТЕКА": "Pharmacy",
+    "д - Warehouse Bunkers": "D - Warehouse Bunkers",
+}
+
 def main():
     parser = argparse.ArgumentParser(description="Fetch tarkov.dev map metadata for eft-hq")
     parser.add_argument(
@@ -496,6 +511,8 @@ def main():
 
         labels = []
         for lbl in td_cfg.get("labels") or []:
+            if lbl.get("text") in LABEL_TEXT_OVERRIDES:
+                lbl = {**lbl, "text": LABEL_TEXT_OVERRIDES[lbl["text"]]}
             lp = lbl.get("position")
             if isinstance(lp, list) and len(lp) == 2 and lbl.get("text"):
                 u, v = project(lp[0], lp[1], clamp=True)

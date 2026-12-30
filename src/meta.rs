@@ -13,6 +13,91 @@ use std::path::Path;
 use crate::state::{normalize_quest_name, slugify};
 use crate::timeutil;
 
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+pub struct RequiredItem {
+    pub item: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "one")]
+    pub count: i64,
+    #[serde(default)]
+    pub fir: bool,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+pub struct QuestItemMeta {
+    pub item: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "one")]
+    pub count: i64,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+pub struct KeyItemMeta {
+    pub item: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+pub struct ItemMarket {
+    #[serde(default = "one")]
+    pub w: i64,
+    #[serde(default = "one")]
+    pub h: i64,
+    #[serde(default = "one")]
+    pub s: i64,
+    #[serde(default)]
+    pub nf: bool,
+    #[serde(default)]
+    pub t: Option<String>,
+    #[serde(default)]
+    pub tp: i64,
+    #[serde(default)]
+    pub tps: i64,
+    #[serde(default)]
+    pub tr: f64,
+    #[serde(default)]
+    pub fp: i64,
+    #[serde(default)]
+    pub fps: i64,
+    #[serde(default)]
+    pub fl: i64,
+    #[serde(default)]
+    pub fh: i64,
+    #[serde(default)]
+    pub fo: i64,
+    #[serde(default)]
+    pub fc: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+pub struct FleaMeta {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default = "default_flea_min_level")]
+    pub min_level: i64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allowed_currencies: Vec<String>,
+    #[serde(default)]
+    pub pvp_season_rub_count: i64,
+    #[serde(default)]
+    pub fetched_utc: Option<String>,
+}
+
+fn default_flea_min_level() -> i64 {
+    15
+}
+
 #[derive(Deserialize, Clone, Default)]
 pub struct FirItem {
     pub item: String,
@@ -95,6 +180,12 @@ pub struct QuestMeta {
     #[serde(default)]
     pub fir_items: Vec<FirItem>,
     #[serde(default)]
+    pub required_items: Vec<RequiredItem>,
+    #[serde(default)]
+    pub quest_items: Vec<QuestItemMeta>,
+    #[serde(default)]
+    pub key_items: Vec<KeyItemMeta>,
+    #[serde(default)]
     pub keys: Vec<String>,
     #[serde(default)]
     pub requires: Vec<String>,
@@ -165,6 +256,8 @@ pub struct HideoutStationReq {
 pub struct HideoutLevelMeta {
     pub level: i64,
     #[serde(default)]
+    pub construction_time: i64,
+    #[serde(default)]
     pub items: Vec<HideoutItemReq>,
     #[serde(default)]
     pub trader_requirements: Vec<HideoutTraderReq>,
@@ -193,6 +286,10 @@ struct MetaFile {
     items: HashMap<String, String>,
     #[serde(default)]
     item_icons: HashMap<String, String>,
+    #[serde(default)]
+    item_market: HashMap<String, ItemMarket>,
+    #[serde(default)]
+    flea_meta: Option<FleaMeta>,
     #[serde(default)]
     crafts: Vec<CraftMeta>,
     #[serde(default)]
@@ -465,6 +562,8 @@ pub struct Meta {
     items: HashMap<String, String>,
     item_icons: HashMap<String, String>,
     item_icons_by_name: HashMap<String, String>,
+    item_market: HashMap<String, ItemMarket>,
+    flea_meta: Option<FleaMeta>,
     crafts: Vec<CraftMeta>,
     traders: HashMap<String, String>,
     trader_levels_by_name: HashMap<String, Vec<TraderLevel>>,
@@ -494,6 +593,21 @@ fn merge_meta_and_override(m: &QuestMeta, o: &QuestMeta) -> QuestMeta {
             m.fir_items.clone()
         } else {
             o.fir_items.clone()
+        },
+        required_items: if !m.required_items.is_empty() {
+            m.required_items.clone()
+        } else {
+            o.required_items.clone()
+        },
+        quest_items: if !m.quest_items.is_empty() {
+            m.quest_items.clone()
+        } else {
+            o.quest_items.clone()
+        },
+        key_items: if !m.key_items.is_empty() {
+            m.key_items.clone()
+        } else {
+            o.key_items.clone()
         },
         keys: if !m.keys.is_empty() { m.keys.clone() } else { o.keys.clone() },
         requires: if !m.requires.is_empty() {
@@ -547,6 +661,21 @@ fn merge_user_override_over(u: &QuestMeta, base: &QuestMeta) -> QuestMeta {
         } else {
             base.fir_items.clone()
         },
+        required_items: if !u.required_items.is_empty() {
+            u.required_items.clone()
+        } else {
+            base.required_items.clone()
+        },
+        quest_items: if !u.quest_items.is_empty() {
+            u.quest_items.clone()
+        } else {
+            base.quest_items.clone()
+        },
+        key_items: if !u.key_items.is_empty() {
+            u.key_items.clone()
+        } else {
+            base.key_items.clone()
+        },
         keys: if !u.keys.is_empty() { u.keys.clone() } else { base.keys.clone() },
         requires: if !u.requires.is_empty() {
             u.requires.clone()
@@ -587,6 +716,8 @@ impl Meta {
                 m.quests = f.quests;
                 m.items = f.items;
                 m.item_icons = f.item_icons;
+                m.item_market = f.item_market;
+                m.flea_meta = f.flea_meta;
                 m.crafts = f.crafts;
                 m.traders = f.traders;
                 raw_trader_levels = f.trader_levels;
@@ -772,6 +903,29 @@ impl Meta {
 
     pub fn all_items(&self) -> impl Iterator<Item = (&String, &String)> {
         self.items.iter()
+    }
+
+    pub fn item_market(&self, id: &str) -> Option<&ItemMarket> {
+        self.item_market.get(id)
+    }
+
+    pub fn all_item_market(&self) -> impl Iterator<Item = (&String, &ItemMarket)> {
+        self.item_market.iter()
+    }
+
+    pub fn flea_meta(&self) -> Option<&FleaMeta> {
+        self.flea_meta.as_ref()
+    }
+
+    pub fn item_id_by_name(&self, name: &str) -> Option<&str> {
+        let needle = name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.items
+            .iter()
+            .find(|(_, v)| v.eq_ignore_ascii_case(needle))
+            .map(|(k, _)| k.as_str())
     }
 
     pub fn has_meta_quest(&self, id: Option<&str>, key: &str) -> bool {

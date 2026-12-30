@@ -800,6 +800,8 @@ pub struct LineOutcome {
     pub consumed: usize,
     pub parse_errors: u64,
     pub error_details: Vec<ParseErrorDetail>,
+    pub unrecognized_lines: u64,
+    pub unrecognized_line_details: Vec<ParseErrorDetail>,
 }
 
 /// Parse application_*.log lines (raid lifecycle + session mode).
@@ -971,13 +973,41 @@ pub fn parse_application_from_line(
             pending.short_id = None;
         }
     }
-    LineOutcome { events, consumed, parse_errors, error_details }
+    LineOutcome {
+        events,
+        consumed,
+        parse_errors,
+        error_details,
+        unrecognized_lines: 0,
+        unrecognized_line_details: Vec::new(),
+    }
 }
 
-/// Parse network-connection_*.log lines using the verified 11-line EFT state-machine
+/// True for known-benign EFT network-connection lines that carry no state-machine
+/// transition event and must never count as parse errors or unrecognized lines.
+pub fn is_benign_network_line(trimmed: &str) -> bool {
+    trimmed.starts_with("Connect (")
+        || trimmed.starts_with("Exit to the 'Initial' state (")
+        || trimmed.starts_with("Enter to the 'Connecting' state (")
+        || trimmed.starts_with("Send connect (")
+        || trimmed.starts_with("Disconnect (")
+        || trimmed.starts_with("Send disconnect (")
+        || trimmed.starts_with("Statistics (")
+        || trimmed.starts_with("Thread processing exceeded the limit [")
+        || trimmed == "Thread was being aborted."
+        // Normal EFT networking telemetry (dropped/malformed UDP packets).
+        || trimmed.starts_with("Rejected packets (")
+        || trimmed.starts_with("Rejected packet (")
+        || trimmed == "Rejected packets"
+}
+
+/// Parse network-connection_*.log lines using the verified EFT state-machine
 /// grammar. Emits net.connect on "Enter to the 'Connected' state (" and
 /// net.disconnect on "Enter to the 'Disconnected' state (". Known companion lines
-/// are recognized silently; unrecognized headers/channels increment parse_errors.
+/// (including the Rejected-packets family) are recognized silently. Unrecognized
+/// network-connection lines are recorded as informational `unrecognized_lines`
+/// (never `parse_errors`). Only genuine failures (malformed header, unexpected
+/// channel, empty message) increment `parse_errors`.
 pub fn parse_network(
     session: &str,
     file: &str,
@@ -1001,6 +1031,8 @@ pub fn parse_network_from_line(
     let mut events = Vec::new();
     let mut parse_errors = 0u64;
     let mut error_details = Vec::new();
+    let mut unrecognized_lines = 0u64;
+    let mut unrecognized_line_details = Vec::new();
     let lines = lines_with_len(data);
     let mut consumed = 0usize;
     for (idx, (line, len)) in lines.iter().enumerate() {
@@ -1063,24 +1095,15 @@ pub fn parse_network_from_line(
             events.push(make_event(session, file, off, naive_ts + tz_correction, "net.connect", json!({})));
         } else if trimmed.starts_with("Enter to the 'Disconnected' state (") {
             events.push(make_event(session, file, off, naive_ts + tz_correction, "net.disconnect", json!({})));
-        } else if trimmed.starts_with("Connect (")
-            || trimmed.starts_with("Exit to the 'Initial' state (")
-            || trimmed.starts_with("Enter to the 'Connecting' state (")
-            || trimmed.starts_with("Send connect (")
-            || trimmed.starts_with("Disconnect (")
-            || trimmed.starts_with("Send disconnect (")
-            || trimmed.starts_with("Statistics (")
-            || trimmed.starts_with("Thread processing exceeded the limit [")
-            || trimmed == "Thread was being aborted."
-        {
-            // Known companion state-machine line; no event emitted, no error counted.
+        } else if is_benign_network_line(trimmed) {
+            // Known companion or benign network telemetry line; ignored cleanly.
             continue;
         } else {
-            parse_errors += 1;
+            unrecognized_lines += 1;
             push_parse_error(
-                &mut error_details,
+                &mut unrecognized_line_details,
                 "network",
-                "unknown_network_line",
+                "unrecognized_network_line",
                 sanitize_network_template(trimmed),
                 session,
                 file,
@@ -1089,7 +1112,14 @@ pub fn parse_network_from_line(
             );
         }
     }
-    LineOutcome { events, consumed, parse_errors, error_details }
+    LineOutcome {
+        events,
+        consumed,
+        parse_errors,
+        error_details,
+        unrecognized_lines,
+        unrecognized_line_details,
+    }
 }
 
 pub struct OutputOutcome {
@@ -1259,32 +1289,31 @@ mod tests {
         let raw = format!("{line1}{line2}{line3}{line4}{line5}");
 
         let out = parse_network(sess, file, 0, raw.as_bytes(), 0);
-        assert_eq!(out.parse_errors, 4);
-        assert_eq!(out.error_details.len(), 3);
+        // Rejected packets lines (2x) are benign/ignored; other-channel is a real error;
+        // WeirdToken is informational unrecognized_lines (never a parse error).
+        assert_eq!(out.parse_errors, 1);
+        assert_eq!(out.error_details.len(), 1);
+        assert_eq!(out.error_details[0].reason, "unknown_channel");
+        assert_eq!(out.error_details[0].template, None);
+        assert_eq!(out.error_details[0].line, 4);
+        assert_eq!(out.error_details[0].count, 1);
 
-        let d0 = &out.error_details[0];
-        assert_eq!(d0.kind, "network");
-        assert_eq!(d0.reason, "unknown_network_line");
-        assert_eq!(d0.template.as_deref(), Some("Rejected packets"));
-        assert_eq!(d0.log_file, format!("{sess}/{file}"));
-        assert_eq!(d0.line, 2);
-        assert_eq!(d0.offset, line1.len() as u64);
-        assert_eq!(d0.count, 2);
-        assert_eq!(d0.client_version.as_deref(), Some("1.4.0.1.49629"));
+        assert_eq!(out.unrecognized_lines, 1);
+        assert_eq!(out.unrecognized_line_details.len(), 1);
+        let u0 = &out.unrecognized_line_details[0];
+        assert_eq!(u0.kind, "network");
+        assert_eq!(u0.reason, "unrecognized_network_line");
+        assert_eq!(u0.template.as_deref(), Some("WeirdToken"));
+        assert_eq!(u0.log_file, format!("{sess}/{file}"));
+        assert_eq!(u0.line, 5);
+        assert_eq!(u0.count, 1);
+        assert_eq!(u0.client_version.as_deref(), Some("1.4.0.1.49629"));
 
-        let d1 = &out.error_details[1];
-        assert_eq!(d1.reason, "unknown_channel");
-        assert_eq!(d1.template, None);
-        assert_eq!(d1.line, 4);
-        assert_eq!(d1.count, 1);
-
-        let d2 = &out.error_details[2];
-        assert_eq!(d2.reason, "unknown_network_line");
-        assert_eq!(d2.template.as_deref(), Some("WeirdToken"));
-        assert_eq!(d2.line, 5);
-        assert_eq!(d2.count, 1);
-
-        let serialized = serde_json::to_string(&out.error_details).unwrap();
+        let serialized = format!(
+            "{}{}",
+            serde_json::to_string(&out.error_details).unwrap(),
+            serde_json::to_string(&out.unrecognized_line_details).unwrap()
+        );
         for forbidden in [
             "203.0.113.42",
             "198.51.100.7",
@@ -1349,8 +1378,9 @@ mod tests {
             b"2026-12-29 13:20:05.000|1.4.0.1.49629|Info|network-connection|Unknown event (token=xyz)\n",
             0,
         );
-        assert_eq!(out.error_details.len(), 1);
-        let lf = &out.error_details[0].log_file;
+        assert_eq!(out.parse_errors, 0);
+        assert_eq!(out.unrecognized_line_details.len(), 1);
+        let lf = &out.unrecognized_line_details[0].log_file;
         assert!(!lf.contains("C:\\"));
         assert!(!lf.contains("alice"));
         assert_eq!(
@@ -1363,11 +1393,13 @@ mod tests {
     fn parse_incremental_from_line_and_legacy_unknown_line() {
         let data = b"2026-12-29 13:20:05.000|1.4.0.1.49629|Info|network-connection|Alpha event (1)\n";
         let known = parse_network_from_line("log_2026.12.29_1.4.0.1.49629", "net.log", 200, Some(32), data, 0);
-        assert_eq!(known.error_details[0].line, 33);
-        assert_eq!(known.error_details[0].offset, 200);
+        assert_eq!(known.parse_errors, 0);
+        assert_eq!(known.unrecognized_line_details[0].line, 33);
+        assert_eq!(known.unrecognized_line_details[0].offset, 200);
 
         let legacy = parse_network_from_line("log_2026.12.29_1.4.0.1.49629", "net.log", 200, None, data, 0);
-        assert_eq!(legacy.error_details[0].line, 0);
-        assert_eq!(legacy.error_details[0].offset, 200);
+        assert_eq!(legacy.parse_errors, 0);
+        assert_eq!(legacy.unrecognized_line_details[0].line, 0);
+        assert_eq!(legacy.unrecognized_line_details[0].offset, 200);
     }
 }
