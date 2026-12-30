@@ -139,6 +139,16 @@ pub fn pick_logs_folder_native() -> Result<Option<PathBuf>, String> {
     Err("native folder picker is not supported on this platform".to_string())
 }
 
+#[cfg(not(windows))]
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
+    Err("Start with Windows is only supported on Windows".to_string())
+}
+
 #[cfg(windows)]
 pub fn run(cfg: Config, config_path: PathBuf) -> Result<(), String> {
     win::run(cfg, config_path)
@@ -147,6 +157,18 @@ pub fn run(cfg: Config, config_path: PathBuf) -> Result<(), String> {
 #[cfg(windows)]
 pub fn pick_logs_folder_native() -> Result<Option<PathBuf>, String> {
     win::pick_logs_folder_native()
+}
+
+#[cfg(windows)]
+pub fn is_autostart_enabled() -> bool {
+    win::is_autostart_enabled()
+}
+
+#[cfg(windows)]
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    let exe_path =
+        std::env::current_exe().map_err(|e| format!("cannot locate current exe: {}", e))?;
+    win::set_autostart_enabled(&exe_path, enabled)
 }
 
 #[cfg(windows)]
@@ -1090,7 +1112,7 @@ mod win {
             .map_err(|_| "folder picker thread panicked".to_string())?
     }
 
-    fn is_autostart_enabled() -> bool {
+    pub(super) fn is_autostart_enabled() -> bool {
         let subkey = to_wide(RUN_SUBKEY);
         let name = to_wide(RUN_VALUE_NAME);
         unsafe {
@@ -1120,7 +1142,7 @@ mod win {
         }
     }
 
-    fn set_autostart_enabled(exe_path: &Path, enabled: bool) -> Result<(), String> {
+    pub(super) fn set_autostart_enabled(exe_path: &Path, enabled: bool) -> Result<(), String> {
         let subkey = to_wide(RUN_SUBKEY);
         let name = to_wide(RUN_VALUE_NAME);
         unsafe {

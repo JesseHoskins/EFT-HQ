@@ -59,6 +59,29 @@ pub enum UpdateCheckResult {
     Skipped { reason: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateProbeResult {
+    UpToDate {
+        current: Option<String>,
+    },
+    Available {
+        current: Option<String>,
+        latest: String,
+        subject: Option<String>,
+    },
+    Skipped {
+        reason: String,
+    },
+}
+
+struct LatestReleaseInfo {
+    asset_url: String,
+    remote_ver: VersionInfo,
+    asset_ts: Option<i64>,
+    remote_short: String,
+    changelog_subject: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VersionInfo {
     pub sha: Option<String>,
@@ -542,6 +565,15 @@ fn read_local_version(app_dir: &Path) -> VersionInfo {
     }
 }
 
+/// Read the local short commit SHA from `app_dir/version.txt`, if present.
+pub fn read_local_version_short(app_dir: &Path) -> Option<String> {
+    read_local_version(app_dir)
+        .sha
+        .as_deref()
+        .map(short_sha)
+        .map(str::to_string)
+}
+
 /// Remove stale `eft-hq.exe.old*` files left behind after a self-update.
 ///
 /// Safe to call at startup; silently ignores missing directory or locked files.
@@ -874,24 +906,12 @@ where
     swap_res
 }
 
-fn check_and_update_inner<F, G>(
-    app_dir: &Path,
-    stop_child: F,
-    respawn_child: G,
-    defer_respawn_on_success: bool,
-) -> Result<UpdateCheckResult, String>
-where
-    F: FnOnce(),
-    G: FnOnce(),
-{
-    let local_ver = read_local_version(app_dir);
-    let token = read_github_token();
-
+fn fetch_latest_release(token: Option<&str>) -> Result<LatestReleaseInfo, String> {
     let api_url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let body_bytes = http_get(
         &api_url,
         "application/vnd.github+json",
-        token.as_deref(),
+        token,
         true,
         API_TIMEOUT_MS,
     )?;
@@ -911,8 +931,6 @@ where
         release.published_at.as_deref(),
     );
     let changelog_subject = extract_changelog_subject(release.body.as_deref());
-
-    let local_short = local_ver.sha.as_deref().map(short_sha).map(str::to_string);
     let remote_short = remote_ver
         .sha
         .as_deref()
@@ -921,7 +939,63 @@ where
         .or_else(|| release.tag_name.clone())
         .unwrap_or_else(|| "latest".to_string());
 
-    if !is_newer(&local_ver, &remote_ver, asset_ts) {
+    Ok(LatestReleaseInfo {
+        asset_url: asset.url.clone(),
+        remote_ver,
+        asset_ts,
+        remote_short,
+        changelog_subject,
+    })
+}
+
+fn evaluate_release_probe(local_ver: &VersionInfo, info: &LatestReleaseInfo) -> UpdateProbeResult {
+    let local_short = local_ver.sha.as_deref().map(short_sha).map(str::to_string);
+    if !is_newer(local_ver, &info.remote_ver, info.asset_ts) {
+        return UpdateProbeResult::UpToDate {
+            current: local_short.or_else(|| Some(info.remote_short.clone())),
+        };
+    }
+    UpdateProbeResult::Available {
+        current: local_short,
+        latest: info.remote_short.clone(),
+        subject: info.changelog_subject.clone(),
+    }
+}
+
+/// Read-only update check for the Settings UI.
+///
+/// Queries the latest GitHub release and compares it with `app_dir/version.txt`
+/// without downloading assets, stopping the hub, or modifying any files.
+pub fn check_for_update(app_dir: &Path) -> UpdateProbeResult {
+    let local_ver = read_local_version(app_dir);
+    let token = read_github_token();
+    match fetch_latest_release(token.as_deref()) {
+        Ok(info) => evaluate_release_probe(&local_ver, &info),
+        Err(reason) => {
+            let clean = sanitize_reason(&reason);
+            log_update_event(app_dir, &format!("update check skipped: {clean}"));
+            UpdateProbeResult::Skipped { reason: clean }
+        }
+    }
+}
+
+fn check_and_update_inner<F, G>(
+    app_dir: &Path,
+    stop_child: F,
+    respawn_child: G,
+    defer_respawn_on_success: bool,
+) -> Result<UpdateCheckResult, String>
+where
+    F: FnOnce(),
+    G: FnOnce(),
+{
+    let local_ver = read_local_version(app_dir);
+    let token = read_github_token();
+    let info = fetch_latest_release(token.as_deref())?;
+    let local_short = local_ver.sha.as_deref().map(short_sha).map(str::to_string);
+    let remote_short = info.remote_short;
+
+    if !is_newer(&local_ver, &info.remote_ver, info.asset_ts) {
         let current = local_short.unwrap_or(remote_short);
         return Ok(UpdateCheckResult::UpToDate { current });
     }
@@ -937,7 +1011,7 @@ where
 
     // Download and fully extract/validate BEFORE stopping the running child.
     let zip_bytes = http_get(
-        &asset.url,
+        &info.asset_url,
         "application/octet-stream",
         token.as_deref(),
         false,
@@ -959,15 +1033,15 @@ where
         || -> Result<(), String> {
             swap_extracted_dir(&src_root, app_dir)?;
             if find_file_in_dir_ci(&src_root, "version.txt").is_none() {
-                if let Some(ref sha) = remote_ver.sha {
-                    let text = match remote_ver.ts {
+                if let Some(ref sha) = info.remote_ver.sha {
+                    let text = match info.remote_ver.ts {
                         Some(ts) => format!("{sha} {}", timeutil::iso(ts)),
                         None => sha.clone(),
                     };
                     write_file_atomic(&app_dir.join("version.txt"), text.as_bytes())?;
                 }
             }
-            if let Some(ref subject) = changelog_subject {
+            if let Some(ref subject) = info.changelog_subject {
                 write_file_atomic(&app_dir.join(CHANGELOG_FILE), subject.as_bytes())?;
             }
             Ok(())
@@ -1758,5 +1832,80 @@ mod tests {
         );
         assert_eq!(fs::read(app_dir.join("config.json")).unwrap(), user_cfg);
         assert_eq!(fs::read(data_dir.join("config.json")).unwrap(), user_data_cfg);
+    }
+
+    #[test]
+    fn apply_update_zip_exe_only_without_bat() {
+        let dir = TempDirGuard::new("eft-hq-upd-exe-only").unwrap();
+        let app_dir = &dir.path;
+        let data_dir = app_dir.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let user_cfg = br#"{"port":47812,"maps_extracts_default":true}"#;
+        fs::write(app_dir.join("eft-hq.exe"), b"OLD_EXE").unwrap();
+        fs::write(app_dir.join("config.json"), user_cfg).unwrap();
+
+        let zip_bytes = make_zip(&[
+            ("eft-hq.exe", b"NEW_EXE"),
+            ("version.txt", b"abcdef1 2026-12-30T01:00:00Z"),
+            ("LICENSE", b"MIT"),
+            ("data/tarkov-meta.json", b"{}"),
+        ]);
+
+        apply_update_zip(&zip_bytes, app_dir).unwrap();
+
+        assert_eq!(fs::read(app_dir.join("eft-hq.exe")).unwrap(), b"NEW_EXE");
+        assert_eq!(
+            fs::read(app_dir.join("version.txt")).unwrap(),
+            b"abcdef1 2026-12-30T01:00:00Z"
+        );
+        assert_eq!(fs::read(app_dir.join("LICENSE")).unwrap(), b"MIT");
+        assert_eq!(fs::read(app_dir.join("config.json")).unwrap(), user_cfg);
+        assert!(!app_dir.join("eft-hq.bat").exists());
+    }
+
+    #[test]
+    fn evaluate_release_probe_cases() {
+        let t1 = timeutil::parse_iso("2026-12-29T18:00:00Z");
+        let t2 = timeutil::parse_iso("2026-12-30T00:00:00Z");
+        let local = VersionInfo {
+            sha: Some("1111111abcdef".into()),
+            ts: t1,
+        };
+
+        let same_info = LatestReleaseInfo {
+            asset_url: "https://example.invalid/asset.zip".into(),
+            remote_ver: VersionInfo {
+                sha: Some("1111111abcdef".into()),
+                ts: t1,
+            },
+            asset_ts: t1,
+            remote_short: "1111111".into(),
+            changelog_subject: Some("same release".into()),
+        };
+        assert_eq!(
+            evaluate_release_probe(&local, &same_info),
+            UpdateProbeResult::UpToDate {
+                current: Some("1111111".into()),
+            }
+        );
+
+        let newer_info = LatestReleaseInfo {
+            asset_url: "https://example.invalid/asset.zip".into(),
+            remote_ver: VersionInfo {
+                sha: Some("2222222abcdef".into()),
+                ts: t2,
+            },
+            asset_ts: t2,
+            remote_short: "2222222".into(),
+            changelog_subject: Some("feat: settings tab".into()),
+        };
+        assert_eq!(
+            evaluate_release_probe(&local, &newer_info),
+            UpdateProbeResult::Available {
+                current: Some("1111111".into()),
+                latest: "2222222".into(),
+                subject: Some("feat: settings tab".into()),
+            }
+        );
     }
 }

@@ -1,9 +1,9 @@
 //! serve mode: tiny_http on 127.0.0.1 only. The localhost binding is the
 //! security boundary — no auth, no other interface is ever bound.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tiny_http::{Header, Method, Response, Server};
 
@@ -157,6 +157,7 @@ fn install_dir() -> Option<PathBuf> {
 struct LogsRuntime {
     cfg: Mutex<Config>,
     config_path: PathBuf,
+    config_lock: Mutex<()>,
     local_appdata: Option<String>,
 }
 
@@ -165,6 +166,7 @@ impl LogsRuntime {
         Self {
             cfg: Mutex::new(cfg),
             config_path,
+            config_lock: Mutex::new(()),
             local_appdata: std::env::var("LOCALAPPDATA").ok(),
         }
     }
@@ -211,6 +213,111 @@ impl LogsRuntime {
     }
 }
 
+fn read_maps_extracts_default(config_path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(config_path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    v.get("maps_extracts_default")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false)
+}
+
+fn save_maps_extracts_default(
+    config_path: &Path,
+    cfg: &Config,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut map: Map<String, Value> = match std::fs::read(config_path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(m)) => m,
+            _ => return Err("existing config.json is not a valid JSON object".to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut m = Map::new();
+            m.insert("data_dir".to_string(), json!(cfg.data_dir.to_string_lossy()));
+            m.insert("port".to_string(), json!(cfg.port));
+            if let Some(off) = cfg.utc_offset_minutes {
+                m.insert("utc_offset_minutes".to_string(), json!(off));
+            }
+            m
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    map.insert("maps_extracts_default".to_string(), json!(enabled));
+    if let Some(parent) = config_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let encoded = serde_json::to_vec_pretty(&Value::Object(map)).map_err(|e| e.to_string())?;
+    state::atomic_write(config_path, &encoded).map_err(|e| e.to_string())
+}
+
+fn build_settings_json(cfg: &Config, runtime: &LogsRuntime, capture: &CaptureController) -> Value {
+    json!({
+        "start_with_windows": crate::tray::is_autostart_enabled(),
+        "capture_enabled": capture.status().enabled,
+        "maps_extracts_default": read_maps_extracts_default(&runtime.config_path),
+        "port": cfg.port,
+    })
+}
+
+fn format_update_probe_json(
+    probe: crate::update::UpdateProbeResult,
+    local_current: Option<String>,
+) -> Value {
+    match probe {
+        crate::update::UpdateProbeResult::UpToDate { current } => {
+            let message = match current.as_deref() {
+                Some(cur) => format!("Already up to date ({cur})."),
+                None => "Already up to date.".to_string(),
+            };
+            json!({
+                "ok": true,
+                "update_available": false,
+                "current": current,
+                "latest": current,
+                "subject": Value::Null,
+                "message": message,
+            })
+        }
+        crate::update::UpdateProbeResult::Available {
+            current,
+            latest,
+            subject,
+        } => {
+            let base = match current.as_deref() {
+                Some(cur) => format!("Update available: {cur} -> {latest}"),
+                None => format!("Update available: {latest}"),
+            };
+            let message = match subject.as_deref() {
+                Some(s) => format!("{base} — {s}"),
+                None => base,
+            };
+            json!({
+                "ok": true,
+                "update_available": true,
+                "current": current,
+                "latest": latest,
+                "subject": subject,
+                "message": message,
+            })
+        }
+        crate::update::UpdateProbeResult::Skipped { reason } => json!({
+            "ok": false,
+            "update_available": false,
+            "current": local_current,
+            "latest": Value::Null,
+            "subject": Value::Null,
+            "error": reason,
+            "message": format!("Update check unavailable: {reason}"),
+        }),
+    }
+}
+
 fn enrich_snapshot(mut snap: Value, capture: &CaptureController, runtime: &LogsRuntime) -> Value {
     let raids_override = snap
         .pointer("/health/raids_parsed")
@@ -218,11 +325,13 @@ fn enrich_snapshot(mut snap: Value, capture: &CaptureController, runtime: &LogsR
         .map(|n| n as usize);
     let cfg = runtime.current_cfg();
     let logs_val = runtime.build_logs_info(&cfg, raids_override);
+    let settings_val = build_settings_json(&cfg, runtime, capture);
     if let Value::Object(ref mut map) = snap {
         if let Ok(cap_val) = serde_json::to_value(capture.status()) {
             map.insert("capture".to_string(), cap_val);
         }
         map.insert("logs".to_string(), logs_val);
+        map.insert("settings".to_string(), settings_val);
         if let Some(subject) = install_dir().and_then(|d| crate::update::read_last_update_subject(&d)) {
             map.insert("last_update".to_string(), json!(subject));
         }
@@ -246,7 +355,11 @@ fn apply_selected_logs_dir(
             }),
         );
     };
-    if let Err(e) = state::save_logs_dir_config(&runtime.config_path, &cur_cfg, &path) {
+    let save_res = {
+        let _cfg_guard = runtime.config_lock.lock();
+        state::save_logs_dir_config(&runtime.config_path, &cur_cfg, &path)
+    };
+    if let Err(e) = save_res {
         return (
             500,
             json!({
@@ -731,6 +844,70 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                     None => json_response(404, &json!({ "error": "unknown map" })),
                 }
             }
+            (Method::Get, "/api/settings") => {
+                json_response(200, &build_settings_json(&cfg, &runtime, &capture))
+            }
+            (Method::Patch, "/api/settings") => match read_json_body(&mut req) {
+                Err((status, msg)) => json_response(status, &json!({ "error": msg })),
+                Ok(body) => {
+                    let Some(obj) = body.as_object() else {
+                        let _ = req.respond(json_response(
+                            400,
+                            &json!({ "error": "settings body must be a JSON object" }),
+                        ));
+                        continue;
+                    };
+                    let autostart_opt = match obj.get("start_with_windows") {
+                        None => None,
+                        Some(Value::Bool(b)) => Some(*b),
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "start_with_windows must be a boolean" }),
+                            ));
+                            continue;
+                        }
+                    };
+                    let extracts_opt = match obj.get("maps_extracts_default") {
+                        None => None,
+                        Some(Value::Bool(b)) => Some(*b),
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "maps_extracts_default must be a boolean" }),
+                            ));
+                            continue;
+                        }
+                    };
+                    if let Some(enabled) = autostart_opt {
+                        if let Err(e) = crate::tray::set_autostart_enabled(enabled) {
+                            let status = if cfg!(windows) { 500 } else { 501 };
+                            let _ = req.respond(json_response(status, &json!({ "error": e })));
+                            continue;
+                        }
+                    }
+                    if let Some(enabled) = extracts_opt {
+                        let save_res = {
+                            let _cfg_guard = runtime.config_lock.lock();
+                            save_maps_extracts_default(&runtime.config_path, &cfg, enabled)
+                        };
+                        if let Err(e) = save_res {
+                            let _ = req.respond(json_response(
+                                500,
+                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
+                            ));
+                            continue;
+                        }
+                    }
+                    json_response(200, &build_settings_json(&cfg, &runtime, &capture))
+                }
+            },
+            (Method::Post, "/api/update/check") => {
+                let app_dir = install_dir().unwrap_or_else(|| PathBuf::from("."));
+                let local_current = crate::update::read_local_version_short(&app_dir);
+                let probe = crate::update::check_for_update(&app_dir);
+                json_response(200, &format_update_probe_json(probe, local_current))
+            }
             (Method::Get, "/api/capture") => match serde_json::to_value(capture.status()) {
                 Ok(v) => json_response(200, &v),
                 Err(e) => json_response(500, &json!({ "error": e.to_string() })),
@@ -805,4 +982,110 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
         let _ = req.respond(resp);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::UpdateProbeResult;
+
+    fn temp_config_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir()
+            .join(format!("eft-hq-srv-{tag}-{}-{nanos}", std::process::id()))
+            .join("config.json")
+    }
+
+    #[test]
+    fn maps_extracts_default_persists_and_preserves_config_fields() {
+        let cfg_path = temp_config_path("extracts");
+        let dir = cfg_path.parent().unwrap().to_path_buf();
+        let cfg = Config {
+            logs_dir: Some(PathBuf::from(r"C:\Games\EFT\Logs")),
+            data_dir: dir.join("data"),
+            port: 47812,
+            utc_offset_minutes: Some(-300),
+        };
+
+        assert!(!read_maps_extracts_default(&cfg_path));
+        save_maps_extracts_default(&cfg_path, &cfg, true).unwrap();
+        assert!(read_maps_extracts_default(&cfg_path));
+
+        let saved: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
+        assert_eq!(saved.get("port").and_then(|v| v.as_u64()), Some(47812));
+        assert_eq!(saved.get("utc_offset_minutes").and_then(|v| v.as_i64()), Some(-300));
+        assert_eq!(
+            saved.get("maps_extracts_default").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        // Preserve unrelated existing fields when toggling back off.
+        let mut with_extra = saved.as_object().unwrap().clone();
+        with_extra.insert("logs_dir".to_string(), json!(r"D:\Tarkov\Logs"));
+        with_extra.insert("logs_prompted".to_string(), json!(true));
+        std::fs::write(
+            &cfg_path,
+            serde_json::to_vec_pretty(&Value::Object(with_extra)).unwrap(),
+        )
+        .unwrap();
+
+        save_maps_extracts_default(&cfg_path, &cfg, false).unwrap();
+        assert!(!read_maps_extracts_default(&cfg_path));
+        let after: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
+        assert_eq!(after.get("logs_dir").and_then(|v| v.as_str()), Some(r"D:\Tarkov\Logs"));
+        assert_eq!(after.get("logs_prompted").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            after.get("maps_extracts_default").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_update_probe_json_contract() {
+        let up = format_update_probe_json(
+            UpdateProbeResult::UpToDate {
+                current: Some("2cba8af".into()),
+            },
+            Some("2cba8af".into()),
+        );
+        assert_eq!(up["ok"], true);
+        assert_eq!(up["update_available"], false);
+        assert_eq!(up["current"], "2cba8af");
+        assert_eq!(up["latest"], "2cba8af");
+        assert!(up["subject"].is_null());
+        assert!(up["message"].as_str().unwrap().contains("2cba8af"));
+
+        let avail = format_update_probe_json(
+            UpdateProbeResult::Available {
+                current: Some("2cba8af".into()),
+                latest: "9999999".into(),
+                subject: Some("v2.4 release".into()),
+            },
+            Some("2cba8af".into()),
+        );
+        assert_eq!(avail["ok"], true);
+        assert_eq!(avail["update_available"], true);
+        assert_eq!(avail["current"], "2cba8af");
+        assert_eq!(avail["latest"], "9999999");
+        assert_eq!(avail["subject"], "v2.4 release");
+        assert!(avail["message"].as_str().unwrap().contains("v2.4 release"));
+
+        let skip = format_update_probe_json(
+            UpdateProbeResult::Skipped {
+                reason: "offline".into(),
+            },
+            Some("2cba8af".into()),
+        );
+        assert_eq!(skip["ok"], false);
+        assert_eq!(skip["update_available"], false);
+        assert_eq!(skip["current"], "2cba8af");
+        assert!(skip["latest"].is_null());
+        assert_eq!(skip["error"], "offline");
+        assert!(skip["message"].as_str().unwrap().contains("offline"));
+    }
 }

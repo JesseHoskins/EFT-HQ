@@ -39,6 +39,31 @@ pub const MIN_PLAYER_LEVEL: i64 = 1;
 /// Maximum valid player character level in EFT.
 pub const MAX_PLAYER_LEVEL: i64 = 79;
 
+/// Top tab labels displayed on the EFT Character screen.
+pub const CHARACTER_TABS: [&str; 8] = [
+    "OVERALL",
+    "GEAR",
+    "HEALTH",
+    "CUSTOMIZATION",
+    "SKILLS",
+    "MAP",
+    "TASKS",
+    "ACHIEVEMENTS",
+];
+
+/// Level-only reading extracted from a `CHARACTER` screen (`OVERALL` or `SKILLS`).
+///
+/// NOTE: No wallet figures exist on any Character tab in the game UI, so wallet
+/// parsing is intentionally omitted for `ScreenKind::Character`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharacterReading {
+    pub level: i64,
+    pub exp: Option<u64>,
+    pub remaining: Option<u64>,
+    pub tab: Option<String>,
+    pub raw_ocr: String,
+}
+
 /// Exact reason string written to capture.log when a changed wallet lacks two-read confirmation.
 pub const WALLET_NOT_CONFIRMED_REASON: &str = "wallet not confirmed";
 
@@ -1771,6 +1796,198 @@ pub fn parse_player_level_text(raw: &str) -> Option<i64> {
     None
 }
 
+// ---------- Character screen level & EXP parsing (pure, cross-platform) ----------
+
+fn count_character_tab_hits(text: &str) -> usize {
+    let norm = normalize_station_compare(text);
+    if norm.is_empty() {
+        return 0;
+    }
+    let skel = ocr_station_skeleton(&norm, true);
+    let tokens: Vec<&str> = skel.split_whitespace().collect();
+    let mut hits = 0usize;
+    for &tab in &CHARACTER_TABS {
+        let target = ocr_station_skeleton(tab, true);
+        let matched = tokens.iter().any(|&tok| {
+            if tok == target {
+                return true;
+            }
+            let max_d = if target.len() >= 8 { 2 } else if target.len() >= 5 { 1 } else { 0 };
+            max_d > 0 && tok.len().abs_diff(target.len()) <= max_d && levenshtein_distance(tok, &target) <= max_d
+        });
+        if matched {
+            hits += 1;
+        }
+    }
+    hits
+}
+
+/// Confirm that OCR text from the Character top tab strip and top-right `BACK`
+/// button genuinely belongs to the EFT Character screen.
+pub fn is_character_header_text(tab_strip_raw: &str, back_raw: &str) -> bool {
+    let tab_hits = count_character_tab_hits(tab_strip_raw);
+    let has_back = normalize_station_compare(back_raw)
+        .split_whitespace()
+        .any(|tok| {
+            let s = ocr_station_skeleton(tok, false);
+            s == "BACK" || (s.len() == 4 && levenshtein_distance(&s, "BACK") <= 1)
+        });
+    tab_hits >= 3 || (tab_hits >= 2 && has_back)
+}
+
+/// Parse a standalone player character level numeral (`1..=79`) from the
+/// `OVERALL` or `SKILLS` header big numeral beside the faction logo.
+pub fn parse_character_level_numeral(raw: &str) -> Option<i64> {
+    for line in raw.lines() {
+        let low = line.to_ascii_lowercase();
+        if low.contains("next") || low.contains("remaining") || low.contains("current") || low.contains("exp") {
+            continue;
+        }
+        for tok in line.split_whitespace() {
+            let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if cleaned.is_empty() || cleaned.len() > 2 {
+                continue;
+            }
+            if let Some(digits) = clean_digits(cleaned) {
+                if digits.len() <= 2 {
+                    if let Ok(lvl) = digits.parse::<i64>() {
+                        if (MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&lvl) {
+                            return Some(lvl);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_grouped_integer_after_tokens(raw: &str, markers: &[&str]) -> Option<u64> {
+    let mut best: Option<u64> = None;
+    for line in raw.lines() {
+        let low = line.to_ascii_lowercase();
+        let after = markers.iter().find_map(|m| {
+            low.find(m).map(|idx| &line[idx + m.len()..])
+        });
+        let Some(tail) = after else {
+            continue;
+        };
+        let mut digits = String::new();
+        for tok in tail.split(|c: char| c.is_whitespace() || c == ':' || c == '+' || c == '|') {
+            if tok.is_empty() {
+                continue;
+            }
+            let cleaned = tok.trim_matches(|c: char| c == ',' || c == '.');
+            if let Some(d) = clean_digits(cleaned) {
+                digits.push_str(&d);
+            } else if !digits.is_empty() {
+                break;
+            }
+        }
+        if !digits.is_empty() {
+            if let Ok(val) = digits.parse::<u64>() {
+                best = Some(val);
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// Parse an EXP total from either `SKILLS` (`"current: 511 710"`) or
+/// `OVERALL` (`"EXP+ 511 710"`).
+pub fn parse_character_exp_value(raw: &str) -> Option<u64> {
+    parse_grouped_integer_after_tokens(raw, &["current", "exp+", "exp"])
+}
+
+/// Parse remaining EXP from `SKILLS` (`"remaining: 66 268"` or `"66 268\nremaining:"`).
+pub fn parse_character_remaining_value(raw: &str) -> Option<u64> {
+    if let Some(v) = parse_grouped_integer_after_tokens(raw, &["remaining", "remain"]) {
+        return Some(v);
+    }
+    let low = raw.to_ascii_lowercase();
+    if low.contains("remaining") || low.contains("remain") {
+        // WinRT OCR sometimes returns the numeric value on a separate line before "remaining:".
+        let mut digits = String::new();
+        for tok in raw.split(|c: char| c.is_whitespace() || c == ':' || c == '|') {
+            if tok.is_empty() {
+                continue;
+            }
+            let tlow = tok.to_ascii_lowercase();
+            if tlow.starts_with("remain") {
+                continue;
+            }
+            let cleaned = tok.trim_matches(|c: char| c == ',' || c == '.');
+            if let Some(d) = clean_digits(cleaned) {
+                digits.push_str(&d);
+            } else if !digits.is_empty() {
+                break;
+            }
+        }
+        if !digits.is_empty() {
+            return digits.parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+/// Parse a `CHARACTER` `OVERALL` tab reading from its top-left level crop and
+/// bottom-left `EXP+` crop. Never parses wallet figures.
+pub fn parse_character_overall_text(level_raw: &str, exp_raw: &str) -> Option<CharacterReading> {
+    let level = parse_character_level_numeral(level_raw)?;
+    let exp = parse_character_exp_value(exp_raw).or_else(|| {
+        // Fallback when OCR drops the "EXP+" badge glyph and returns only "511 710".
+        let mut digits = String::new();
+        for tok in exp_raw.split_whitespace() {
+            let cleaned = tok.trim_matches(|c: char| c == ',' || c == '.' || c == '+');
+            if cleaned.eq_ignore_ascii_case("exp") {
+                continue;
+            }
+            if let Some(d) = clean_digits(cleaned) {
+                digits.push_str(&d);
+            } else if !digits.is_empty() {
+                break;
+            }
+        }
+        if digits.len() >= 3 {
+            digits.parse::<u64>().ok()
+        } else {
+            None
+        }
+    });
+    Some(CharacterReading {
+        level,
+        exp,
+        remaining: None,
+        tab: Some("OVERALL".to_string()),
+        raw_ocr: format_ocr_snippet(&format!("{} | {}", level_raw, exp_raw)),
+    })
+}
+
+/// Parse a `CHARACTER` `SKILLS` tab reading from its header level numeral,
+/// `"current: <EXP>"`, and `"remaining: <n>"` crops. Never reads the far-right
+/// next-level numeral and never parses wallet figures.
+pub fn parse_character_skills_text(
+    level_raw: &str,
+    current_raw: &str,
+    remaining_raw: &str,
+) -> Option<CharacterReading> {
+    let level = parse_character_level_numeral(level_raw)?;
+    let exp = parse_character_exp_value(current_raw);
+    let remaining = parse_character_remaining_value(remaining_raw);
+    // Require at least one SKILLS header EXP anchor so random text can't pass.
+    if exp.is_none() && remaining.is_none() {
+        return None;
+    }
+    Some(CharacterReading {
+        level,
+        exp,
+        remaining,
+        tab: Some("SKILLS".to_string()),
+        raw_ocr: format_ocr_snippet(&format!("{} | {} | {}", level_raw, current_raw, remaining_raw)),
+    })
+}
+
 /// Validate a single trader reputation value (finite and in `[0.0, MAX_REP]`).
 pub fn is_valid_rep_value(rep: f64) -> bool {
     rep.is_finite() && (0.0..=MAX_REP).contains(&rep)
@@ -3336,8 +3553,154 @@ fn recognize_bgra_with_engine(
                 raw_ocr,
             }))
         }
-        ScreenKind::Stash | ScreenKind::Character => {
-            // STASH and CHARACTER screen currency totals live in the top-right band
+        ScreenKind::Character => {
+            // Confirm Character screen header via the top tab strip + BACK button.
+            // SCOPE IS LEVEL ONLY: no wallet figures exist on any Character tab.
+            let tab_rect = Rect {
+                x: 0,
+                y: 0,
+                w: (width as f32 * 0.78).round() as u32,
+                h: (height as f32 * 0.045).round().max(20.0) as u32,
+            };
+            let back_rect = Rect {
+                x: (width as f32 * 0.90).round() as u32,
+                y: 0,
+                w: (width as f32 * 0.095).round().max(20.0) as u32,
+                h: (height as f32 * 0.045).round().max(20.0) as u32,
+            };
+            let (tbcrop, tbcw, tbch) =
+                preprocess_crop_for_ocr(bgra, width, height, tab_rect, 2, 12, 70, 210);
+            let (bkcrop, bkcw, bkch) =
+                preprocess_crop_for_ocr(bgra, width, height, back_rect, 2, 12, 70, 210);
+            let tab_text = if tbcw > 0 && tbch > 0 {
+                engine
+                    .recognize_bgra(&tbcrop, tbcw, tbch)
+                    .map_err(RecognizeError::worker)?
+            } else {
+                String::new()
+            };
+            let back_text = if bkcw > 0 && bkch > 0 {
+                engine
+                    .recognize_bgra(&bkcrop, bkcw, bkch)
+                    .map_err(RecognizeError::worker)?
+            } else {
+                String::new()
+            };
+            if !is_character_header_text(&tab_text, &back_text) {
+                return Err(RecognizeError::discard(
+                    "could not verify CHARACTER tab strip / BACK header",
+                    Some(format!("{} | {}", tab_text, back_text)),
+                ));
+            }
+
+            // 1. Try SKILLS header: current level numeral beside faction logo
+            //    (strictly excluding far-right next-level numeral) + "current: <EXP>"
+            //    + "remaining: <n>".
+            let sk_lvl_rect = Rect {
+                x: (width as f32 * 0.123).round() as u32,
+                y: (height as f32 * 0.115).round() as u32,
+                w: (width as f32 * 0.055).round().max(24.0) as u32,
+                h: (height as f32 * 0.072).round().max(24.0) as u32,
+            };
+            let sk_cur_rect = Rect {
+                x: (width as f32 * 0.175).round() as u32,
+                y: (height as f32 * 0.150).round() as u32,
+                w: (width as f32 * 0.160).round().max(40.0) as u32,
+                h: (height as f32 * 0.036).round().max(18.0) as u32,
+            };
+            let sk_rem_rect = Rect {
+                x: (width as f32 * 0.680).round() as u32,
+                y: (height as f32 * 0.150).round() as u32,
+                w: (width as f32 * 0.145).round().max(40.0) as u32,
+                h: (height as f32 * 0.036).round().max(18.0) as u32,
+            };
+            let (scc, scw, sch) =
+                preprocess_crop_for_ocr(bgra, width, height, sk_cur_rect, 3, 16, 50, 175);
+            let (src, srw, srh) =
+                preprocess_crop_for_ocr(bgra, width, height, sk_rem_rect, 3, 16, 50, 175);
+            let sk_cur_text = if scw > 0 && sch > 0 {
+                engine
+                    .recognize_bgra(&scc, scw, sch)
+                    .map_err(RecognizeError::worker)?
+            } else {
+                String::new()
+            };
+            let sk_rem_text = if srw > 0 && srh > 0 {
+                engine
+                    .recognize_bgra(&src, srw, srh)
+                    .map_err(RecognizeError::worker)?
+            } else {
+                String::new()
+            };
+            let mut sk_lvl_text = String::new();
+            for &(scale, pad) in &[(1usize, 28usize), (2, 32)] {
+                let (slc, slw, slh) =
+                    preprocess_crop_for_ocr(bgra, width, height, sk_lvl_rect, scale, pad, 70, 210);
+                if slw > 0 && slh > 0 {
+                    let t = engine
+                        .recognize_bgra(&slc, slw, slh)
+                        .map_err(RecognizeError::worker)?;
+                    if parse_character_level_numeral(&t).is_some() {
+                        sk_lvl_text = t;
+                        break;
+                    }
+                    if sk_lvl_text.is_empty() {
+                        sk_lvl_text = t;
+                    }
+                }
+            }
+            if let Some(reading) =
+                parse_character_skills_text(&sk_lvl_text, &sk_cur_text, &sk_rem_text)
+            {
+                return Ok(FrameRead::Character(reading));
+            }
+
+            // 2. Try OVERALL tab: big level numeral top-left beside faction logo
+            //    + bottom-left "EXP+ <EXP>".
+            let ov_lvl_rect = Rect {
+                x: (width as f32 * 0.045).round() as u32,
+                y: (height as f32 * 0.055).round() as u32,
+                w: (width as f32 * 0.070).round().max(24.0) as u32,
+                h: (height as f32 * 0.077).round().max(24.0) as u32,
+            };
+            let ov_exp_rect = Rect {
+                x: (width as f32 * 0.115).round() as u32,
+                y: (height as f32 * 0.832).round() as u32,
+                w: (width as f32 * 0.130).round().max(40.0) as u32,
+                h: (height as f32 * 0.040).round().max(18.0) as u32,
+            };
+            let (olc, olw, olh) =
+                preprocess_crop_for_ocr(bgra, width, height, ov_lvl_rect, 2, 16, 70, 210);
+            let (oec, oew, oeh) =
+                preprocess_crop_for_ocr(bgra, width, height, ov_exp_rect, 3, 16, 65, 200);
+            let ov_lvl_text = if olw > 0 && olh > 0 {
+                engine
+                    .recognize_bgra(&olc, olw, olh)
+                    .map_err(RecognizeError::worker)?
+            } else {
+                String::new()
+            };
+            let ov_exp_text = if oew > 0 && oeh > 0 {
+                engine
+                    .recognize_bgra(&oec, oew, oeh)
+                    .map_err(RecognizeError::worker)?
+            } else {
+                String::new()
+            };
+            if let Some(reading) = parse_character_overall_text(&ov_lvl_text, &ov_exp_text) {
+                return Ok(FrameRead::Character(reading));
+            }
+
+            Err(RecognizeError::discard(
+                "could not parse player level from CHARACTER screen",
+                Some(format!(
+                    "ov=({}|{}) sk=({}|{}|{})",
+                    ov_lvl_text, ov_exp_text, sk_lvl_text, sk_cur_text, sk_rem_text
+                )),
+            ))
+        }
+        ScreenKind::Stash => {
+            // STASH screen currency totals live in the top-right band
             // (position varies slightly by resolution/aspect ratio, so scan a widened
             // proportional ROI reaching all the way to the top and right edges).
             let label = screen.as_str();
@@ -3376,7 +3739,43 @@ enum FrameRead {
     TaskDetail(QuestNameReading),
     TasksList(ParsedTasks),
     Hideout(HideoutFrameRead),
+    Character(CharacterReading),
     Stash(PartialWallet, Option<String>),
+}
+
+#[cfg(windows)]
+fn recognize_character_frame_inner(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<CharacterReading, RecognizeError> {
+    let engine = winrt_ocr::Engine::new().map_err(RecognizeError::worker)?;
+    match recognize_bgra_with_engine(width, height, bgra, ScreenKind::Character, &engine)? {
+        FrameRead::Character(r) => Ok(r),
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(not(windows))]
+fn recognize_character_frame_inner(
+    _width: u32,
+    _height: u32,
+    _bgra: &[u8],
+) -> Result<CharacterReading, RecognizeError> {
+    Err(RecognizeError::worker("OCR backend unavailable on non-Windows platform"))
+}
+
+/// Run real OCR recognition on an in-memory CHARACTER frame (level & EXP only;
+/// no wallet figures exist on any Character tab in the game UI).
+pub fn recognize_character_frame(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<CharacterReading, String> {
+    recognize_character_frame_inner(width, height, bgra).map_err(|e| match e.raw_ocr {
+        Some(raw) => format!("{} (ocr=\"{}\")", e.reason, format_ocr_snippet(&raw)),
+        None => e.reason,
+    })
 }
 
 #[cfg(windows)]
@@ -4429,9 +4828,10 @@ pub fn apply_stash_partial_read_to_dir_with_ocr(
     )
 }
 
-/// Process an already-parsed partial CHARACTER screen wallet read with independent
-/// per-currency confirmation, truncation guards, persistence, and logging.
-/// Requires zero trader data.
+/// Legacy helper retained for compatibility with v2.2.2 wallet-confirmation unit
+/// tests. NOTE: inert by design on real game frames because no wallet figures
+/// exist on any Character tab; live `ScreenKind::Character` recognition is
+/// strictly level-only (see `apply_character_level_read_to_dir`).
 pub fn apply_character_wallet_read_to_dir(
     data_dir: &Path,
     partial: &PartialWallet,
@@ -4447,6 +4847,97 @@ pub fn apply_character_wallet_read_to_dir(
         captured_utc,
         wallet_confirmer,
     )
+}
+
+/// Apply a parsed level-only `CHARACTER` screen reading to `manual.level_captured`.
+/// NEVER writes or modifies `manual.wallet` or `manual.trader_state`.
+pub fn apply_character_level_read_to_dir(
+    data_dir: &Path,
+    reading: &CharacterReading,
+    captured_utc: &str,
+) -> RecognitionOutcome {
+    let captured_utc = captured_utc.to_string();
+    if !(MIN_PLAYER_LEVEL..=MAX_PLAYER_LEVEL).contains(&reading.level) {
+        let reason = format!("invalid character level: {}", reading.level);
+        append_capture_log(
+            data_dir,
+            &format!(
+                "{} CHARACTER DISCARDED reason=\"{}\" ocr=\"{}\"",
+                captured_utc,
+                reason,
+                format_ocr_snippet(&reading.raw_ocr)
+            ),
+        );
+        return RecognitionOutcome {
+            accepted: false,
+            updated: false,
+            screen: ScreenKind::Character,
+            captured_utc,
+            standings_captured_utc: None,
+            hideout_captured_utc: None,
+            wallet: None,
+            wallet_unconfirmed: false,
+            is_worker_error: false,
+            level: None,
+            reason: Some(reason),
+        };
+    }
+
+    let mut manual = state::load_manual(data_dir);
+    let updated = apply_captured_level_to_manual(&mut manual, reading.level, &captured_utc);
+    if updated {
+        if let Err(e) = state::save_manual(data_dir, &manual) {
+            let reason = format!("save manual.json failed: {}", e);
+            append_capture_log(
+                data_dir,
+                &format!("{} CHARACTER DISCARDED reason=\"{}\"", captured_utc, reason),
+            );
+            return RecognitionOutcome {
+                accepted: false,
+                updated: false,
+                screen: ScreenKind::Character,
+                captured_utc,
+                standings_captured_utc: state::latest_standings_captured_utc(&manual),
+                hideout_captured_utc: state::latest_hideout_captured_utc(&manual),
+                wallet: manual.wallet.clone(),
+                wallet_unconfirmed: false,
+                is_worker_error: true,
+                level: manual.level_captured.as_ref().map(|c| c.value),
+                reason: Some(reason),
+            };
+        }
+    }
+
+    let tab_s = reading.tab.as_deref().unwrap_or("UNKNOWN");
+    let exp_s = reading
+        .exp
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "NONE".to_string());
+    let rem_s = reading
+        .remaining
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "NONE".to_string());
+    append_capture_log(
+        data_dir,
+        &format!(
+            "{} CHARACTER ACCEPTED tab={} level={} exp={} remaining={} changed={}",
+            captured_utc, tab_s, reading.level, exp_s, rem_s, updated
+        ),
+    );
+
+    RecognitionOutcome {
+        accepted: true,
+        updated,
+        screen: ScreenKind::Character,
+        captured_utc,
+        standings_captured_utc: state::latest_standings_captured_utc(&manual),
+        hideout_captured_utc: state::latest_hideout_captured_utc(&manual),
+        wallet: manual.wallet.clone(),
+        wallet_unconfirmed: false,
+        is_worker_error: false,
+        level: Some(reading.level),
+        reason: None,
+    }
 }
 
 fn apply_wallet_only_read_to_dir(
@@ -5213,7 +5704,44 @@ pub fn process_capture_item_with_all_confirmers(
                 hideout_confirmer,
             )
         }
-        ScreenKind::Stash | ScreenKind::Character => {
+        ScreenKind::Character => {
+            let reading = match recognize_character_frame_inner(
+                item.frame.width,
+                item.frame.height,
+                &item.frame.bgra,
+            ) {
+                Ok(r) => r,
+                Err(err) => {
+                    let ocr_part = err
+                        .raw_ocr
+                        .as_deref()
+                        .map(|t| format!(" ocr=\"{}\"", format_ocr_snippet(t)))
+                        .unwrap_or_default();
+                    append_capture_log(
+                        data_dir,
+                        &format!(
+                            "{} CHARACTER DISCARDED reason=\"{}\"{}",
+                            captured_utc, err.reason, ocr_part
+                        ),
+                    );
+                    return RecognitionOutcome {
+                        accepted: false,
+                        updated: false,
+                        screen: ScreenKind::Character,
+                        captured_utc,
+                        standings_captured_utc: None,
+                        hideout_captured_utc: None,
+                        wallet: None,
+                        wallet_unconfirmed: false,
+                        is_worker_error: err.is_worker_error,
+                        level: None,
+                        reason: Some(err.reason),
+                    };
+                }
+            };
+            apply_character_level_read_to_dir(data_dir, &reading, &captured_utc)
+        }
+        ScreenKind::Stash => {
             let screen = item.screen;
             let screen_label = screen.as_str();
             let (wallet, raw_ocr) = match recognize_wallet_only_frame_inner(
@@ -7024,6 +7552,78 @@ REWARDS
 
         let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
         assert!(log.contains("HIDEOUT ACCEPTED station=\"Cultist Circle\" status=\"Locked\" changed=true"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn character_parsers_handle_overall_and_skills_and_ignore_non_level_lines() {
+        // Header verification
+        assert!(is_character_header_text(
+            "OVERALL GEAR HEALTH CUSTOMIZATION SKILLS MAP TASKS ACHIEVEMENTS",
+            "BACK"
+        ));
+        assert!(is_character_header_text("0VERALL SK1LLS", "BACK"));
+        assert!(!is_character_header_text("TRADING TASKS SERVICES", ""));
+        assert!(!is_character_header_text("OVERALL", "BACK"));
+
+        // Level numeral bounds & noise rejection
+        assert_eq!(parse_character_level_numeral("21"), Some(21));
+        assert_eq!(parse_character_level_numeral("O7"), Some(7));
+        assert_eq!(parse_character_level_numeral("0"), None);
+        assert_eq!(parse_character_level_numeral("80"), None);
+        assert_eq!(parse_character_level_numeral("next 22"), None);
+        assert_eq!(parse_character_level_numeral("remaining: 66 268"), None);
+        assert_eq!(parse_character_level_numeral("current: 511 710"), None);
+
+        // EXP and remaining parsing (including WinRT line-reordered remaining)
+        assert_eq!(parse_character_exp_value("current: 511 710"), Some(511_710));
+        assert_eq!(parse_character_exp_value("EXP+ 511 710"), Some(511_710));
+        assert_eq!(parse_character_remaining_value("remaining: 66 268"), Some(66_268));
+        assert_eq!(parse_character_remaining_value("66 268\nremaining:"), Some(66_268));
+
+        // Tab parsers
+        let ov = parse_character_overall_text("21", "511 710").unwrap();
+        assert_eq!(ov.tab.as_deref(), Some("OVERALL"));
+        assert_eq!(ov.level, 21);
+        assert_eq!(ov.exp, Some(511_710));
+        assert_eq!(ov.remaining, None);
+
+        let sk = parse_character_skills_text("21", "current: 511 710", "66 268\nremaining:").unwrap();
+        assert_eq!(sk.tab.as_deref(), Some("SKILLS"));
+        assert_eq!(sk.level, 21);
+        assert_eq!(sk.exp, Some(511_710));
+        assert_eq!(sk.remaining, Some(66_268));
+
+        // SKILLS parser rejects missing EXP/remaining anchors
+        assert!(parse_character_skills_text("21", "", "").is_none());
+
+        // Apply level-only reading leaves wallet and traders untouched
+        let dir = std::env::temp_dir().join(format!(
+            "eft-hq-char-level-only-{}-{}",
+            std::process::id(),
+            timeutil_test_seq()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seed = Manual::default();
+        seed.wallet = Some(Wallet {
+            rub: 5_117_600,
+            eur: 6_960,
+            usd: 2_254,
+            captured_utc: Some("2026-12-29T18:44:28Z".into()),
+        });
+        state::save_manual(&dir, &seed).unwrap();
+
+        let out1 = apply_character_level_read_to_dir(&dir, &sk, "2026-12-29T23:55:00Z");
+        assert!(out1.accepted && out1.updated);
+        assert_eq!(out1.level, Some(21));
+        let m = state::load_manual(&dir);
+        assert_eq!(m.level_captured.as_ref().map(|c| c.value), Some(21));
+        assert_eq!(m.wallet, seed.wallet);
+        assert!(m.trader_state.is_empty());
+
+        let out2 = apply_character_level_read_to_dir(&dir, &ov, "2026-12-29T23:55:02Z");
+        assert!(out2.accepted && !out2.updated);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

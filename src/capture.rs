@@ -852,9 +852,57 @@ pub fn downscale_bgra_slice(width: u32, height: u32, px: &[u8], tw: usize, th: u
     Thumbnail { w: tw, h: th, rgb }
 }
 
-/// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::TaskDetail)`,
-/// `Some(ScreenKind::TasksList)`, `Some(ScreenKind::Hideout)`, `Some(ScreenKind::Stash)`,
-/// or `None` using a single compact thumbnail downscale.
+/// Full-frame heuristic for the EFT Character screen (`OVERALL`, `GEAR`,
+/// `HEALTH`, `CUSTOMIZATION`, `SKILLS`, `MAP`, `TASKS`, `ACHIEVEMENTS`).
+///
+/// Keys strictly on the persistent Character chrome:
+/// 1. Top Character tab strip (`x=0.00..0.78, y=0.00..0.042`): cool slate-blue
+///    bar with tab labels and icons.
+/// 2. Top-right `BACK` control (`x=0.90..0.99, y=0.00..0.042`).
+/// 3. Bottom navigation bar `CHARACTER` highlight (`x=0.41..0.49, y=0.968..1.00`)
+///    markedly brighter than `MAIN MENU`, `HIDEOUT`, and `TRADERS`.
+fn matches_character_fullframe(t: &Thumbnail) -> bool {
+    // 1. Top tab strip across all 8 Character tabs: cool slate-blue bar with text contrast.
+    let top_strip = region_avg_rgb(t, 0.0, 1.0, 0.00, 0.78, 0.00, 0.042);
+    let strip_lum = avg_lum(top_strip);
+    let strip_std = region_lum_stddev(t, 0.0, 1.0, 0.00, 0.78, 0.00, 0.042);
+    let strip_bright = region_bright_frac(t, 0.0, 1.0, 0.00, 0.78, 0.00, 0.042, 95.0);
+    if !(35.0..=145.0).contains(&strip_lum)
+        || top_strip.2 < top_strip.0 + 12.0
+        || strip_std < 18.0
+        || strip_bright < 0.08
+    {
+        return false;
+    }
+
+    // 2. Top-right BACK button anchor.
+    let back_rgb = region_avg_rgb(t, 0.0, 1.0, 0.90, 0.99, 0.00, 0.042);
+    let back_lum = avg_lum(back_rgb);
+    let back_bright = region_bright_frac(t, 0.0, 1.0, 0.90, 0.99, 0.00, 0.042, 95.0);
+    if back_lum < 75.0 || back_bright < 0.30 {
+        return false;
+    }
+
+    // 3. Bottom navigation bar anchor: highlighted CHARACTER tab vs inactive neighbors.
+    let main_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.005, 0.075, 0.968, 1.00));
+    let hideout_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.08, 0.14, 0.968, 1.00));
+    let char_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.41, 0.49, 0.968, 1.00));
+    let traders_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.49, 0.555, 0.968, 1.00));
+    if char_tab_lum < 70.0
+        || (char_tab_lum - main_tab_lum) < 32.0
+        || (char_tab_lum - hideout_tab_lum) < 32.0
+        || (char_tab_lum - traders_tab_lum) < 32.0
+    {
+        return false;
+    }
+
+    true
+}
+
+/// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::Character)`,
+/// `Some(ScreenKind::TaskDetail)`, `Some(ScreenKind::TasksList)`,
+/// `Some(ScreenKind::Hideout)`, `Some(ScreenKind::Stash)`, or `None` using a
+/// single compact thumbnail downscale.
 ///
 /// Handles both full-frame captures (aspect ratio < 3.5) and cropped trader-strip
 /// banners (aspect ratio >= 3.5, matching the real fixture crops).
@@ -885,6 +933,9 @@ pub fn classify_thumbnail(thumb: &Thumbnail, orig_w: u32, orig_h: u32) -> Option
         if matches_trading_band(thumb, y0, y1) {
             return Some(ScreenKind::Trading);
         }
+    }
+    if matches_character_fullframe(thumb) {
+        return Some(ScreenKind::Character);
     }
     if matches_task_detail_fullframe(thumb) {
         return Some(ScreenKind::TaskDetail);
@@ -1031,6 +1082,8 @@ fn hash_trader_strip_selection(h: &mut u64, frame: &CapturedFrame) {
 /// For `TASKS_LIST`: hashes the trader strip selection band and the task list ROI.
 /// For `HIDEOUT`: hashes the right-side station detail panel header (title + icon
 /// badge) when open and the bottom station-cards bar (ignoring the 3D scene).
+/// For `CHARACTER`: hashes the active tab strip plus the OVERALL/SKILLS level and
+/// EXP regions (no wallet exists on Character tabs).
 /// For `STASH`: hashes the top-right currency row.
 pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -1085,8 +1138,18 @@ pub fn region_hash(frame: &CapturedFrame, screen: ScreenKind) -> u64 {
             // Bottom station-cards bar so scrolling the overview bar triggers re-OCR.
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965, 128, 12);
         }
-        ScreenKind::Stash | ScreenKind::Character => {
-            // Top-right currency totals band on stash / character screen
+        ScreenKind::Character => {
+            // Top tab strip (detects switching between OVERALL/SKILLS/etc.)
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.00, 0.78, 0.00, 0.042, 96, 8);
+            // OVERALL top-left big level numeral + bottom-left EXP+ row
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.04, 0.12, 0.055, 0.132, 24, 14);
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.115, 0.245, 0.832, 0.872, 32, 8);
+            // SKILLS header current level numeral + "current: <EXP>"
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.125, 0.195, 0.110, 0.185, 24, 14);
+            hash_text_mask(&mut h, frame, 0.0, 1.0, 0.170, 0.340, 0.148, 0.188, 36, 8);
+        }
+        ScreenKind::Stash => {
+            // Top-right currency totals band on stash screen
             hash_text_mask(&mut h, frame, 0.0, 1.0, 0.70, 0.99, 0.03, 0.14, 96, 16);
         }
     }
@@ -2865,5 +2928,40 @@ mod tests {
         st.clear_sticky();
         assert!(!st.is_sticky_hideout());
         assert_eq!(st.effective_screen(None), None);
+    }
+
+    fn synthetic_character_frame(level_variant: u8) -> CapturedFrame {
+        let (w, h) = (1920u32, 1080u32);
+        let mut f = solid_frame(w, h, 18, 22, 28);
+        // Cool slate-blue top tab strip with active OVERALL tab highlight.
+        fill_rect(&mut f, 0, 0, (w * 78) / 100, 46, 56, 78, 102);
+        fill_rect(&mut f, 10, 6, 190, 40, 160, 174, 188);
+        for i in 1..8 {
+            let x = i * 180;
+            fill_rect(&mut f, x + 20, 14, x + 120, 32, 140, 152, 164);
+        }
+        // Top-right BACK anchor.
+        fill_rect(&mut f, (w * 90) / 100, 0, (w * 99) / 100, 46, 110, 118, 132);
+        // Bottom nav bar: highlighted CHARACTER, inactive MAIN MENU / HIDEOUT / TRADERS.
+        fill_rect(&mut f, 10, 1046, 140, 1078, 34, 35, 35);
+        fill_rect(&mut f, 154, 1046, 268, 1078, 38, 39, 39);
+        fill_rect(&mut f, 786, 1046, 940, 1078, 106, 106, 96);
+        fill_rect(&mut f, 942, 1046, 1066, 1078, 36, 37, 37);
+        // Level marker difference to verify region_hash sensitivity.
+        let lx = if level_variant == 0 { 108 } else { 128 };
+        fill_rect(&mut f, lx, 82, lx + 42, 128, 235, 238, 242);
+        f
+    }
+
+    #[test]
+    fn synthetic_character_classified_and_region_hash_tracks_level() {
+        let ch_a = synthetic_character_frame(0);
+        let ch_b = synthetic_character_frame(1);
+        assert_eq!(classify_frame(&ch_a), Some(ScreenKind::Character));
+        assert_eq!(classify_frame(&ch_b), Some(ScreenKind::Character));
+        assert_ne!(
+            region_hash(&ch_a, ScreenKind::Character),
+            region_hash(&ch_b, ScreenKind::Character)
+        );
     }
 }

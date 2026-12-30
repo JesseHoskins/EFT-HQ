@@ -1087,6 +1087,108 @@ mod fixture_tests {
             );
         }
     }
+
+    #[test]
+    fn character_real_fixtures_classify_and_extract_level_and_exp_without_wallet() {
+        use eft_hq::capture::{
+            classify_frame, region_hash, CaptureWorkItem, CapturedFrame, ScreenKind,
+        };
+        use eft_hq::recognition::{
+            process_capture_item_with_all_confirmers, recognize_character_frame,
+            HideoutLevelConfirmer, QuestNameConfirmer, WalletConfirmer,
+        };
+        use eft_hq::state::{self, Manual, Wallet};
+
+        // Ensure non-Character full-frame fixtures never misclassify as Character.
+        for other in [
+            "tests/capture-fixtures/hideout-overview-2000x1125.png",
+            "tests/capture-fixtures/hideout-detail-intel-center-full-2558x1439.png",
+            "tests/capture-fixtures/trading-full-2560x1440.png",
+        ] {
+            let p = Path::new(other);
+            if p.exists() {
+                let (w, h, bgra) = load_png_bgra(p);
+                let frame = CapturedFrame { width: w, height: h, bgra };
+                assert_ne!(
+                    classify_frame(&frame),
+                    Some(ScreenKind::Character),
+                    "{} must not misclassify as Character",
+                    other
+                );
+            }
+        }
+
+        let ov_path = Path::new("tests/capture-fixtures/character-overall-2000x1123.png");
+        let sk_path = Path::new("tests/capture-fixtures/character-skills-2000x1124.png");
+        if !ov_path.exists() || !sk_path.exists() {
+            println!("SKIP (character fixtures absent)");
+            return;
+        }
+
+        // 1. OVERALL tab: level 21, EXP 511,710
+        let (ow, oh, obgra) = load_png_bgra(ov_path);
+        let oframe = CapturedFrame { width: ow, height: oh, bgra: obgra.clone() };
+        assert_eq!(classify_frame(&oframe), Some(ScreenKind::Character));
+        let ov = recognize_character_frame(ow, oh, &obgra)
+            .unwrap_or_else(|e| panic!("character OVERALL failed: {}", e));
+        println!("REAL CHARACTER OVERALL READ: {:?}", ov);
+        assert_eq!(ov.tab.as_deref(), Some("OVERALL"));
+        assert_eq!(ov.level, 21);
+        assert_eq!(ov.exp, Some(511_710));
+
+        // 2. SKILLS tab: level 21 (NOT next level 22), current EXP 511,710, remaining 66,268
+        let (sw, sh, sbgra) = load_png_bgra(sk_path);
+        let sframe = CapturedFrame { width: sw, height: sh, bgra: sbgra.clone() };
+        assert_eq!(classify_frame(&sframe), Some(ScreenKind::Character));
+        let sk = recognize_character_frame(sw, sh, &sbgra)
+            .unwrap_or_else(|e| panic!("character SKILLS failed: {}", e));
+        println!("REAL CHARACTER SKILLS READ: {:?}", sk);
+        assert_eq!(sk.tab.as_deref(), Some("SKILLS"));
+        assert_eq!(sk.level, 21, "must record current level 21, NEVER next level 22");
+        assert_eq!(sk.exp, Some(511_710));
+        assert_eq!(sk.remaining, Some(66_268));
+
+        // Region hash differs between OVERALL and SKILLS tabs.
+        assert_ne!(
+            region_hash(&oframe, ScreenKind::Character),
+            region_hash(&sframe, ScreenKind::Character)
+        );
+
+        // Full capture pipeline updates manual.level_captured ONLY (never wallet/traders).
+        let dir = std::env::temp_dir().join(format!("eft-hq-character-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seed = Manual::default();
+        seed.wallet = Some(Wallet {
+            rub: 5_117_600,
+            eur: 6_960,
+            usd: 2_254,
+            captured_utc: Some("2026-12-29T18:44:28Z".into()),
+        });
+        state::save_manual(&dir, &seed).unwrap();
+
+        let mut wc = WalletConfirmer::new();
+        let mut qc = QuestNameConfirmer::new();
+        let mut hc = HideoutLevelConfirmer::new();
+        let item = CaptureWorkItem {
+            screen: ScreenKind::Character,
+            frame: sframe.clone(),
+            region_hash: region_hash(&sframe, ScreenKind::Character),
+            captured_utc: "2026-12-29T23:50:00Z".into(),
+        };
+        let out = process_capture_item_with_all_confirmers(&dir, &item, &mut wc, &mut qc, &mut hc);
+        assert!(out.accepted && out.updated);
+        assert_eq!(out.level, Some(21));
+
+        let after = state::load_manual(&dir);
+        assert_eq!(after.level_captured.as_ref().map(|c| c.value), Some(21));
+        assert_eq!(after.wallet, seed.wallet, "CHARACTER read must never modify wallet");
+        assert!(after.trader_state.is_empty());
+
+        let log = std::fs::read_to_string(dir.join("capture.log")).unwrap();
+        assert!(log.contains("CHARACTER ACCEPTED tab=SKILLS level=21 exp=511710 remaining=66268 changed=true"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Cross-platform v2.2.2 mosaic integration fixtures (do not require gitignored PNGs).

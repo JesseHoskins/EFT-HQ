@@ -141,6 +141,15 @@ let logsPickerMsg = "";
 let logsPickerErr = "";
 let logsPathFallbackOpen = false;
 let logsPathInput = "";
+const ACTIVITY_PAGE_SIZE = 20;
+const activityDayExpanded = new Map();
+const activityDayVisibleCount = new Map();
+let settingsData = null;
+let settingsLoaded = false;
+const settingsPending = new Set();
+let mapExtractsDefaultApplied = false;
+let updateCheckPending = false;
+let updateCheckResult = null;
 // Maps view state (lazy-loaded only when the user opens Maps; zero cost otherwise).
 let mapsList = null;
 let mapsListLoaded = false;
@@ -792,6 +801,7 @@ async function load(url = "/api/snapshot", opts) {
     if (S?.capture && typeof S.capture === "object") {
       captureStatus = S.capture;
     }
+    applySettingsFromSnapshot(S);
     showError("");
     render();
     if (activeView === "maps") {
@@ -1117,6 +1127,7 @@ function render() {
   renderTasks();
   renderSession();
   renderHideout();
+  renderSettings();
   if (activeView === "maps") {
     renderMaps();
   }
@@ -1715,6 +1726,7 @@ function renderLogsUi() {
   if (!S) return;
   renderDispatch();
   renderSession();
+  renderSettings();
   syncStickyOffsets();
 }
 
@@ -2503,7 +2515,6 @@ function renderTasks() {
 function buildCaptureStatusHtml() {
   const cap = currentCapture();
   const stateLabel = cap.enabled ? "on" : "off";
-  const lastReadText = fmtCaptureTime(cap.last_read_utc);
   const standingsText = fmtCaptureTime(cap.last_standings_utc);
   const wallet = cap.wallet;
   const rubText = wallet && wallet.rub != null ? `₽${fmtCurrencyInt(wallet.rub)}` : "—";
@@ -2511,7 +2522,7 @@ function buildCaptureStatusHtml() {
   const hasWalletTs = !!(wallet && isValidTimestamp(wallet.captured_utc));
   const walletTimeText = fmtWalletTime(wallet?.captured_utc);
   const walletTimeHtml = (hasWalletValues || hasWalletTs)
-    ? ` <span class="muted">(${esc(walletTimeText)})</span>`
+    ? ` <span class="muted">(${hasWalletTs ? "captured " : ""}${esc(walletTimeText)})</span>`
     : "";
 
   const walletTipParts = [];
@@ -2527,6 +2538,13 @@ function buildCaptureStatusHtml() {
     }
   }
   const walletTip = walletTipParts.length ? walletTipParts.join(" · ") : "No wallet capture yet";
+
+  const capturedUtc = hasWalletTs ? wallet.captured_utc : (isValidTimestamp(cap.last_read_utc) ? cap.last_read_utc : null);
+  const captureTimeHtml = hasWalletTs
+    ? ""
+    : (capturedUtc
+        ? ` · captured <span class="num">${esc(fmtWalletTime(capturedUtc))}</span>`
+        : ` · <span class="faint">not captured yet</span>`);
 
   const windowStateText = cap.eft_foreground
     ? "window foreground"
@@ -2574,7 +2592,7 @@ function buildCaptureStatusHtml() {
       <span class="capture-toggle-dot" aria-hidden="true"></span>
       <span>${esc(toggleLabel)}</span>
     </button>
-    <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)}${windowHtml} · last read <span class="num">${esc(lastReadText)}</span> · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span>${walletTimeHtml}</span> · standings <span class="num">${esc(standingsText)}</span></span>
+    <span class="capture-status" title="${esc(readoutTip)}">Capture ${esc(stateLabel)}${windowHtml}${captureTimeHtml} · <span class="capture-wallet" title="${esc(walletTip)}">wallet <span class="num">${esc(rubText)}</span>${walletTimeHtml}</span> · standings <span class="num">${esc(standingsText)}</span></span>
   </div>${errHtml}${noteHtml}`;
 }
 
@@ -2589,9 +2607,13 @@ function wireCaptureEvents() {
 
 function renderCaptureSection() {
   const el = $("#capture-status-area");
-  if (!el) return;
-  el.innerHTML = buildCaptureStatusHtml();
-  wireCaptureEvents();
+  if (el) {
+    el.innerHTML = buildCaptureStatusHtml();
+    wireCaptureEvents();
+  }
+  if (activeView === "settings") {
+    renderSettings();
+  }
 }
 
 function computeHideoutSummary() {
@@ -2949,22 +2971,41 @@ function renderActivityFeed(activity) {
   });
 
   const groupsHtml = sortedGroups.map((g) => {
-    const rowsHtml = g.events.map((ev) => {
-      const desc = describeActivityEvent(ev);
-      const timeStr = fmtLocalHHMM(ev?.ts_utc);
-      const timeTitle = ev?.ts_utc ? fmtTs(ev.ts_utc) : "";
-      return `<div class="activity-row ${desc.cls}">
-        <span class="activity-time num"${timeTitle ? ` title="${esc(timeTitle)}"` : ""}>${esc(timeStr)}</span>
-        <span class="activity-pill"><span class="activity-dot" aria-hidden="true"></span>${esc(desc.pill)}</span>
-        <span class="activity-desc">${desc.body}</span>
-      </div>`;
-    }).join("");
-    return `<div class="activity-day-group">
-      <div class="activity-day-head">
-        <span>${esc(g.label)}</span>
+    const isOpen = activityDayExpanded.has(g.key)
+      ? activityDayExpanded.get(g.key)
+      : g.key === todayKey;
+    const limit = activityDayVisibleCount.get(g.key) || ACTIVITY_PAGE_SIZE;
+    const visibleEvents = isOpen ? g.events.slice(0, limit) : [];
+    const remaining = isOpen ? Math.max(0, g.events.length - visibleEvents.length) : 0;
+
+    const rowsHtml = isOpen
+      ? visibleEvents.map((ev) => {
+          const desc = describeActivityEvent(ev);
+          const timeStr = fmtLocalHHMM(ev?.ts_utc);
+          const timeTitle = ev?.ts_utc ? fmtTs(ev.ts_utc) : "";
+          return `<div class="activity-row ${desc.cls}">
+            <span class="activity-time num"${timeTitle ? ` title="${esc(timeTitle)}"` : ""}>${esc(timeStr)}</span>
+            <span class="activity-pill"><span class="activity-dot" aria-hidden="true"></span>${esc(desc.pill)}</span>
+            <span class="activity-desc">${desc.body}</span>
+          </div>`;
+        }).join("")
+      : "";
+
+    const showMoreHtml = remaining > 0
+      ? `<div class="activity-day-more">
+          <button type="button" class="activity-more-btn" data-activity-day-more="${esc(g.key)}">Show more (${esc(remaining)} remaining)</button>
+        </div>`
+      : "";
+
+    return `<div class="activity-day-group${isOpen ? " is-open" : ""}">
+      <button type="button" class="activity-day-head" data-activity-day-toggle="${esc(g.key)}" aria-expanded="${isOpen ? "true" : "false"}">
+        <span class="activity-day-title">
+          <span class="activity-day-chev" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
+          <span>${esc(g.label)}</span>
+        </span>
         <span class="activity-day-count">${esc(plural(g.events.length, "event"))}</span>
-      </div>
-      <div class="activity-feed-list">${rowsHtml}</div>
+      </button>
+      ${isOpen ? `<div class="activity-feed-list">${rowsHtml}</div>${showMoreHtml}` : ""}
     </div>`;
   }).join("");
 
@@ -2975,6 +3016,30 @@ function renderActivityFeed(activity) {
     </div>
     ${groupsHtml}
   </div>`;
+}
+
+function wireActivityFeedEvents(container) {
+  if (!container) return;
+  const now = new Date();
+  const todayKey = localDayKey(now);
+  container.querySelectorAll("[data-activity-day-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.activityDayToggle;
+      if (!key) return;
+      const cur = activityDayExpanded.has(key) ? activityDayExpanded.get(key) : key === todayKey;
+      activityDayExpanded.set(key, !cur);
+      renderSession();
+    });
+  });
+  container.querySelectorAll("[data-activity-day-more]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.activityDayMore;
+      if (!key) return;
+      const cur = activityDayVisibleCount.get(key) || ACTIVITY_PAGE_SIZE;
+      activityDayVisibleCount.set(key, cur + ACTIVITY_PAGE_SIZE);
+      renderSession();
+    });
+  });
 }
 
 function renderSession() {
@@ -3034,30 +3099,34 @@ function renderSession() {
   </div>`;
 
   const activity = Array.isArray(S.activity) ? S.activity : [];
-  let mainBodyHtml = "";
+  let summaryBlockHtml = "";
+  let afterHealthHtml = "";
   if (!found) {
-    mainBodyHtml = `${hideoutSummaryRowHtml}${renderNoLogsCard({ includeFeedback: false })}`;
+    afterHealthHtml = `${renderNoLogsCard({ includeFeedback: false })}${hideoutSummaryRowHtml}`;
   } else {
     const sum = computeActivitySummary(activity);
-    const summaryStripHtml = `<div class="session-summary-strip" aria-label="Log activity summary">
-      <div class="session-stat-card">
-        <span class="session-stat-k">Raids</span>
-        <span class="session-stat-v num">${esc(sum.raids)}</span>
-      </div>
-      <div class="session-stat-card">
-        <span class="session-stat-k">Quests completed</span>
-        <span class="session-stat-v num">${esc(sum.quests_completed)}</span>
-      </div>
-      <div class="session-stat-card">
-        <span class="session-stat-k">Dailies done</span>
-        <span class="session-stat-v num">${esc(sum.dailies_done)}</span>
-      </div>
-      <div class="session-stat-card${sum.level_ups > 0 ? " is-highlight" : ""}">
-        <span class="session-stat-k">Level-ups</span>
-        <span class="session-stat-v num">${esc(sum.level_ups)}</span>
+    summaryBlockHtml = `<div class="session-summary-block">
+      <div class="session-summary-label">All-time totals</div>
+      <div class="session-summary-strip" aria-label="All-time totals">
+        <div class="session-stat-card">
+          <span class="session-stat-k">Raids</span>
+          <span class="session-stat-v num">${esc(sum.raids)}</span>
+        </div>
+        <div class="session-stat-card">
+          <span class="session-stat-k">Quests completed</span>
+          <span class="session-stat-v num">${esc(sum.quests_completed)}</span>
+        </div>
+        <div class="session-stat-card">
+          <span class="session-stat-k">Dailies done</span>
+          <span class="session-stat-v num">${esc(sum.dailies_done)}</span>
+        </div>
+        <div class="session-stat-card${sum.level_ups > 0 ? " is-highlight" : ""}">
+          <span class="session-stat-k">Level-ups</span>
+          <span class="session-stat-v num">${esc(sum.level_ups)}</span>
+        </div>
       </div>
     </div>`;
-    mainBodyHtml = `${summaryStripHtml}${hideoutSummaryRowHtml}${renderActivityFeed(activity)}`;
+    afterHealthHtml = `${renderActivityFeed(activity)}${hideoutSummaryRowHtml}`;
   }
 
   const rawSigs = Array.isArray(S.signals) ? S.signals : [];
@@ -3089,27 +3158,307 @@ function renderSession() {
     parseErrorDetailsHtml = `<div class="health-line faint">Recorded before parse-error detail tracking was enabled; new errors will appear here.</div>`;
   }
 
+  const parserHealthHtml = `<div id="parser-health-panel" class="panel session-section">
+    <h2>Parser health</h2>
+    ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : `<div class="health-line">Last event: <b class="num">—</b></div>`}
+    <div class="health-line">Raids parsed: <b class="num">${esc(raidsParsed)}</b></div>
+    <div class="health-line ${unidCount > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unidCount}</b></div>
+    <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b></div>
+    ${parseErrorDetailsHtml}
+    <div id="capture-status-area" class="capture-area">${buildCaptureStatusHtml()}</div>
+  </div>`;
+
   const sessionBody = $("#session-body");
   sessionBody.innerHTML = `<div class="session-stack">
     ${logsHeaderHtml}
-    ${mainBodyHtml}
+    ${summaryBlockHtml}
+    ${parserHealthHtml}
+    ${afterHealthHtml}
     ${sigsHtml}
-    <div id="parser-health-panel" class="panel session-section">
-      <h2>Parser health</h2>
-      ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : `<div class="health-line">Last event: <b class="num">—</b></div>`}
-      <div class="health-line">Raids parsed: <b class="num">${esc(raidsParsed)}</b></div>
-      <div class="health-line ${unidCount > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unidCount}</b></div>
-      <div class="health-line ${parseErrors > 0 ? "health-bad" : ""}">Parse errors: <b class="num">${esc(parseErrors)}</b></div>
-      ${parseErrorDetailsHtml}
-      <div id="capture-status-area" class="capture-area">${buildCaptureStatusHtml()}</div>
-    </div>
   </div>`;
   const openHideoutBtn = $("#session-open-hideout");
   if (openHideoutBtn) {
     openHideoutBtn.addEventListener("click", () => setView("hideout"));
   }
+  wireActivityFeedEvents(sessionBody);
   wireLogsPickerEvents(sessionBody);
   wireCaptureEvents();
+}
+
+// ---------- Settings view ----------
+function applySettingsFromSnapshot(snap) {
+  if (!snap?.settings || typeof snap.settings !== "object") return;
+  settingsData = { ...snap.settings };
+  settingsLoaded = true;
+  if (!mapExtractsDefaultApplied && typeof snap.settings.maps_extracts_default === "boolean") {
+    mapShowExtracts = snap.settings.maps_extracts_default;
+    mapExtractsDefaultApplied = true;
+  }
+}
+
+function currentSettings() {
+  const base = settingsData && typeof settingsData === "object"
+    ? settingsData
+    : (S?.settings && typeof S.settings === "object" ? S.settings : null);
+  return {
+    start_with_windows: !!(base && base.start_with_windows),
+    capture_enabled: currentCapture().enabled,
+    maps_extracts_default: !!(base && base.maps_extracts_default),
+    port: base && Number.isFinite(Number(base.port)) ? Number(base.port) : null,
+  };
+}
+
+async function fetchSettings() {
+  try {
+    const data = await fetchSnapshot("/api/settings");
+    if (!data || typeof data !== "object") return;
+    settingsData = { ...data };
+    settingsLoaded = true;
+    if (S) S.settings = { ...data };
+    if (!mapExtractsDefaultApplied && typeof data.maps_extracts_default === "boolean") {
+      mapShowExtracts = data.maps_extracts_default;
+      mapExtractsDefaultApplied = true;
+    }
+    if (activeView === "settings") renderSettings();
+  } catch (err) {
+    if (activeView === "settings") showError(`Failed to load settings: ${err.message}`);
+  }
+}
+
+async function patchSetting(field, value) {
+  if (settingsPending.has(field)) return;
+  const prev = currentSettings();
+  const prevVal = prev[field];
+  const prevMapShow = mapShowExtracts;
+  settingsPending.add(field);
+  settingsData = { ...prev, [field]: value };
+  if (S) S.settings = { ...settingsData };
+  if (field === "maps_extracts_default") {
+    mapShowExtracts = !!value;
+    mapExtractsDefaultApplied = true;
+  }
+  renderSettings();
+  try {
+    const data = await fetchSnapshot("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ [field]: value }),
+    });
+    if (data && typeof data === "object") {
+      settingsData = { ...data };
+      settingsLoaded = true;
+      if (S) S.settings = { ...data };
+      if (field === "maps_extracts_default" && typeof data.maps_extracts_default === "boolean") {
+        mapShowExtracts = data.maps_extracts_default;
+      }
+    }
+    showError("");
+  } catch (err) {
+    settingsData = { ...prev, [field]: prevVal };
+    if (S) S.settings = { ...settingsData };
+    if (field === "maps_extracts_default") {
+      mapShowExtracts = prevMapShow;
+    }
+    showError(`Setting save failed: ${err.message}`);
+  } finally {
+    settingsPending.delete(field);
+    renderSettings();
+  }
+}
+
+async function checkForUpdates() {
+  if (updateCheckPending) return;
+  updateCheckPending = true;
+  updateCheckResult = null;
+  renderSettings();
+  try {
+    const r = await fetch("/api/update/check", { method: "POST" });
+    let data = null;
+    try {
+      data = await r.json();
+    } catch {
+      data = null;
+    }
+    if (!r.ok) {
+      updateCheckResult = {
+        ok: false,
+        update_available: false,
+        message: data?.message || data?.error || `Update check failed (HTTP ${r.status}).`,
+      };
+    } else if (data && typeof data === "object") {
+      updateCheckResult = data;
+    } else {
+      updateCheckResult = { ok: false, update_available: false, message: "Unexpected response from updater." };
+    }
+  } catch (err) {
+    updateCheckResult = {
+      ok: false,
+      update_available: false,
+      message: `Update check failed: ${err.message}`,
+    };
+  } finally {
+    updateCheckPending = false;
+    renderSettings();
+  }
+}
+
+function buildUpdateResultHtml() {
+  if (updateCheckPending) {
+    return `<div class="settings-update-result is-pending">Checking for updates…</div>`;
+  }
+  const res = updateCheckResult;
+  if (!res) return "";
+  let cls = "is-ok";
+  if (!res.ok) cls = "is-err";
+  else if (res.update_available) cls = "is-avail";
+  const parts = [];
+  if (res.message) parts.push(esc(res.message));
+  else if (res.error) parts.push(esc(res.error));
+  const metaBits = [];
+  if (res.current) metaBits.push(`current <span class="num">${esc(res.current)}</span>`);
+  if (res.latest) metaBits.push(`latest <span class="num">${esc(res.latest)}</span>`);
+  if (res.subject) metaBits.push(esc(res.subject));
+  const metaHtml = metaBits.length
+    ? `<div class="settings-update-meta">${metaBits.join(' <span class="faint">·</span> ')}</div>`
+    : "";
+  return `<div class="settings-update-result ${cls}" role="status" aria-live="polite">
+    <div>${parts.join(" ") || (res.ok ? "Up to date." : "Update check unavailable.")}</div>
+    ${metaHtml}
+  </div>`;
+}
+
+function renderSettingsToggle(id, checked, disabled, label, dataAttr) {
+  return `<button type="button" id="${esc(id)}" class="settings-toggle${checked ? " on" : ""}" role="switch" aria-checked="${checked ? "true" : "false"}" aria-label="${esc(label)}" ${dataAttr} ${disabled ? "disabled" : ""}>
+    <span class="settings-toggle-track" aria-hidden="true"><span class="settings-toggle-thumb"></span></span>
+    <span class="settings-toggle-text">${checked ? "On" : "Off"}</span>
+  </button>`;
+}
+
+function renderSettings() {
+  const root = $("#settings-body");
+  if (!root) return;
+  const st = currentSettings();
+  const cap = currentCapture();
+  const logs = logsInfo();
+  const found = logs.found;
+  const badge = logsSourceBadge(logs.source);
+  const pathText = found && logs.path ? logs.path : "Not found";
+  const pathTitle = logs.path || "No Escape from Tarkov Logs folder found";
+  const logsDisabled = logsPickerPending ? "disabled" : "";
+  const logsActionLabel = logsPickerPending ? "Opening…" : (found ? "Change" : "Choose Logs folder");
+  const logsActionCls = found ? "tb-btn" : "logs-primary-btn";
+  const enterPathBtn = !logsPathFallbackOpen
+    ? `<button type="button" class="logs-link-btn" data-logs-fallback-open ${logsDisabled}>Enter path</button>`
+    : "";
+
+  const startPending = settingsPending.has("start_with_windows");
+  const extractsPending = settingsPending.has("maps_extracts_default");
+  const portText = st.port != null ? String(st.port) : "—";
+  const capStatusNote = cap.enabled
+    ? (cap.raid_suspended ? "On · suspended (raid active)" : (cap.eft_foreground ? "On · EFT foreground" : (cap.eft_window_found ? "On · EFT in background" : "On · waiting for EFT window")))
+    : "Off (manual / tray controlled)";
+
+  root.innerHTML = `<div class="settings-stack">
+    <div class="panel session-section">
+      <h2>General</h2>
+      <div class="settings-list">
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-label">Start with Windows</div>
+            <div class="settings-row-desc">Launch EFT HQ hidden to the system tray when you sign in.</div>
+          </div>
+          <div class="settings-row-ctrl">
+            ${renderSettingsToggle("setting-autostart", st.start_with_windows, startPending, "Start with Windows", `data-setting-toggle="start_with_windows"`)}
+          </div>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-label">Screen capture</div>
+            <div class="settings-row-desc">Same switch as the system tray. Read-only OCR of EFT menus. <span class="muted">${esc(capStatusNote)}</span></div>
+          </div>
+          <div class="settings-row-ctrl">
+            ${renderSettingsToggle("setting-capture", st.capture_enabled, capturePending, "Screen capture", `data-settings-capture-toggle="1"`)}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel session-section">
+      <h2>Data &amp; Maps</h2>
+      <div class="settings-list">
+        <div class="settings-row settings-row-stack">
+          <div class="settings-row-top">
+            <div class="settings-row-info">
+              <div class="settings-row-label">Logs folder</div>
+              <div class="settings-row-desc">
+                <span class="session-logs-path${found ? "" : " is-missing"}" title="${esc(pathTitle)}">${esc(pathText)}</span>
+                ${badge ? ` <span class="logs-source-badge ${badge.cls}">${esc(badge.label)}</span>` : ""}
+              </div>
+            </div>
+            <div class="settings-row-ctrl settings-logs-actions">
+              ${enterPathBtn}
+              <button type="button" class="${logsActionCls}" data-logs-pick ${logsDisabled}>${esc(logsActionLabel)}</button>
+            </div>
+          </div>
+          ${renderLogsFeedbackAndFallback(true)}
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-label">Maps extracts layer default</div>
+            <div class="settings-row-desc">Show extract markers by default when opening the Maps tab.</div>
+          </div>
+          <div class="settings-row-ctrl">
+            ${renderSettingsToggle("setting-maps-extracts", st.maps_extracts_default, extractsPending, "Maps extracts layer default", `data-setting-toggle="maps_extracts_default"`)}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel session-section">
+      <h2>Updates &amp; Server</h2>
+      <div class="settings-list">
+        <div class="settings-row settings-row-stack">
+          <div class="settings-row-top">
+            <div class="settings-row-info">
+              <div class="settings-row-label">Updates</div>
+              <div class="settings-row-desc">Check the latest release without stopping the running server.</div>
+            </div>
+            <div class="settings-row-ctrl">
+              <button type="button" id="setting-update-check" class="tb-btn" ${updateCheckPending ? "disabled" : ""}>${updateCheckPending ? "Checking…" : "Check for updates"}</button>
+            </div>
+          </div>
+          ${buildUpdateResultHtml()}
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-info">
+            <div class="settings-row-label">Listen port</div>
+            <div class="settings-row-desc">Localhost HTTP port (<span class="num">127.0.0.1</span>). Display only — changing it requires a restart.</div>
+          </div>
+          <div class="settings-row-ctrl">
+            <span class="settings-port-pill num" title="Read-only; edit config.json and restart to change">${esc(portText)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  root.querySelectorAll("[data-setting-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const field = btn.dataset.settingToggle;
+      if (!field) return;
+      const cur = currentSettings()[field];
+      patchSetting(field, !cur);
+    });
+  });
+  const capBtn = root.querySelector("[data-settings-capture-toggle]");
+  if (capBtn) {
+    capBtn.addEventListener("click", () => toggleCapture());
+  }
+  const updateBtn = $("#setting-update-check");
+  if (updateBtn) {
+    updateBtn.addEventListener("click", () => checkForUpdates());
+  }
+  wireLogsPickerEvents(root);
 }
 
 // ---------- Maps view (lazy-loaded, zero cost when inactive) ----------
@@ -4303,6 +4652,9 @@ function setView(view) {
     ensureMapsLoaded();
   } else if (activeView === "hideout") {
     renderHideout();
+  } else if (activeView === "settings") {
+    renderSettings();
+    fetchSettings();
   }
   syncCapturePolling();
 }
@@ -4386,6 +4738,7 @@ $("#refresh").addEventListener("click", async () => {
     if (S?.capture && typeof S.capture === "object") {
       captureStatus = S.capture;
     }
+    applySettingsFromSnapshot(S);
     showError("");
     render();
     if (activeView === "maps") {

@@ -26,7 +26,7 @@ jobs:
         run: cargo test --release
       - name: Build Windows exe
         run: cargo build --release
-      - name: Test launcher self-updater
+      - name: Test EXE-only distribution
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests/test_launcher.ps1
       - name: Package
@@ -34,7 +34,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/data | Out-Null
           Copy-Item target/release/eft-hq.exe dist/
-          Copy-Item eft-hq.bat dist/
           Copy-Item LICENSE dist/
           $sha = (git rev-parse --short HEAD).Trim()
           $date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -49,6 +48,17 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path dist/* -DestinationPath eft-hq-windows.zip -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path eft-hq-windows.zip).Path)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            if ($names -contains 'eft-hq.bat') { throw 'eft-hq.bat must not be packaged in release zip' }
+            foreach ($req in @('eft-hq.exe', 'LICENSE', 'version.txt', 'data/manual.json')) {
+              if ($names -notcontains $req) { throw "Missing required zip entry: $req" }
+            }
+          } finally {
+            $zip.Dispose()
+          }
       - name: Publish latest release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         shell: pwsh

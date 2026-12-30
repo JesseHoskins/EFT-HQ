@@ -3696,6 +3696,19 @@ th {
   flex-shrink: 0;
 }
 
+.session-summary-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.session-summary-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  padding: 0 2px;
+}
 .session-summary-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(110px, 1fr));
@@ -3746,21 +3759,42 @@ th {
 }
 
 .activity-day-group + .activity-day-group {
-  margin-top: 14px;
+  margin-top: 8px;
 }
 .activity-day-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 0 5px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 4px;
   margin-bottom: 2px;
+  border: 0;
   border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
+  cursor: pointer;
+}
+.activity-day-head:hover {
+  background: var(--surf-2);
+  color: var(--text);
+}
+.activity-day-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.activity-day-chev {
+  display: inline-block;
+  width: 10px;
+  font-size: 10px;
+  color: var(--faint);
 }
 .activity-day-count {
   font-family: var(--mono);
@@ -3770,6 +3804,26 @@ th {
   color: var(--faint);
   text-transform: none;
   letter-spacing: 0;
+}
+.activity-day-more {
+  padding: 6px 4px 2px;
+  display: flex;
+  justify-content: flex-start;
+}
+.activity-more-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.activity-more-btn:hover {
+  background: var(--surf-2);
+  border-color: var(--faint);
+  color: var(--text);
 }
 .activity-feed-list {
   display: flex;
@@ -3895,6 +3949,170 @@ th {
   font-size: 11.5px;
 }
 
+/* ---------- Settings view ---------- */
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settings-list {
+  display: flex;
+  flex-direction: column;
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.settings-row:first-child {
+  padding-top: 2px;
+}
+.settings-row:last-child {
+  padding-bottom: 2px;
+  border-bottom: 0;
+}
+.settings-row-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.settings-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+.settings-row-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.settings-row-desc {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.settings-row-ctrl {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 72px;
+}
+.settings-toggle:hover:not(:disabled) {
+  background: var(--surf-2);
+  border-color: var(--faint);
+  color: var(--text);
+}
+.settings-toggle.on {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--text);
+}
+.settings-toggle:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.settings-toggle-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--surf-2);
+  border: 1px solid var(--line);
+  transition: background 120ms ease, border-color 120ms ease;
+  flex-shrink: 0;
+}
+.settings-toggle.on .settings-toggle-track {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+.settings-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--muted);
+  transition: transform 120ms ease, background 120ms ease;
+}
+.settings-toggle.on .settings-toggle-thumb {
+  transform: translateX(12px);
+  background: var(--bg);
+}
+.settings-toggle-text {
+  min-width: 20px;
+  text-align: left;
+}
+.settings-port-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-update-result {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-update-result.is-ok {
+  border-color: var(--sell-border);
+  background: var(--sell-soft);
+  color: var(--text);
+}
+.settings-update-result.is-avail {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--text);
+}
+.settings-update-result.is-err {
+  border-color: var(--alert-border);
+  background: var(--alert-soft);
+  color: var(--alert);
+}
+.settings-update-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 /* ---------- Responsive narrow screen ---------- */
 @media (max-width: 1180px) {
   .maps-workspace {
@@ -3925,7 +4143,20 @@ th {
   .unid-proposal, .unid-candidates { margin-left: 12px; margin-right: 12px; }
   .unid-cand-row { flex-direction: column; align-items: stretch; }
   .unid-btn-pick { align-self: flex-start; }
-  .session-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .session-summary-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.session-summary-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  padding: 0 2px;
+}
+.session-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .activity-row { grid-template-columns: 48px auto minmax(0, 1fr); gap: 6px 8px; }
   .session-logs-path { max-width: 100%; }
 }
