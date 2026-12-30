@@ -129,6 +129,40 @@ let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
 let editingHideoutStation = null;
 let itemsSearchQuery = "";
+let lootGroup = "all";
+let lootNameQuery = "";
+const LOOT_GROUP_LABELS = [
+  ["all", "All"], ["key", "Keys"], ["barter", "Barter"], ["fuel", "Fuel"],
+  ["food", "Food & Drink"], ["meds", "Meds"], ["ammo", "Ammo"],
+  ["weap", "Weapons & Mods"], ["gear", "Gear"], ["other", "Other"],
+];
+
+async function setLootGroup(code) {
+  if (code === lootGroup) return;
+  lootGroup = code;
+  try {
+    const url = code === "all" ? "/api/loot?limit=200" : `/api/loot?limit=200&group=${encodeURIComponent(code)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    S.loot = await res.json();
+    showError("");
+  } catch (err) {
+    showError(`Loot filter failed: ${err.message}`);
+  }
+  render();
+}
+
+function applyLootNameFilter() {
+  const q = lootNameQuery.trim().toLowerCase();
+  document.querySelectorAll(".loot-table tbody tr").forEach((tr) => {
+    if (!q) {
+      tr.style.display = "";
+      return;
+    }
+    const name = tr.querySelector(".loot-item-cell")?.textContent || "";
+    tr.style.display = name.toLowerCase().includes(q) ? "" : "none";
+  });
+}
 let tasksCompletedOpen = false;
 const tasksGroupOpen = new Map([
   ["high", true],
@@ -1590,6 +1624,13 @@ function renderItems() {
     : (fleaOpen ? "LIVE MARKET DATA" : "PRE-OPENING MARKET DATA");
   const traderRows = Array.isArray(loot?.best_trader) ? loot.best_trader : [];
   const fleaRows = Array.isArray(loot?.best_flea) ? loot.best_flea : [];
+  const groupCounts = (loot && typeof loot.group_counts === "object" && loot.group_counts) || {};
+  const groupTotal = Object.values(groupCounts).reduce((a, b) => a + (Number(b) || 0), 0);
+  const chipsHtml = LOOT_GROUP_LABELS.map(([code, label]) => {
+    const n = code === "all" ? groupTotal : (Number(groupCounts[code]) || 0);
+    const count = n ? ` <span class="num">${n}</span>` : "";
+    return `<button type="button" class="loot-chip${lootGroup === code ? " on" : ""}" data-loot-group="${code}">${esc(label)}${count}</button>`;
+  }).join("");
 
   root.innerHTML = `<div class="items-stack">
     <div class="panel items-panel">
@@ -1625,6 +1666,12 @@ function renderItems() {
       </div>
     </div>
 
+    <div class="loot-filter-bar">
+      <div class="loot-chips">${chipsHtml}</div>
+      <input id="loot-name-input" class="items-check-input loot-name-input" type="search" autocomplete="off" spellcheck="false"
+        value="${esc(lootNameQuery)}" placeholder="Filter loot by name (e.g. tape, bolts)…">
+    </div>
+
     <div class="items-loot-grid">
       <div class="panel items-panel">
         <div class="items-panel-head">
@@ -1648,6 +1695,17 @@ function renderItems() {
     </div>
   </div>`;
 
+  root.querySelectorAll("[data-loot-group]").forEach((btn) => {
+    btn.addEventListener("click", () => setLootGroup(btn.dataset.lootGroup));
+  });
+  const lootNameInp = root.querySelector("#loot-name-input");
+  if (lootNameInp) {
+    lootNameInp.addEventListener("input", () => {
+      lootNameQuery = lootNameInp.value;
+      applyLootNameFilter();
+    });
+    if (lootNameQuery) applyLootNameFilter();
+  }
   const fleaBtn = root.querySelector("[data-flea-override]");
   if (fleaBtn) {
     fleaBtn.addEventListener("click", () => {

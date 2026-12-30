@@ -801,7 +801,9 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
                 let flea_override = state::load_manual(&cfg.data_dir).flea_open_override;
-                json_response(200, &state::compute_loot_rankings(&meta, &events, player_level, limit, flea_override))
+                let group = query_param(&raw_url, "group")
+                    .filter(|g| state::LOOT_GROUPS.contains(&g.as_str()));
+                json_response(200, &state::compute_loot_rankings(&meta, &events, player_level, limit, flea_override, group.as_deref()))
             }
             (Method::Get, "/api/item-check") => {
                 let q = query_param(&raw_url, "id")

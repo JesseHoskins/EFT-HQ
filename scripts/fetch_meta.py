@@ -394,6 +394,29 @@ def main():
 
     # Build item_market: best trader sell price (RUB traders) and flea market price per slot.
     # Expand category ancestry once so buyAllowed / buyProhibited match accurately.
+    cat_norm = {cid: (c.get("normalizedName") or "") for cid, c in item_categories.items()}
+
+    def loot_group(anc_names):
+        # One primary filter group per item for the Items tab chips.
+        # Priority resolves multi-category items deterministically.
+        if "key" in anc_names:
+            return "key"
+        if "fuel" in anc_names:
+            return "fuel"
+        if "food-and-drink" in anc_names:
+            return "food"
+        if "meds" in anc_names:
+            return "meds"
+        if "ammo" in anc_names or "ammo-container" in anc_names:
+            return "ammo"
+        if anc_names & {"weapon", "weapon-mod", "knife", "throwable-weapon"}:
+            return "weap"
+        if anc_names & {"equipment", "searchable-item"}:
+            return "gear"
+        if "barter-item" in anc_names:
+            return "barter"
+        return "other"
+
     cat_ancestors = {}
     for cid in item_categories:
         seen_c = set()
@@ -480,10 +503,12 @@ def main():
         if best_trader_price <= 0 and flea_price <= 0:
             continue
 
+        anc_names = {cat_norm.get(cid, "") for cid in all_cats}
         entry = {
             "w": w,
             "h": h,
             "s": slots,
+            "g": loot_group(anc_names),
         }
         if no_flea:
             entry["nf"] = True

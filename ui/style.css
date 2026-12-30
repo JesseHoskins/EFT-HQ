@@ -4637,3 +4637,38 @@ th {
   content: "— ";
   color: var(--faint);
 }
+
+/* v2.12: loot group filter chips + name filter */
+.loot-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.loot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.loot-chip {
+  background: var(--hatch-widget-surface, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.loot-chip:hover {
+  color: var(--text);
+}
+.loot-chip.on {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.08);
+}
+.loot-name-input {
+  max-width: 300px;
+  flex: 1 1 200px;
+}

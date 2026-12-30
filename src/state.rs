@@ -3818,7 +3818,7 @@ pub fn build_snapshot_full(
         .collect();
 
     // WS4: Loot rankings (top 60 each in snapshot; full list via GET /api/loot).
-    let loot_json = compute_loot_rankings(meta, events, player_level, 60, manual.flea_open_override);
+    let loot_json = compute_loot_rankings(meta, events, player_level, 60, manual.flea_open_override, None);
 
     let standings_captured_utc = latest_standings_captured_utc(manual);
     let level_json = match &level.2 {
@@ -4010,12 +4010,19 @@ pub fn build_snapshot_full(
 ///   - dataset prices + player level NEVER open it on their own: in Season 2
 ///     the market is gated behind a community goal the dataset knows nothing
 ///     about, so that path produced a false `LIVE MARKET DATA` label.
+/// Loot filter groups (v2.12), assigned at fetch time from category
+/// ancestry. `None` group = all groups.
+pub const LOOT_GROUPS: [&str; 9] = [
+    "key", "fuel", "food", "meds", "ammo", "weap", "gear", "barter", "other",
+];
+
 pub fn compute_loot_rankings(
     meta: &Meta,
     events: &[Event],
     player_level: i64,
     limit: usize,
     flea_override: Option<bool>,
+    group: Option<&str>,
 ) -> Value {
     let flea_meta = meta.flea_meta();
     let flea_min_level = flea_meta.map(|f| f.min_level.max(1)).unwrap_or(15);
@@ -4043,8 +4050,20 @@ pub fn compute_loot_rankings(
 
     let mut trader_rows: Vec<(i64, i64, Value)> = Vec::new();
     let mut flea_rows: Vec<(i64, i64, Value)> = Vec::new();
+    let mut group_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
 
     for (id, mk) in meta.all_item_market() {
+        let item_group = mk.g.as_deref().unwrap_or("other");
+        if mk.tp > 0 || (!mk.nf && mk.fp > 0) {
+            *group_counts.entry(item_group).or_insert(0) += 1;
+        }
+        // Group filter applies BEFORE ranking/cap so a filtered list is
+        // that group's own top-N, not the global top-N's leftovers.
+        if let Some(want) = group {
+            if item_group != want {
+                continue;
+            }
+        }
         let name = meta.item_name(id).unwrap_or(id.as_str());
         let icon = meta.item_icon(id).or_else(|| meta.item_icon_by_name(name));
         let slots = mk.s.max(1);
@@ -4066,6 +4085,7 @@ pub fn compute_loot_rankings(
                         "item": id,
                         "name": name,
                         "icon": icon,
+                        "group": item_group,
                         "slots": slots,
                         "width": w,
                         "height": h,
@@ -4105,6 +4125,7 @@ pub fn compute_loot_rankings(
                     "item": id,
                     "name": name,
                     "icon": icon,
+                    "group": item_group,
                     "slots": slots,
                     "width": w,
                     "height": h,
@@ -4148,6 +4169,8 @@ pub fn compute_loot_rankings(
         "flea_min_level": flea_min_level,
         "flea_source": flea_source,
         "flea_reason": flea_reason,
+        "group": group.unwrap_or("all"),
+        "group_counts": group_counts,
         "best_trader": best_trader,
         "best_flea": best_flea,
     })
@@ -5499,7 +5522,7 @@ mod tests {
         let meta = Meta::load(&dir.0);
 
         // Pre-opening (no flea events, regular source fallback)
-        let loot_locked = compute_loot_rankings(&meta, &[], 10, 10, None);
+        let loot_locked = compute_loot_rankings(&meta, &[], 10, 10, None, None);
         assert_eq!(loot_locked["flea_open"], false);
         assert_eq!(loot_locked["flea_label"], "PRE-OPENING MARKET DATA");
         assert_eq!(loot_locked["best_trader"][0]["name"], "Bitcoin");
@@ -5518,9 +5541,41 @@ mod tests {
             session: Some("s1".into()),
             data: json!({"item": "i2"}),
         };
-        let loot_open = compute_loot_rankings(&meta, &[flea_ev], 10, 10, None);
+        let loot_open = compute_loot_rankings(&meta, &[flea_ev], 10, 10, None, None);
         assert_eq!(loot_open["flea_open"], true);
         assert_eq!(loot_open["flea_label"], "LIVE MARKET DATA");
+    }
+
+    #[test]
+    fn v212_loot_group_filter_applies_before_cap() {
+        let dir = TestDir::new("v212-loot-groups");
+        let meta_json = json!({
+            "version": 3,
+            "items": { "k1": "Dorm key", "b1": "Bolts", "x1": "Mystery thing" },
+            "item_market": {
+                "k1": {"w": 1, "h": 1, "s": 1, "g": "key", "t": "Prapor", "tp": 900000, "tps": 900000, "tr": 0.5},
+                "b1": {"w": 1, "h": 1, "s": 1, "g": "barter", "t": "Prapor", "tp": 30000, "tps": 30000, "tr": 0.5},
+                "x1": {"w": 1, "h": 1, "s": 1, "t": "Prapor", "tp": 1000, "tps": 1000, "tr": 0.5}
+            },
+            "flea_meta": {"source": "regular", "min_level": 15, "enabled": true}
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+
+        let all = compute_loot_rankings(&meta, &[], 20, 10, None, None);
+        assert_eq!(all["group"], "all");
+        assert_eq!(all["group_counts"]["key"], 1);
+        assert_eq!(all["group_counts"]["barter"], 1);
+        assert_eq!(all["group_counts"]["other"], 1);
+        assert_eq!(all["best_trader"][0]["group"], "key");
+
+        // Limit 1 with the barter filter must still surface Bolts: the
+        // filter runs before ranking/cap, not on the global top-N.
+        let barter = compute_loot_rankings(&meta, &[], 20, 1, None, Some("barter"));
+        assert_eq!(barter["group"], "barter");
+        assert_eq!(barter["best_trader"].as_array().unwrap().len(), 1);
+        assert_eq!(barter["best_trader"][0]["name"], "Bolts");
+        assert_eq!(barter["group_counts"]["key"], 1);
     }
 
     #[test]

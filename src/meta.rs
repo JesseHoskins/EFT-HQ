@@ -48,6 +48,10 @@ pub struct KeyItemMeta {
 
 #[derive(Deserialize, Serialize, Clone, Default, Debug)]
 pub struct ItemMarket {
+    /// Primary loot filter group (v2.12): key/fuel/food/meds/ammo/weap/
+    /// gear/barter/other. Absent in meta files fetched before v2.12.
+    #[serde(default)]
+    pub g: Option<String>,
     #[serde(default = "one")]
     pub w: i64,
     #[serde(default = "one")]
