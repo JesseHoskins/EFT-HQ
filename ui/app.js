@@ -2474,6 +2474,31 @@ function renderHighLeverageRow(q) {
   </article>`;
 }
 
+function oppDetailHtml(q) {
+  const objs = q.objectives || [];
+  const keys = q.keys || [];
+  const markers = detectMarkers(q);
+  const firs = q.fir_items || [];
+  const wikiUrl = safeUrl(q.wiki);
+  const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
+  return `<div class="opp-detail">
+        ${whyText ? `<div class="hl-why">${esc(whyText)}</div>` : ""}
+        ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="empty-msg" style="padding:4px 0">No objective details listed.</div>`}
+        ${renderQuestBringLine(q)}
+        ${keys.length || markers.length || firs.length ? `<div class="hl-prep">
+          ${keys.length ? `<span class="prep-alert">Key needed: ${keys.map(esc).join(", ")}</span>` : ""}
+          ${markers.length ? `<span class="prep-alert">Markers: ${markers.map(esc).join(", ")}</span>` : ""}
+          ${firs.length ? `<span class="prep-muted">Found-in-raid: ${firs.map((f) => `${esc(f.name)} ×<span class="num">${Number(f.count) > 0 ? Number(f.count) : 1}</span>`).join(", ")}</span>` : ""}
+        </div>` : ""}
+        ${q.note ? `<div class="hl-note-line"><span class="hl-note-label">Note</span><span class="hl-note-text">${esc(q.note)}</span></div>` : ""}
+        <div class="opp-detail-meta">
+          ${q.trader ? `<span>${esc(q.trader)}</span>` : ""}
+          ${q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
+          ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
+        </div>
+      </div>`;
+}
+
 function renderOpportunisticRow(q) {
   const isMs = matchesLens(q);
   const isPassive = isPassiveQuest(q);
@@ -2495,8 +2520,6 @@ function renderOpportunisticRow(q) {
     if (q.leverage === 0) {
       const reason = q.is_seasonal ? "Seasonal hand-in" : "No leverage path yet";
       flags.push(`<span class="opp-reason-tag">${esc(reason)}</span>`);
-    } else {
-      flags.push(`<span class="opp-lev num">${esc(fmtLeverage(q))}</span>`);
     }
   }
   if (isMs) flags.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
@@ -2506,27 +2529,9 @@ function renderOpportunisticRow(q) {
   if (firs.length) flags.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
   if (q.note) flags.push(`<span class="flag-muted">Note</span>`);
 
-  const traderDot = renderTraderDot(q.trader);
+  const traderDot = q.trader ? renderTraderPortrait(q.trader) : "";
 
-  const detailHtml = isExp
-    ? `<div class="opp-detail">
-        ${whyText ? `<div class="hl-why">${esc(whyText)}</div>` : ""}
-        ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="empty-msg" style="padding:4px 0">No objective details listed.</div>`}
-        ${renderQuestBringLine(q)}
-        ${keys.length || markers.length || firs.length ? `<div class="hl-prep">
-          ${keys.length ? `<span class="prep-alert">Key needed: ${keys.map(esc).join(", ")}</span>` : ""}
-          ${markers.length ? `<span class="prep-alert">Markers: ${markers.map(esc).join(", ")}</span>` : ""}
-          ${firs.length ? `<span class="prep-muted">Found-in-raid: ${firs.map((f) => `${esc(f.name)} ×<span class="num">${Number(f.count) > 0 ? Number(f.count) : 1}</span>`).join(", ")}</span>` : ""}
-        </div>` : ""}
-        ${q.note ? `<div class="hl-note-line"><span class="hl-note-label">Note</span><span class="hl-note-text">${esc(q.note)}</span></div>` : ""}
-        <div class="opp-detail-meta">
-          ${q.trader ? `<span>${esc(q.trader)}</span>` : ""}
-          ${q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
-          ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
-        </div>
-      </div>`
-    : "";
-
+  const levBar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q) : "";
   return `<div class="opp-item ${isMs ? "is-milestone" : ""} ${isPassive ? "is-passive" : ""} ${isExp ? "expanded" : ""}">
     <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
       <span class="opp-name-wrap">
@@ -2534,10 +2539,25 @@ function renderOpportunisticRow(q) {
         <span class="opp-name">${esc(displayName)}</span>
       </span>
       <span class="opp-obj">${shortObj ? esc(shortObj) : ""}</span>
+      ${levBar}
       <span class="opp-flags">${flags.join(" · ")}</span>
-      ${renderCompactStatePicker(q)}
     </div>
-    ${detailHtml}
+    ${isExp ? oppDetailHtml(q) : ""}
+  </div>`;
+}
+
+function renderLevBar(q) {
+  const pct = Math.max(4, Math.min(100, Math.round(Number(q.leverage) || 0)));
+  return `<span class="lev-bar" title="Leverage ${esc(fmtLeverage(q))}"><span class="lev-bar-fill" style="width:${pct}%"></span></span>`;
+}
+
+function renderRideAlongChip(q) {
+  const isExp = expandedOppKeys.has(q.key);
+  const bar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q) : "";
+  return `<div class="ride-chip ${isExp ? "expanded" : ""} ${matchesLens(q) ? "is-milestone" : ""}" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
+    ${renderTraderDot(q.trader)}
+    <span class="ride-chip-name">${esc(questDisplayName(q))}</span>
+    ${bar}
   </div>`;
 }
 
@@ -2603,15 +2623,23 @@ function renderRaidBrief(mapEntry) {
     ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
 
-  const oppSub = passiveRun.length
-    ? `Click a row to expand · includes <span class="num">${passiveRun.length}</span> passive`
-    : "Click a row to expand full details";
+  const rideAlongs = opportunistic.filter((q) => isPassiveQuest(q));
+  const quickWinsAll = opportunistic.filter((q) => !isPassiveQuest(q));
+  const quickWins = quickWinsAll.filter((q) => !(hasLeverageScore(q) && q.leverage > 0 && q.leverage < 15));
+  const droppedCount = quickWinsAll.length - quickWins.length;
+  const oppShown = rideAlongs.length + quickWins.length;
+  const oppSub = `Click to expand${droppedCount ? ` · <span class="num">${droppedCount}</span> lower-value in Tasks` : ""}`;
+  const rideExpanded = rideAlongs.filter((q) => expandedOppKeys.has(q.key));
+  const rideHtml = rideAlongs.length ? `<div class="opp-group-label">Ride-alongs · progress on any raid</div>
+    <div class="opp-chips">${rideAlongs.map(renderRideAlongChip).join("")}</div>
+    ${rideExpanded.map((q) => `<div class="opp-item expanded">${oppDetailHtml(q)}</div>`).join("")}` : "";
+  const quickHtml = quickWins.length ? `${rideAlongs.length ? `<div class="opp-group-label">Quick wins</div>` : ""}${quickWins.map(renderOpportunisticRow).join("")}` : "";
   const oppHtml = `<div class="panel band">
     <div class="band-head">
-      <span>Opportunistic (<span class="num">${opportunistic.length}</span>)</span>
+      <span>Opportunistic (<span class="num">${oppShown}</span>)</span>
       <span class="band-sub">${oppSub}</span>
     </div>
-    ${opportunistic.length ? opportunistic.map(renderOpportunisticRow).join("") : `<div class="empty-msg">Nothing opportunistic on this map.</div>`}
+    ${oppShown ? `${rideHtml}${quickHtml}` : `<div class="empty-msg">Nothing opportunistic on this map.</div>`}
   </div>`;
 
   const bgSummary = [];

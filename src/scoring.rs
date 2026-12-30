@@ -687,9 +687,9 @@ fn step_why(d: usize, label: &str) -> String {
     if d == 0 {
         format!("Directly unlocks {}", label)
     } else if d == 1 {
-        format!("1 step -> {}", label)
+        format!("1 quest from {}", label)
     } else {
-        format!("{} steps -> {}", d, label)
+        format!("{} quests from {}", d, label)
     }
 }
 

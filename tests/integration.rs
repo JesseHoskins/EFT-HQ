@@ -1765,9 +1765,9 @@ fn v13_archetype_ordering_rep_on_and_rep_off() {
     };
     assert_eq!(why_of(qs_on, "Trader Rep Mover"), "Crosses Jaeger LL2 threshold");
     assert_eq!(why_of(qs_on, "Direct Ammo Unlock"), "Directly unlocks 5.56 M855A1");
-    assert_eq!(why_of(qs_on, "Seasonal Case Lv15 Chain"), "1 step -> UNTAR Ammo Case");
-    assert_eq!(why_of(qs_on, "Seasonal Case Lv20 Chain"), "1 step -> UNTAR Medicine Case");
-    assert_eq!(why_of(qs_on, "Med Case 2 Steps"), "2 steps -> Medicine Case");
+    assert_eq!(why_of(qs_on, "Seasonal Case Lv15 Chain"), "1 quest from UNTAR Ammo Case");
+    assert_eq!(why_of(qs_on, "Seasonal Case Lv20 Chain"), "1 quest from UNTAR Medicine Case");
+    assert_eq!(why_of(qs_on, "Med Case 2 Steps"), "2 quests from Medicine Case");
     assert_eq!(qs_on.iter().find(|q| q["name"] == "Fan-Out Root").unwrap()["unlocks"], 5);
 
     // Rep OFF: Trader Rep Mover MUST drop BELOW Direct Ammo Unlock.
