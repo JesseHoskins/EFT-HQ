@@ -3685,40 +3685,41 @@ pub fn build_snapshot_full(
     });
 
     // Enforce the 512 KB safety cap with staged trims.
+    // v2.7 reorder: bulk that no card reads goes FIRST (item_index zero-need
+    // rows, completed-quest detail, list caps). Quest objectives are the
+    // payload the Dispatch/Tasks cards exist to show, so they are cut last:
+    // truncated before they are dropped, dropped for non-priority quests
+    // before priority ones, and almost/turnin quests keep theirs even if
+    // the snapshot ships over the cap (v2.6 bug: stage order sacrificed
+    // every quest's objectives while item_index bulk survived to the end).
     for stage in 0..8 {
         if serde_json::to_vec(&snap).map(|v| v.len()).unwrap_or(0) <= 512_000 {
             break;
         }
         match stage {
             0 => {
-                // First drop objectives from completed and Opportunistic-tier quests
-                // (no unlocks, no note, and not almost/turnin).
-                if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
-                    for q in qs.iter_mut() {
-                        let is_done = q.get("state").and_then(|v| v.as_str()) == Some("completed");
-                        let unlocks = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let has_note = q
-                            .get("note")
-                            .and_then(|v| v.as_str())
-                            .map(|s| !s.is_empty())
-                            .unwrap_or(false);
-                        let ts_high = matches!(
-                            q.get("tstate").and_then(|v| v.as_str()),
-                            Some("almost") | Some("turnin")
-                        );
-                        if is_done || !(unlocks > 0 || has_note || ts_high) {
-                            if let Some(o) = q.as_object_mut() {
-                                o.remove("objectives");
-                            }
-                        }
-                    }
+                // Trim zero-need entries from item_index before touching needed items.
+                if let Some(idx) = snap.get_mut("item_index").and_then(|v| v.as_array_mut()) {
+                    idx.retain(|row| {
+                        row.as_array()
+                            .map(|a| {
+                                a.len() >= 5
+                                    || (a.len() >= 4
+                                        && a[3].as_array().map(|q| !q.is_empty()).unwrap_or(false))
+                            })
+                            .unwrap_or(false)
+                    });
                 }
             }
             1 => {
+                // Completed quests are history: drop their objectives and bring lists.
                 if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
                     for q in qs.iter_mut() {
-                        if let Some(o) = q.get_mut("objectives").and_then(|v| v.as_array_mut()) {
-                            o.truncate(2);
+                        if q.get("state").and_then(|v| v.as_str()) == Some("completed") {
+                            if let Some(o) = q.as_object_mut() {
+                                o.remove("objectives");
+                                o.remove("bring");
+                            }
                         }
                     }
                 }
@@ -3759,11 +3760,6 @@ pub fn build_snapshot_full(
                 if let Some(a) = snap.get_mut("activity").and_then(|v| v.as_array_mut()) {
                     a.truncate(40);
                 }
-                if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
-                    for q in qs.iter_mut() {
-                        q.as_object_mut().map(|o| o.remove("objectives"));
-                    }
-                }
                 if let Some(cu) = snap.get_mut("coming_up").and_then(|v| v.as_array_mut()) {
                     cu.truncate(40);
                 }
@@ -3777,25 +3773,45 @@ pub fn build_snapshot_full(
                 }
             }
             6 => {
-                // Trim zero-need entries from item_index before touching needed items.
-                if let Some(idx) = snap.get_mut("item_index").and_then(|v| v.as_array_mut()) {
-                    idx.retain(|row| {
-                        row.as_array()
-                            .map(|a| {
-                                a.len() >= 5
-                                    || (a.len() >= 4
-                                        && a[3].as_array().map(|q| !q.is_empty()).unwrap_or(false))
-                            })
-                            .unwrap_or(false)
-                    });
+                // Objectives are cut only now: truncate every remaining quest
+                // to 2, and drop them entirely from non-priority quests
+                // (no unlocks, no note, not almost/turnin).
+                if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
+                    for q in qs.iter_mut() {
+                        let unlocks = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let has_note = q
+                            .get("note")
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                        let ts_high = matches!(
+                            q.get("tstate").and_then(|v| v.as_str()),
+                            Some("almost") | Some("turnin")
+                        );
+                        if unlocks > 0 || has_note || ts_high {
+                            if let Some(o) = q.get_mut("objectives").and_then(|v| v.as_array_mut()) {
+                                o.truncate(2);
+                            }
+                        } else if let Some(o) = q.as_object_mut() {
+                            o.remove("objectives");
+                        }
+                    }
                 }
             }
             _ => {
+                // Last resort: drop objectives from all remaining quests
+                // EXCEPT almost/turnin ones. If the snapshot is still over
+                // the cap after this, it ships over the cap rather than
+                // blanking the objectives of quests about to turn in.
                 if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
                     for q in qs.iter_mut() {
-                        if q.get("state").and_then(|v| v.as_str()) == Some("completed") {
+                        let ts_high = matches!(
+                            q.get("tstate").and_then(|v| v.as_str()),
+                            Some("almost") | Some("turnin")
+                        );
+                        if !ts_high {
                             if let Some(o) = q.as_object_mut() {
-                                o.remove("bring");
+                                o.remove("objectives");
                             }
                         }
                     }
@@ -5473,6 +5489,73 @@ mod tests {
                 assert!(!obj.contains_key(forbidden), "forbidden key {forbidden} in {item}");
             }
         }
+    }
+
+
+    #[test]
+    fn v27_trim_cascade_preserves_active_objectives() {
+        // Regression for the v2.6 live failure: with a full-size item
+        // catalog the pre-trim snapshot exceeds the 512 KB cap, and the
+        // old stage order deleted EVERY quest's objectives. The reordered
+        // cascade must purge zero-need item_index rows first and keep
+        // active quests' objectives intact.
+        let dir = TestDir::new("v27-trim");
+        let mut items = serde_json::Map::new();
+        for i in 0..7000 {
+            items.insert(
+                format!("f{i:023}"),
+                json!(format!("Filler Item Number {i} With A Reasonably Long Name")),
+            );
+        }
+        items.insert("aaaa00000000000000000001".into(), json!("Active FiR"));
+        let meta_json = json!({
+            "version": 3,
+            "traders": { "54cb50c76803fa8b248b4571": "Prapor" },
+            "quests": {
+                "100000000000000000000001": {
+                    "name": "Active Op", "trader": "Prapor",
+                    "objectives": ["Objective one on Customs", "Objective two on Customs", "Objective three on Customs"]
+                },
+                "100000000000000000000002": {
+                    "name": "Done Op", "trader": "Prapor",
+                    "objectives": ["Finished objective"]
+                }
+            },
+            "items": items
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let ev = |id: &str, ts: i64, kind: &str, data: Value| Event {
+            id: id.into(),
+            v: 1,
+            ts,
+            kind: kind.into(),
+            session: Some("s1".into()),
+            data,
+        };
+        let events = vec![
+            ev("q1", 100, "quest.started", json!({ "quest": "100000000000000000000001", "trader": "54cb50c76803fa8b248b4571" })),
+            ev("q2", 110, "quest.started", json!({ "quest": "100000000000000000000002", "trader": "54cb50c76803fa8b248b4571" })),
+            ev("q3", 120, "quest.finished", json!({ "quest": "100000000000000000000002", "trader": "54cb50c76803fa8b248b4571" })),
+        ];
+        let snap = build_snapshot(&events, &Manual::default(), &meta, &Cursor::default());
+        assert!(
+            serde_json::to_vec(&snap).unwrap().len() <= 512_000,
+            "snapshot respects the cap"
+        );
+        let idx = snap["item_index"].as_array().unwrap();
+        assert!(idx.len() < 7000, "zero-need filler rows purged first, got {}", idx.len());
+        let active = snap["quests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["name"] == "Active Op")
+            .expect("active quest present");
+        assert_eq!(
+            active["objectives"].as_array().unwrap().len(),
+            3,
+            "active quest keeps its full objectives under size pressure"
+        );
     }
 
     #[test]
