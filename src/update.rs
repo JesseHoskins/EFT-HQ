@@ -34,7 +34,9 @@ pub const PROTECTED_FILES: &[&str] = &[
     "capture.log",
     "user_overrides.json",
     "quest_candidates.json",
+    "config.json",
 ];
+pub const PROTECTED_APP_FILES: &[&str] = &["config.json"];
 
 const USER_AGENT: &str = "eft-hq-updater";
 const GITHUB_API_VERSION: &str = "2022-11-28";
@@ -387,6 +389,20 @@ pub fn is_newer(local: &VersionInfo, remote: &VersionInfo, asset_ts: Option<i64>
             _ => local.sha.is_none(),
         },
     }
+}
+
+/// Check if a top-level filename inside `app_dir` refers to a protected app file.
+///
+/// Matches top-level filenames case-insensitively.
+pub fn is_protected_app_file(name: &str) -> bool {
+    let trimmed = name.trim_start_matches(['/', '\\']);
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    PROTECTED_APP_FILES
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(&lower))
 }
 
 /// Check if a path relative to `data/` refers to a protected user-data file.
@@ -766,6 +782,9 @@ pub fn swap_extracted_dir(src_root: &Path, app_dir: &Path) -> Result<(), String>
     }
 
     for extra in ["eft-hq.bat", "LICENSE", "version.txt"] {
+        if is_protected_app_file(extra) && app_dir.join(extra).exists() {
+            continue;
+        }
         if let Some(src_file) = find_file_in_dir_ci(src_root, extra) {
             copy_file_atomic(&src_file, &app_dir.join(extra))?;
         }
@@ -1701,5 +1720,43 @@ mod tests {
         assert_eq!(res.unwrap_err(), "boom");
         assert!(stopped.get());
         assert!(respawned.get());
+    }
+
+    #[test]
+    fn apply_update_zip_preserves_config_json() {
+        assert!(PROTECTED_APP_FILES.contains(&"config.json"));
+        assert!(is_protected_app_file("config.json"));
+        assert!(is_protected_app_file("CONFIG.JSON"));
+        assert!(!is_protected_app_file("sub/config.json"));
+        assert!(!is_protected_app_file("version.txt"));
+        assert!(is_protected_data_file("config.json"));
+
+        let dir = TempDirGuard::new("eft-hq-upd-config").unwrap();
+        let app_dir = &dir.path;
+        let data_dir = app_dir.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let user_cfg = br#"{"logs_dir":"C:\\MyGames\\Tarkov\\Logs","port":47812}"#;
+        let user_data_cfg = br#"{"custom":true}"#;
+        fs::write(app_dir.join("eft-hq.exe"), b"OLD_EXE").unwrap();
+        fs::write(app_dir.join("config.json"), user_cfg).unwrap();
+        fs::write(data_dir.join("config.json"), user_data_cfg).unwrap();
+
+        let zip_bytes = make_zip(&[
+            ("eft-hq-windows/eft-hq.exe", b"NEW_EXE"),
+            ("eft-hq-windows/version.txt", b"c1d2e3f 2026-12-30T00:00:00Z"),
+            ("eft-hq-windows/config.json", br#"{"logs_dir":"OVERWRITTEN"}"#),
+            ("eft-hq-windows/data/config.json", br#"{"custom":false}"#),
+        ]);
+
+        apply_update_zip(&zip_bytes, app_dir).unwrap();
+
+        assert_eq!(fs::read(app_dir.join("eft-hq.exe")).unwrap(), b"NEW_EXE");
+        assert_eq!(
+            fs::read(app_dir.join("version.txt")).unwrap(),
+            b"c1d2e3f 2026-12-30T00:00:00Z"
+        );
+        assert_eq!(fs::read(app_dir.join("config.json")).unwrap(), user_cfg);
+        assert_eq!(fs::read(data_dir.join("config.json")).unwrap(), user_data_cfg);
     }
 }

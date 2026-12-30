@@ -134,9 +134,19 @@ pub fn run(_cfg: Config, _config_path: PathBuf) -> Result<(), String> {
     Err("tray mode is only supported on Windows".to_string())
 }
 
+#[cfg(not(windows))]
+pub fn pick_logs_folder_native() -> Result<Option<PathBuf>, String> {
+    Err("native folder picker is not supported on this platform".to_string())
+}
+
 #[cfg(windows)]
 pub fn run(cfg: Config, config_path: PathBuf) -> Result<(), String> {
     win::run(cfg, config_path)
+}
+
+#[cfg(windows)]
+pub fn pick_logs_folder_native() -> Result<Option<PathBuf>, String> {
+    win::pick_logs_folder_native()
 }
 
 #[cfg(windows)]
@@ -145,8 +155,7 @@ mod win {
     use crate::state::{self, Config};
     use crate::update::{self, UpdateCheckResult};
     use crate::window;
-    use serde_json::{json, Map, Value};
-    use std::fs;
+    use serde_json::Value;
     use std::io::{Read, Write};
     use std::mem::size_of;
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -226,7 +235,6 @@ mod win {
     const MUTEX_NAME: &str = "Local\\eft-hq-tray-singleton";
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VALUE_NAME: &str = "eft-hq";
-    const DEFAULT_EFT_LOGS_DIR: &str = r"C:\Battlestate Games\Escape from Tarkov\Logs";
     const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
     const PORT_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
     const RELAUNCH_MUTEX_TIMEOUT: Duration = Duration::from_secs(20);
@@ -758,60 +766,32 @@ mod win {
         }
 
         fn handle_first_run_logs(self: &Arc<Self>) {
-            let has_logs = self
+            let has_valid_logs = self
                 .cfg
                 .lock()
-                .map(|c| c.logs_dir.is_some())
+                .map(|c| c.logs_dir.as_deref().map(state::has_log_subfolders).unwrap_or(false))
                 .unwrap_or(true);
-            if has_logs {
+            if has_valid_logs {
                 return;
             }
 
-            let default_logs = Path::new(DEFAULT_EFT_LOGS_DIR);
-            if default_logs.is_dir() {
-                let path = default_logs.to_path_buf();
+            let local_appdata = std::env::var("LOCALAPPDATA").ok();
+            let saved = self.cfg.lock().ok().and_then(|c| c.logs_dir.clone());
+            if let Some((path, _source)) =
+                state::detect_logs_dir(saved.as_deref(), local_appdata.as_deref())
+            {
                 let cur_cfg = self.cfg.lock().ok().map(|c| c.clone());
                 if let Some(cfg) = cur_cfg {
                     let _guard = self.config_file_lock.lock();
-                    let _ = update_config_file(&self.config_path, &cfg, Some(&path), None);
+                    let _ = state::save_logs_dir_config(&self.config_path, &cfg, &path);
                 }
                 if let Ok(mut c) = self.cfg.lock() {
                     c.logs_dir = Some(path);
                 }
                 self.restart_child();
-                return;
             }
-
-            if read_logs_prompted(&self.config_path) {
-                return;
-            }
-
-            let state = Arc::clone(self);
-            std::thread::spawn(move || {
-                if state.quitting.load(Ordering::SeqCst) {
-                    return;
-                }
-                let picked = pick_logs_folder();
-                if state.quitting.load(Ordering::SeqCst) {
-                    return;
-                }
-                let cur_cfg = state.cfg.lock().ok().map(|c| c.clone());
-                if let Some(cfg) = cur_cfg {
-                    let _guard = state.config_file_lock.lock();
-                    let _ = update_config_file(
-                        &state.config_path,
-                        &cfg,
-                        picked.as_deref(),
-                        Some(true),
-                    );
-                }
-                if let Some(path) = picked {
-                    if let Ok(mut c) = state.cfg.lock() {
-                        c.logs_dir = Some(path);
-                    }
-                    state.restart_child();
-                }
-            });
+            // If not found anywhere, do not block startup with an OS dialog;
+            // the hub UI renders an empty state with a "Choose Logs folder" button.
         }
     }
 
@@ -1057,81 +1037,57 @@ mod win {
         }
     }
 
-    fn read_logs_prompted(config_path: &Path) -> bool {
-        let Ok(bytes) = fs::read(config_path) else {
-            return false;
-        };
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|v| v.get("logs_prompted").and_then(|b| b.as_bool()))
-            .unwrap_or(false)
-    }
-
-    fn update_config_file(
-        config_path: &Path,
-        cfg: &Config,
-        logs_dir: Option<&Path>,
-        logs_prompted: Option<bool>,
-    ) -> Result<(), String> {
-        let mut map: Map<String, Value> = match fs::read(config_path) {
-            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(Value::Object(m)) => m,
-                _ => return Err("existing config.json is not a valid JSON object".to_string()),
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut m = Map::new();
-                m.insert("data_dir".to_string(), json!(cfg.data_dir.to_string_lossy()));
-                m.insert("port".to_string(), json!(cfg.port));
-                if let Some(off) = cfg.utc_offset_minutes {
-                    m.insert("utc_offset_minutes".to_string(), json!(off));
+    pub(super) fn pick_logs_folder_native() -> Result<Option<PathBuf>, String> {
+        let handle = std::thread::Builder::new()
+            .name("eft-hq-folder-picker".to_string())
+            .spawn(|| unsafe {
+                const HR_ERROR_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+                let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let should_uninit = hr.is_ok();
+                if hr.is_err() {
+                    return Err(format!("CoInitializeEx failed: {:?}", hr));
                 }
-                m
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        if let Some(dir) = logs_dir {
-            map.insert("logs_dir".to_string(), json!(dir.to_string_lossy()));
-        }
-        if let Some(prompted) = logs_prompted {
-            map.insert("logs_prompted".to_string(), json!(prompted));
-        }
-        if let Some(parent) = config_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        let encoded = serde_json::to_vec_pretty(&Value::Object(map)).map_err(|e| e.to_string())?;
-        state::atomic_write(config_path, &encoded).map_err(|e| e.to_string())
-    }
-
-    fn pick_logs_folder() -> Option<PathBuf> {
-        unsafe {
-            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let should_uninit = hr.is_ok();
-            let result = (|| -> Option<PathBuf> {
-                let dialog: IFileOpenDialog =
-                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-                let opts = dialog.GetOptions().ok()?;
-                dialog
-                    .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
-                    .ok()?;
-                dialog
-                    .SetTitle(w!("Select Escape from Tarkov Logs folder"))
-                    .ok()?;
-                if dialog.Show(None).is_err() {
-                    return None;
+                let result = (|| -> Result<Option<PathBuf>, String> {
+                    let dialog: IFileOpenDialog =
+                        CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)
+                            .map_err(|e| format!("failed to create folder dialog: {}", e))?;
+                    let opts = dialog
+                        .GetOptions()
+                        .map_err(|e| format!("GetOptions failed: {}", e))?;
+                    dialog
+                        .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+                        .map_err(|e| format!("SetOptions failed: {}", e))?;
+                    dialog
+                        .SetTitle(w!("Select Escape from Tarkov Logs folder"))
+                        .map_err(|e| format!("SetTitle failed: {}", e))?;
+                    if let Err(e) = dialog.Show(None) {
+                        if e.code().0 == HR_ERROR_CANCELLED {
+                            return Ok(None);
+                        }
+                        return Err(format!("folder dialog failed: {}", e));
+                    }
+                    let item = dialog
+                        .GetResult()
+                        .map_err(|e| format!("GetResult failed: {}", e))?;
+                    let pwstr = item
+                        .GetDisplayName(SIGDN_FILESYSPATH)
+                        .map_err(|e| format!("GetDisplayName failed: {}", e))?;
+                    let path_res = pwstr
+                        .to_string()
+                        .map(PathBuf::from)
+                        .map_err(|e| format!("invalid folder path: {}", e));
+                    CoTaskMemFree(Some(pwstr.0 as *const _));
+                    path_res.map(Some)
+                })();
+                if should_uninit {
+                    CoUninitialize();
                 }
-                let item = dialog.GetResult().ok()?;
-                let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-                let path = pwstr.to_string().ok().map(PathBuf::from);
-                CoTaskMemFree(Some(pwstr.0 as *const _));
-                path
-            })();
-            if should_uninit {
-                CoUninitialize();
-            }
-            result
-        }
+                result
+            })
+            .map_err(|e| format!("failed to spawn folder picker thread: {}", e))?;
+        handle
+            .join()
+            .map_err(|_| "folder picker thread panicked".to_string())?
     }
 
     fn is_autostart_enabled() -> bool {

@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tiny_http::{Header, Method, Response, Server};
 
 const MAX_MANUAL_BODY_BYTES: usize = 16 * 1024;
@@ -154,16 +154,147 @@ fn install_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
-fn enrich_snapshot(mut snap: Value, capture: &CaptureController) -> Value {
+struct LogsRuntime {
+    cfg: Mutex<Config>,
+    config_path: PathBuf,
+    local_appdata: Option<String>,
+}
+
+impl LogsRuntime {
+    fn new(cfg: Config, config_path: PathBuf) -> Self {
+        Self {
+            cfg: Mutex::new(cfg),
+            config_path,
+            local_appdata: std::env::var("LOCALAPPDATA").ok(),
+        }
+    }
+
+    fn current_cfg(&self) -> Config {
+        self.cfg.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn resolve_logs(&self, cfg: &Config) -> Option<(PathBuf, &'static str, state::LogDirInfo)> {
+        let (path, source) =
+            state::detect_logs_dir(cfg.logs_dir.as_deref(), self.local_appdata.as_deref())?;
+        let info = state::inspect_logs_dir(&path)?;
+        Some((path, source, info))
+    }
+
+    fn build_logs_info(&self, cfg: &Config, raids_override: Option<usize>) -> Value {
+        let (found, path_val, source, sessions, logs_through) = match self.resolve_logs(cfg) {
+            Some((p, src, info)) => (
+                true,
+                json!(p.to_string_lossy()),
+                src,
+                info.sessions,
+                info.logs_through,
+            ),
+            None => (false, Value::Null, "none", 0usize, None),
+        };
+        let cursor = state::load_cursor(&cfg.data_dir);
+        let raids_parsed = raids_override.unwrap_or_else(|| {
+            state::load_snapshot(&cfg.data_dir)
+                .pointer("/health/raids_parsed")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize
+        });
+        json!({
+            "configured": cfg.logs_dir.is_some(),
+            "found": found,
+            "path": path_val,
+            "source": source,
+            "sessions": sessions,
+            "logs_through": logs_through,
+            "last_digest_utc": cursor.last_digest_utc,
+            "raids_parsed": raids_parsed,
+        })
+    }
+}
+
+fn enrich_snapshot(mut snap: Value, capture: &CaptureController, runtime: &LogsRuntime) -> Value {
+    let raids_override = snap
+        .pointer("/health/raids_parsed")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+    let cfg = runtime.current_cfg();
+    let logs_val = runtime.build_logs_info(&cfg, raids_override);
     if let Value::Object(ref mut map) = snap {
         if let Ok(cap_val) = serde_json::to_value(capture.status()) {
             map.insert("capture".to_string(), cap_val);
         }
+        map.insert("logs".to_string(), logs_val);
         if let Some(subject) = install_dir().and_then(|d| crate::update::read_last_update_subject(&d)) {
             map.insert("last_update".to_string(), json!(subject));
         }
     }
     snap
+}
+
+fn apply_selected_logs_dir(
+    path: PathBuf,
+    runtime: &LogsRuntime,
+    capture: &CaptureController,
+) -> (u16, Value) {
+    let cur_cfg = runtime.current_cfg();
+    let Some(info) = state::inspect_logs_dir(&path) else {
+        return (
+            400,
+            json!({
+                "error": "No Escape from Tarkov log_* session folders found in the selected folder.",
+                "path": path.to_string_lossy(),
+                "logs": runtime.build_logs_info(&cur_cfg, None),
+            }),
+        );
+    };
+    if let Err(e) = state::save_logs_dir_config(&runtime.config_path, &cur_cfg, &path) {
+        return (
+            500,
+            json!({
+                "error": format!("Failed to save config.json: {}", e),
+                "path": path.to_string_lossy(),
+                "logs": runtime.build_logs_info(&cur_cfg, None),
+            }),
+        );
+    }
+    let updated_cfg = {
+        let mut g = runtime.cfg.lock().unwrap_or_else(|e| e.into_inner());
+        g.logs_dir = Some(path.clone());
+        g.clone()
+    };
+    capture.set_logs_dir(path.clone());
+    if let Err(e) = state::run_digest(&updated_cfg) {
+        return (
+            500,
+            json!({
+                "error": e,
+                "path": path.to_string_lossy(),
+                "logs": runtime.build_logs_info(&updated_cfg, None),
+            }),
+        );
+    }
+    let snap = enrich_snapshot(current_snapshot(&updated_cfg), capture, runtime);
+    let raids = snap
+        .pointer("/health/raids_parsed")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    let message = match info.logs_through.as_deref() {
+        Some(d) => format!("Found {} raids, logs through {}", raids, d),
+        None => format!("Found {} raids", raids),
+    };
+    let logs = runtime.build_logs_info(&updated_cfg, Some(raids));
+    (
+        200,
+        json!({
+            "ok": true,
+            "path": path.to_string_lossy(),
+            "raids": raids,
+            "sessions": info.sessions,
+            "logs_through": info.logs_through,
+            "message": message,
+            "logs": logs,
+            "snapshot": snap,
+        }),
+    )
 }
 
 fn current_snapshot(cfg: &Config) -> Value {
@@ -488,11 +619,27 @@ fn query_param(raw_url: &str, key: &str) -> Option<String> {
 }
 
 pub fn serve(cfg: Config) -> Result<(), String> {
+    let config_path = install_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("config.json");
+    serve_with_config(cfg, config_path)
+}
+
+pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String> {
     let addr = format!("127.0.0.1:{}", cfg.port);
     let server = Server::http(&addr).map_err(|e| format!("bind {} failed: {}", addr, e))?;
     let server = Arc::new(server);
-    let capture = Arc::new(CaptureController::new(cfg.clone()));
-    println!("eft-hq serving on http://{} (data: {})", addr, cfg.data_dir.display());
+    let runtime = Arc::new(LogsRuntime::new(cfg.clone(), config_path));
+    let mut cap_cfg = cfg.clone();
+    if let Some((resolved_path, _source, _info)) = runtime.resolve_logs(&cfg) {
+        cap_cfg.logs_dir = Some(resolved_path);
+    }
+    let capture = Arc::new(CaptureController::new(cap_cfg));
+    println!(
+        "eft-hq serving on http://{} (data: {})",
+        addr,
+        cfg.data_dir.display()
+    );
     for mut req in server.incoming_requests() {
         let method = req.method().clone();
         let raw_url = req.url().to_string();
@@ -501,6 +648,7 @@ pub fn serve(cfg: Config) -> Result<(), String> {
             let _ = req.respond(json_response(200, &json!({ "ok": true })));
             break;
         }
+        let cfg = runtime.current_cfg();
         let resp = match (method, url.as_str()) {
             (Method::Get, "/") | (Method::Get, "/index.html") => {
                 text_response(200, "text/html; charset=utf-8", INDEX)
@@ -508,7 +656,60 @@ pub fn serve(cfg: Config) -> Result<(), String> {
             (Method::Get, "/style.css") => text_response(200, "text/css; charset=utf-8", CSS),
             (Method::Get, "/app.js") => text_response(200, "text/javascript; charset=utf-8", JS),
             (Method::Get, "/api/snapshot") => {
-                json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture))
+                json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture, &runtime))
+            }
+            (Method::Get, "/api/logs") => {
+                json_response(200, &runtime.build_logs_info(&cfg, None))
+            }
+            (Method::Post, "/api/logs/pick") => match crate::tray::pick_logs_folder_native() {
+                Ok(None) => json_response(
+                    200,
+                    &json!({
+                        "cancelled": true,
+                        "logs": runtime.build_logs_info(&cfg, None),
+                    }),
+                ),
+                Err(e) => json_response(
+                    501,
+                    &json!({
+                        "supported": false,
+                        "error": e,
+                        "logs": runtime.build_logs_info(&cfg, None),
+                    }),
+                ),
+                Ok(Some(path)) => {
+                    let (status, payload) = apply_selected_logs_dir(path, &runtime, &capture);
+                    json_response(status, &payload)
+                }
+            },
+            (Method::Post, "/api/logs") | (Method::Patch, "/api/logs") => {
+                match read_json_body(&mut req) {
+                    Err((status, msg)) => json_response(status, &json!({ "error": msg })),
+                    Ok(body) => {
+                        let path_opt = body
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        match path_opt {
+                            None => json_response(
+                                400,
+                                &json!({
+                                    "error": "missing path",
+                                    "logs": runtime.build_logs_info(&cfg, None),
+                                }),
+                            ),
+                            Some(p) => {
+                                let (status, payload) = apply_selected_logs_dir(
+                                    PathBuf::from(p),
+                                    &runtime,
+                                    &capture,
+                                );
+                                json_response(status, &payload)
+                            }
+                        }
+                    }
+                }
             }
             (Method::Get, "/api/maps") => {
                 let maps = MapsMeta::load(&cfg.data_dir);
@@ -547,28 +748,50 @@ pub fn serve(cfg: Config) -> Result<(), String> {
                     Err(e) => json_response(400, &json!({ "error": e })),
                 },
             },
-            (Method::Post, "/api/refresh") => match state::run_digest(&cfg) {
-                Ok(_) => json_response(200, &enrich_snapshot(current_snapshot(&cfg), &capture)),
-                Err(e) => json_response(500, &json!({ "error": e })),
+            (Method::Post, "/api/refresh") => match runtime.resolve_logs(&cfg) {
+                None => json_response(
+                    400,
+                    &json!({
+                        "error": "No Tarkov logs folder found. Choose your Logs folder to load raid history.",
+                        "logs": runtime.build_logs_info(&cfg, None),
+                    }),
+                ),
+                Some((resolved_path, _source, _info)) => {
+                    let mut digest_cfg = cfg.clone();
+                    digest_cfg.logs_dir = Some(resolved_path);
+                    match state::run_digest(&digest_cfg) {
+                        Ok(_) => json_response(
+                            200,
+                            &enrich_snapshot(current_snapshot(&cfg), &capture, &runtime),
+                        ),
+                        Err(e) => json_response(
+                            500,
+                            &json!({
+                                "error": e,
+                                "logs": runtime.build_logs_info(&cfg, None),
+                            }),
+                        ),
+                    }
+                }
             },
             (Method::Patch, "/api/manual") => match read_json_body(&mut req) {
                 Err((status, msg)) => json_response(status, &json!({ "error": msg })),
                 Ok(b) => match patch_manual(&cfg, &b) {
-                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
+                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture, &runtime)),
                     Err(e) => json_response(400, &json!({ "error": e })),
                 },
             },
             (Method::Post, "/api/quest-mapping/confirm") => match read_json_body(&mut req) {
                 Err((status, msg)) => json_response(status, &json!({ "error": msg })),
                 Ok(body) => match handle_confirm_quest_mapping(&cfg, &body) {
-                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
+                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture, &runtime)),
                     Err(e) => json_response(400, &json!({ "error": e })),
                 },
             },
             (Method::Post, "/api/quest-mapping/reject") => match read_json_body(&mut req) {
                 Err((status, msg)) => json_response(status, &json!({ "error": msg })),
                 Ok(body) => match handle_reject_quest_mapping(&cfg, &body) {
-                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture)),
+                    Ok(snap) => json_response(200, &enrich_snapshot(snap, &capture, &runtime)),
                     Err(e) => json_response(400, &json!({ "error": e })),
                 },
             },

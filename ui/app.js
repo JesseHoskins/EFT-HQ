@@ -136,6 +136,11 @@ let captureStatus = null;
 let capturePending = false;
 let capturePollTimer = null;
 let capturePollInFlight = false;
+let logsPickerPending = false;
+let logsPickerMsg = "";
+let logsPickerErr = "";
+let logsPathFallbackOpen = false;
+let logsPathInput = "";
 // Maps view state (lazy-loaded only when the user opens Maps; zero cost otherwise).
 let mapsList = null;
 let mapsListLoaded = false;
@@ -1634,12 +1639,321 @@ function renderCompactStatePicker(q) {
   </div>`;
 }
 
+// ---------- Logs folder picker & honest empty-state helpers ----------
+const DEFAULT_LOGS_PATH_HINT = "C:\\Battlestate Games\\Escape from Tarkov\\Logs";
+
+function logsInfo() {
+  const l = S?.logs && typeof S.logs === "object" ? S.logs : null;
+  return {
+    configured: !!(l && l.configured),
+    found: !!(l && l.found),
+    path: l?.path ? String(l.path) : "",
+    source: l?.source ? String(l.source) : "none",
+    sessions: l?.sessions != null && Number.isFinite(Number(l.sessions)) ? Number(l.sessions) : 0,
+    logs_through: l?.logs_through ? String(l.logs_through) : "",
+    last_digest_utc: l?.last_digest_utc ? String(l.last_digest_utc) : "",
+    raids_parsed: l?.raids_parsed != null && Number.isFinite(Number(l.raids_parsed))
+      ? Number(l.raids_parsed)
+      : (S?.health?.raids_parsed != null ? Number(S.health.raids_parsed) : (S?.raids || []).length),
+  };
+}
+
+function logsFound() {
+  return logsInfo().found;
+}
+
+function hasParsedLogData() {
+  return (Array.isArray(S?.raids) && S.raids.length > 0)
+    || (Array.isArray(S?.activity) && S.activity.length > 0);
+}
+
+function logsSourceBadge(source) {
+  switch (String(source || "").toLowerCase()) {
+    case "saved":
+      return { label: "Saved", cls: "is-saved" };
+    case "default":
+      return { label: "Auto", cls: "is-auto" };
+    case "localappdata":
+      return { label: "LocalAppData", cls: "is-localappdata" };
+    default:
+      return null;
+  }
+}
+
+function fmtLogsFoundMessage(data) {
+  const raids = Number(data?.raids);
+  const through = data?.logs_through ? String(data.logs_through) : "";
+  const raidPart = Number.isFinite(raids) ? plural(raids, "raid") : "Logs updated";
+  return through ? `Found ${raidPart}, logs through ${through}` : `Found ${raidPart}`;
+}
+
+function applyLogsSuccess(data) {
+  if (data?.snapshot && typeof data.snapshot === "object") {
+    S = data.snapshot;
+    if (data.logs && !S.logs) S.logs = data.logs;
+  } else if (S && data?.logs) {
+    S.logs = data.logs;
+  }
+  if (S?.capture && typeof S.capture === "object") {
+    captureStatus = S.capture;
+  }
+  logsPathFallbackOpen = false;
+  logsPathInput = "";
+  logsPickerErr = "";
+  logsPickerMsg = data?.message ? String(data.message) : fmtLogsFoundMessage(data);
+  mapsListLoaded = false;
+  mapDataCache.clear();
+  showError("");
+  render();
+  if (activeView === "maps") {
+    ensureMapsLoaded(true);
+  }
+  syncCapturePolling();
+}
+
+function renderLogsUi() {
+  if (!S) return;
+  renderDispatch();
+  renderSession();
+  syncStickyOffsets();
+}
+
+async function pickLogsFolder() {
+  if (logsPickerPending) return;
+  logsPickerPending = true;
+  logsPickerErr = "";
+  logsPickerMsg = "";
+  renderLogsUi();
+  try {
+    const r = await fetch("/api/logs/pick", { method: "POST" });
+    let data = null;
+    try {
+      data = await r.json();
+    } catch {
+      data = null;
+    }
+    if (data?.logs && S) S.logs = data.logs;
+
+    if (r.status === 501 || data?.supported === false) {
+      logsPathFallbackOpen = true;
+      if (!logsPathInput) logsPathInput = logsInfo().path || "";
+      logsPickerErr = data?.error || "Folder picker dialog is unavailable. Paste the path to your Logs folder below.";
+      return;
+    }
+    if (r.ok && data?.cancelled) {
+      return;
+    }
+    if (!r.ok || !data?.ok) {
+      logsPickerErr = data?.error || `Could not use that folder (HTTP ${r.status}).`;
+      return;
+    }
+    applyLogsSuccess(data);
+  } catch (err) {
+    logsPathFallbackOpen = true;
+    if (!logsPathInput) logsPathInput = logsInfo().path || "";
+    logsPickerErr = `Could not open folder picker: ${err.message}. You can enter the path below.`;
+  } finally {
+    logsPickerPending = false;
+    renderLogsUi();
+    if (logsPathFallbackOpen) {
+      const inp = document.querySelector(`#view-${activeView} .logs-path-input`);
+      if (inp) inp.focus();
+    }
+  }
+}
+
+async function submitLogsPath(rawPath) {
+  if (logsPickerPending) return;
+  const trimmed = String(rawPath ?? "").trim();
+  logsPathInput = trimmed;
+  if (!trimmed) {
+    logsPathFallbackOpen = true;
+    logsPickerErr = "Enter the path to your Escape from Tarkov Logs folder.";
+    renderLogsUi();
+    const inp = document.querySelector(`#view-${activeView} .logs-path-input`);
+    if (inp) inp.focus();
+    return;
+  }
+  logsPickerPending = true;
+  logsPickerErr = "";
+  logsPickerMsg = "";
+  renderLogsUi();
+  try {
+    const r = await fetch("/api/logs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: trimmed }),
+    });
+    let data = null;
+    try {
+      data = await r.json();
+    } catch {
+      data = null;
+    }
+    if (data?.logs && S) S.logs = data.logs;
+    if (!r.ok || !data?.ok) {
+      logsPathFallbackOpen = true;
+      logsPickerErr = data?.error || `Invalid Logs folder (HTTP ${r.status}).`;
+      return;
+    }
+    applyLogsSuccess(data);
+  } catch (err) {
+    logsPathFallbackOpen = true;
+    logsPickerErr = `Failed to save Logs folder: ${err.message}`;
+  } finally {
+    logsPickerPending = false;
+    renderLogsUi();
+    if (logsPathFallbackOpen) {
+      const inp = document.querySelector(`#view-${activeView} .logs-path-input`);
+      if (inp) inp.focus();
+    }
+  }
+}
+
+function renderLogsFeedbackAndFallback(showInlineFallback = true) {
+  const parts = [];
+  if (logsPickerMsg) {
+    parts.push(`<div class="logs-feedback is-ok">
+      <span>${esc(logsPickerMsg)}</span>
+      <span class="logs-feedback-actions">
+        <button type="button" data-logs-msg-dismiss aria-label="Dismiss message">Dismiss</button>
+      </span>
+    </div>`);
+  }
+  if (logsPickerErr) {
+    const typeBtn = !logsPathFallbackOpen && showInlineFallback
+      ? `<button type="button" data-logs-fallback-open>Enter path</button>`
+      : "";
+    parts.push(`<div class="logs-feedback is-err" role="alert">
+      <span>${esc(logsPickerErr)}</span>
+      ${typeBtn ? `<span class="logs-feedback-actions">${typeBtn}</span>` : ""}
+    </div>`);
+  }
+  if (showInlineFallback && logsPathFallbackOpen) {
+    const disabled = logsPickerPending ? "disabled" : "";
+    parts.push(`<form class="logs-path-form" data-logs-path-form>
+      <input type="text" class="logs-path-input" name="path" value="${esc(logsPathInput)}" placeholder="${esc(DEFAULT_LOGS_PATH_HINT)}" spellcheck="false" autocomplete="off" ${disabled}>
+      <button type="submit" class="tb-btn" ${disabled}>${logsPickerPending ? "Saving…" : "Save"}</button>
+      <button type="button" class="logs-cancel-btn" data-logs-fallback-cancel ${disabled}>Cancel</button>
+    </form>`);
+  }
+  return parts.join("");
+}
+
+function renderNoLogsCard(opts = {}) {
+  const includeFeedback = opts.includeFeedback !== false;
+  const heading = opts.heading || "No Escape from Tarkov logs found";
+  const disabled = logsPickerPending ? "disabled" : "";
+  const pickLabel = logsPickerPending ? "Opening…" : "Choose Logs folder";
+  const enterPathBtn = includeFeedback && !logsPathFallbackOpen
+    ? `<button type="button" class="logs-link-btn" data-logs-fallback-open ${disabled}>Enter path</button>`
+    : "";
+  return `<div class="logs-empty-card">
+    <h2>${esc(heading)}</h2>
+    <p>We checked your saved setting, <code>${esc(DEFAULT_LOGS_PATH_HINT)}</code>, and your LocalAppData folder, and didn't find any <code>log_*</code> folders.</p>
+    <div class="logs-empty-actions">
+      <button type="button" class="logs-primary-btn" data-logs-pick ${disabled}>${esc(pickLabel)}</button>
+      ${enterPathBtn}
+    </div>
+    ${includeFeedback ? renderLogsFeedbackAndFallback(true) : ""}
+  </div>`;
+}
+
+function wireLogsPickerEvents(container) {
+  if (!container) return;
+  container.querySelectorAll("[data-logs-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => pickLogsFolder());
+  });
+  container.querySelectorAll("[data-logs-fallback-open]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      logsPathFallbackOpen = true;
+      if (!logsPathInput) logsPathInput = logsInfo().path || "";
+      renderLogsUi();
+      const inp = container.querySelector(".logs-path-input") || document.querySelector(`#view-${activeView} .logs-path-input`);
+      if (inp) inp.focus();
+    });
+  });
+  container.querySelectorAll("[data-logs-fallback-cancel]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      logsPathFallbackOpen = false;
+      logsPickerErr = "";
+      renderLogsUi();
+    });
+  });
+  container.querySelectorAll("[data-logs-msg-dismiss]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      logsPickerMsg = "";
+      renderLogsUi();
+    });
+  });
+  container.querySelectorAll(".logs-path-input").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      logsPathInput = inp.value;
+    });
+  });
+  container.querySelectorAll("[data-logs-path-form]").forEach((form) => {
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = form.querySelector(".logs-path-input");
+      submitLogsPath(inp ? inp.value : "");
+    });
+  });
+}
+
+function renderDispatchLogsBanner(maps) {
+  const el = $("#dispatch-logs-banner");
+  if (!el) return;
+  const found = logsFound();
+  const fullEmptyState = !found && !hasParsedLogData() && maps.length === 0;
+  if (fullEmptyState) {
+    el.className = "logs-banner hidden";
+    el.innerHTML = "";
+    return;
+  }
+  if (!found) {
+    const disabled = logsPickerPending ? "disabled" : "";
+    const pickLabel = logsPickerPending ? "Opening…" : "Choose Logs folder";
+    const enterPathBtn = !logsPathFallbackOpen
+      ? `<button type="button" class="logs-link-btn" data-logs-fallback-open ${disabled}>Enter path</button>`
+      : "";
+    el.className = "logs-banner";
+    el.innerHTML = `<div class="logs-banner-row">
+      <div class="logs-banner-copy">
+        <span class="logs-banner-title">No Escape from Tarkov logs folder found</span>
+        <span class="logs-banner-sub">Checked saved setting, ${esc(DEFAULT_LOGS_PATH_HINT)}, and LocalAppData — no log_* folders found.</span>
+      </div>
+      <div class="logs-banner-actions">
+        ${enterPathBtn}
+        <button type="button" class="logs-primary-btn" data-logs-pick ${disabled}>${esc(pickLabel)}</button>
+      </div>
+    </div>
+    ${renderLogsFeedbackAndFallback(true)}`;
+    wireLogsPickerEvents(el);
+    return;
+  }
+  if (logsPickerMsg || logsPickerErr) {
+    el.className = `logs-banner${logsPickerErr ? "" : " is-ok"}`;
+    el.innerHTML = renderLogsFeedbackAndFallback(true);
+    wireLogsPickerEvents(el);
+    return;
+  }
+  el.className = "logs-banner hidden";
+  el.innerHTML = "";
+}
+
 function renderDispatch() {
   const maps = computeMaps();
   const mapListEl = $("#map-list");
   const briefEl = $("#raid-brief");
+  renderDispatchLogsBanner(maps);
 
   if (!maps.length) {
+    if (!logsFound() && !hasParsedLogData()) {
+      mapListEl.innerHTML = `<div class="empty-msg">No Escape from Tarkov logs found.</div>`;
+      briefEl.innerHTML = renderNoLogsCard({ includeFeedback: true });
+      wireLogsPickerEvents(briefEl);
+      return;
+    }
     mapListEl.innerHTML = `<div class="empty-msg">No active quests right now.</div>`;
     briefEl.innerHTML = `<div class="panel empty-msg">Run a digest or add quests to see a raid brief.</div>`;
     return;
@@ -2467,18 +2781,241 @@ function wireHideoutEvents() {
   });
 }
 
+function localDayKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function fmtLocalDayHeading(d, key, todayKey, yesterdayKey) {
+  if (!d) return "Unknown date";
+  if (key === todayKey) {
+    const md = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return `Today · ${md}`;
+  }
+  if (key === yesterdayKey) {
+    const md = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return `Yesterday · ${md}`;
+  }
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function fmtLocalHHMM(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function computeActivitySummary(activity) {
+  const s = S?.activity_summary;
+  if (s && typeof s === "object") {
+    return {
+      raids: Number(s.raids) || 0,
+      quests_completed: Number(s.quests_completed) || 0,
+      dailies_done: Number(s.dailies_done) || 0,
+      level_ups: Number(s.level_ups) || 0,
+    };
+  }
+  let raids = Array.isArray(S?.raids) ? S.raids.length : 0;
+  let questsCompleted = 0;
+  let dailiesDone = 0;
+  let levelUps = 0;
+  for (const ev of activity) {
+    if (ev?.type === "quest.finished") questsCompleted += 1;
+    else if (ev?.type === "daily.finished") dailiesDone += 1;
+    else if (ev?.type === "level.up") levelUps += 1;
+  }
+  if (!raids && activity.length) {
+    raids = activity.filter((ev) => ev?.type === "raid.ended").length;
+  }
+  return {
+    raids,
+    quests_completed: questsCompleted,
+    dailies_done: dailiesDone,
+    level_ups: levelUps,
+  };
+}
+
+function describeActivityEvent(ev) {
+  const type = String(ev?.type || "");
+  const trader = ev?.trader ? String(ev.trader) : "";
+  const mapName = ev?.map ? String(ev.map) : "Unknown";
+  const questName = ev?.unidentified
+    ? "Unidentified seasonal task"
+    : (ev?.quest ? String(ev.quest) : "Unknown quest");
+  const unidBadge = ev?.unidentified
+    ? `<span class="unmapped-tag">Unidentified</span>`
+    : "";
+
+  switch (type) {
+    case "raid.started":
+      return {
+        cls: "is-raid",
+        pill: "Raid",
+        body: `<span class="activity-verb">Raid started</span><span class="activity-meta">·</span><span class="activity-subject">${esc(mapName)}</span>`,
+      };
+    case "raid.ended": {
+      const hasDur = ev?.duration_s != null && Number.isFinite(Number(ev.duration_s)) && Number(ev.duration_s) >= 0;
+      const durPart = hasDur
+        ? `<span class="activity-meta">· <span class="num">${esc(fmtDur(ev.duration_s))}</span></span>`
+        : "";
+      return {
+        cls: "is-raid",
+        pill: "Raid",
+        body: `<span class="activity-verb">Raid ended</span><span class="activity-meta">·</span><span class="activity-subject">${esc(mapName)}</span>${durPart}`,
+      };
+    }
+    case "quest.started":
+      return {
+        cls: "is-accepted",
+        pill: "Accepted",
+        body: `<span class="activity-verb">Quest accepted</span><span class="activity-meta">·</span><span class="activity-subject">${esc(questName)}</span>${trader ? `<span class="activity-meta">(${esc(trader)})</span>` : ""}${unidBadge}`,
+      };
+    case "quest.finished":
+      return {
+        cls: "is-completed",
+        pill: "Completed",
+        body: `<span class="activity-verb">Quest completed</span><span class="activity-meta">·</span><span class="activity-subject">${esc(questName)}</span>${trader ? `<span class="activity-meta">(${esc(trader)})</span>` : ""}${unidBadge}`,
+      };
+    case "quest.failed":
+      return {
+        cls: "is-failed",
+        pill: "Failed",
+        body: `<span class="activity-verb">Quest failed</span><span class="activity-meta">·</span><span class="activity-subject">${esc(questName)}</span>${trader ? `<span class="activity-meta">(${esc(trader)})</span>` : ""}${unidBadge}`,
+      };
+    case "daily.finished":
+      return {
+        cls: "is-daily",
+        pill: "Daily",
+        body: `<span class="activity-verb">Daily objective completed</span>${trader ? `<span class="activity-meta">·</span><span class="activity-subject">${esc(trader)}</span>` : ""}`,
+      };
+    case "level.up": {
+      const lv = ev?.level != null ? ev.level : "?";
+      const prevPart = ev?.prev_level != null
+        ? `<span class="activity-meta">(from Lv. <span class="num">${esc(ev.prev_level)}</span>)</span>`
+        : "";
+      return {
+        cls: "is-level",
+        pill: "Level",
+        body: `<span class="activity-verb">Reached level <span class="num">${esc(lv)}</span></span>${prevPart}`,
+      };
+    }
+    default:
+      return {
+        cls: "is-raid",
+        pill: "Event",
+        body: `<span class="activity-subject">${esc(type || "Event")}</span>`,
+      };
+  }
+}
+
+function renderActivityFeed(activity) {
+  if (!Array.isArray(activity) || !activity.length) {
+    return `<div class="panel session-section">
+      <div class="activity-section-head">
+        <h2>What the logs added</h2>
+      </div>
+      <div class="empty-msg" style="padding:2px 0">No raid, quest, daily, or level events found in these logs yet.</div>
+    </div>`;
+  }
+
+  const now = new Date();
+  const todayKey = localDayKey(now);
+  const yday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayKey = localDayKey(yday);
+
+  const groups = new Map();
+  for (const ev of activity) {
+    const rawTs = ev?.ts_utc || "";
+    const parsed = rawTs ? new Date(rawTs) : null;
+    const valid = parsed && !Number.isNaN(parsed.getTime());
+    const key = valid ? localDayKey(parsed) : "unknown";
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        label: fmtLocalDayHeading(valid ? parsed : null, key, todayKey, yesterdayKey),
+        events: [],
+      });
+    }
+    groups.get(key).events.push(ev);
+  }
+
+  const sortedGroups = [...groups.values()].sort((a, b) => {
+    if (a.key === "unknown") return 1;
+    if (b.key === "unknown") return -1;
+    return b.key.localeCompare(a.key);
+  });
+
+  const groupsHtml = sortedGroups.map((g) => {
+    const rowsHtml = g.events.map((ev) => {
+      const desc = describeActivityEvent(ev);
+      const timeStr = fmtLocalHHMM(ev?.ts_utc);
+      const timeTitle = ev?.ts_utc ? fmtTs(ev.ts_utc) : "";
+      return `<div class="activity-row ${desc.cls}">
+        <span class="activity-time num"${timeTitle ? ` title="${esc(timeTitle)}"` : ""}>${esc(timeStr)}</span>
+        <span class="activity-pill"><span class="activity-dot" aria-hidden="true"></span>${esc(desc.pill)}</span>
+        <span class="activity-desc">${desc.body}</span>
+      </div>`;
+    }).join("");
+    return `<div class="activity-day-group">
+      <div class="activity-day-head">
+        <span>${esc(g.label)}</span>
+        <span class="activity-day-count">${esc(plural(g.events.length, "event"))}</span>
+      </div>
+      <div class="activity-feed-list">${rowsHtml}</div>
+    </div>`;
+  }).join("");
+
+  return `<div class="panel session-section">
+    <div class="activity-section-head">
+      <h2>What the logs added</h2>
+      <span class="activity-section-sub">${esc(plural(activity.length, "event"))}</span>
+    </div>
+    ${groupsHtml}
+  </div>`;
+}
+
 function renderSession() {
   const h = S.health || {};
-  const runnable = (S.quests || []).filter((q) => isRunnableQuest(q) && !isUnidentifiedQuest(q)).length;
-  const blocked = (S.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && isBlockedQuest(q)).length;
-  const completed = (S.quests || []).filter((q) => q.state === "completed" && !isUnidentifiedQuest(q)).length;
+  const logs = logsInfo();
+  const found = logs.found;
+  const badge = logsSourceBadge(logs.source);
+  const pathText = found && logs.path ? logs.path : "Not found";
+  const pathTitle = logs.path || "No Escape from Tarkov Logs folder found";
+  const throughText = logs.logs_through || "—";
+  const digestText = logs.last_digest_utc ? fmtCaptureTime(logs.last_digest_utc) : "never";
+  const digestTitle = logs.last_digest_utc ? fmtTs(logs.last_digest_utc) : "";
+  const disabled = logsPickerPending ? "disabled" : "";
+  const actionLabel = logsPickerPending
+    ? "Opening…"
+    : (found ? "Change" : "Choose Logs folder");
+  const actionCls = found ? "tb-btn" : "logs-primary-btn";
+  const enterPathBtn = !logsPathFallbackOpen
+    ? `<button type="button" class="logs-link-btn" data-logs-fallback-open ${disabled}>Enter path</button>`
+    : "";
 
-  const stripItems = [];
-  if (S.level?.value > 0) stripItems.push(`<span><span class="k">Level</span><span class="num">${esc(S.level.value)}</span></span>`);
-  if (S.mode) stripItems.push(`<span><span class="k">Mode</span>${esc(S.mode)}</span>`);
-  stripItems.push(`<span><span class="k">Quests ready</span><span class="num">${runnable}</span></span>`);
-  stripItems.push(`<span><span class="k">Blocked</span><span class="num">${blocked}</span></span>`);
-  stripItems.push(`<span><span class="k">Completed</span><span class="num">${completed}</span></span>`);
+  const logsHeaderHtml = `<div class="panel session-logs-panel">
+    <div class="session-logs-head">
+      <div class="session-logs-main">
+        <div class="session-logs-title-row">
+          <span class="session-logs-kicker">Logs folder</span>
+          <span class="session-logs-path${found ? "" : " is-missing"}" title="${esc(pathTitle)}">${esc(pathText)}</span>
+          ${badge ? `<span class="logs-source-badge ${badge.cls}">${esc(badge.label)}</span>` : ""}
+        </div>
+        <div class="session-logs-meta">
+          <span><span class="k">Logs through</span><span class="num">${esc(throughText)}</span></span>
+          <span${digestTitle ? ` title="${esc(digestTitle)}"` : ""}><span class="k">Last digest</span><span class="num">${esc(digestText)}</span></span>
+        </div>
+      </div>
+      <div class="session-logs-actions">
+        ${enterPathBtn}
+        <button type="button" class="${actionCls}" data-logs-pick ${disabled}>${esc(actionLabel)}</button>
+      </div>
+    </div>
+    ${renderLogsFeedbackAndFallback(true)}
+  </div>`;
 
   const hs = computeHideoutSummary();
   const hideoutMetaParts = hs.totalCount > 0
@@ -2496,11 +3033,32 @@ function renderSession() {
     <button type="button" class="session-hideout-link" id="session-open-hideout">Open Hideout →</button>
   </div>`;
 
-  const raids = (S.raids || []).map((r) => `<tr>
-    <td>${esc(r.map || "Unknown")}</td>
-    <td class="num">${esc(fmtTs(r.start_utc))}</td>
-    <td class="num">${esc(fmtDur(r.duration_s))}</td>
-  </tr>`).join("");
+  const activity = Array.isArray(S.activity) ? S.activity : [];
+  let mainBodyHtml = "";
+  if (!found) {
+    mainBodyHtml = `${hideoutSummaryRowHtml}${renderNoLogsCard({ includeFeedback: false })}`;
+  } else {
+    const sum = computeActivitySummary(activity);
+    const summaryStripHtml = `<div class="session-summary-strip" aria-label="Log activity summary">
+      <div class="session-stat-card">
+        <span class="session-stat-k">Raids</span>
+        <span class="session-stat-v num">${esc(sum.raids)}</span>
+      </div>
+      <div class="session-stat-card">
+        <span class="session-stat-k">Quests completed</span>
+        <span class="session-stat-v num">${esc(sum.quests_completed)}</span>
+      </div>
+      <div class="session-stat-card">
+        <span class="session-stat-k">Dailies done</span>
+        <span class="session-stat-v num">${esc(sum.dailies_done)}</span>
+      </div>
+      <div class="session-stat-card${sum.level_ups > 0 ? " is-highlight" : ""}">
+        <span class="session-stat-k">Level-ups</span>
+        <span class="session-stat-v num">${esc(sum.level_ups)}</span>
+      </div>
+    </div>`;
+    mainBodyHtml = `${summaryStripHtml}${hideoutSummaryRowHtml}${renderActivityFeed(activity)}`;
+  }
 
   const rawSigs = Array.isArray(S.signals) ? S.signals : [];
   const sigsHtml = rawSigs.length
@@ -2531,15 +3089,12 @@ function renderSession() {
     parseErrorDetailsHtml = `<div class="health-line faint">Recorded before parse-error detail tracking was enabled; new errors will appear here.</div>`;
   }
 
-  $("#session-body").innerHTML = `<div class="session-stack">
-    <div class="panel session-strip">${stripItems.join("")}</div>
-    ${hideoutSummaryRowHtml}
-    <div class="panel session-section">
-      <h2>Recent raids</h2>
-      ${raids ? `<table><thead><tr><th>Map</th><th>Start</th><th>Duration</th></tr></thead><tbody>${raids}</tbody></table>` : `<div class="empty-msg" style="padding:0">No raids parsed yet.</div>`}
-    </div>
+  const sessionBody = $("#session-body");
+  sessionBody.innerHTML = `<div class="session-stack">
+    ${logsHeaderHtml}
+    ${mainBodyHtml}
     ${sigsHtml}
-    <div class="panel session-section">
+    <div id="parser-health-panel" class="panel session-section">
       <h2>Parser health</h2>
       ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : `<div class="health-line">Last event: <b class="num">—</b></div>`}
       <div class="health-line">Raids parsed: <b class="num">${esc(raidsParsed)}</b></div>
@@ -2553,6 +3108,7 @@ function renderSession() {
   if (openHideoutBtn) {
     openHideoutBtn.addEventListener("click", () => setView("hideout"));
   }
+  wireLogsPickerEvents(sessionBody);
   wireCaptureEvents();
 }
 
@@ -3756,6 +4312,25 @@ document.querySelectorAll(".tb-nav button").forEach((b) => {
     setView(b.dataset.view);
   });
 });
+
+function openParserHealth() {
+  setView("session");
+  requestAnimationFrame(() => {
+    const target = $("#parser-health-panel");
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
+const healthChipEl = $("#health-chip");
+if (healthChipEl) {
+  healthChipEl.addEventListener("click", openParserHealth);
+  healthChipEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openParserHealth();
+    }
+  });
+}
 
 document.querySelectorAll(".lens-group button").forEach((b) => {
   b.addEventListener("click", () => {

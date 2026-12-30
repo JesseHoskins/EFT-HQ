@@ -1364,7 +1364,8 @@ impl RunningWorkers {
 
 /// Manages the optional WGC capture thread and async OCR worker thread.
 pub struct CaptureController {
-    cfg: Config,
+    cfg: Arc<Mutex<Config>>,
+    data_dir: PathBuf,
     status: Arc<Mutex<CaptureStatus>>,
     workers: Mutex<Option<RunningWorkers>>,
 }
@@ -1373,10 +1374,12 @@ impl CaptureController {
     /// Initialize controller using persisted `<data_dir>/capture.json`.
     /// Does NOT start capture unless `capture.json` has `"enabled": true`.
     pub fn new(cfg: Config) -> Self {
-        let persisted = load_capture_config(&cfg.data_dir);
-        let status = CaptureStatus::new(persisted.enabled, &cfg.data_dir);
+        let data_dir = cfg.data_dir.clone();
+        let persisted = load_capture_config(&data_dir);
+        let status = CaptureStatus::new(persisted.enabled, &data_dir);
         let controller = Self {
-            cfg,
+            cfg: Arc::new(Mutex::new(cfg)),
+            data_dir,
             status: Arc::new(Mutex::new(status)),
             workers: Mutex::new(None),
         };
@@ -1386,17 +1389,24 @@ impl CaptureController {
         controller
     }
 
+    /// Update the live logs directory used for raid-state polling.
+    pub fn set_logs_dir(&self, logs_dir: PathBuf) {
+        if let Ok(mut g) = self.cfg.lock() {
+            g.logs_dir = Some(logs_dir);
+        }
+    }
+
     /// Return a snapshot of the live capture status.
     pub fn status(&self) -> CaptureStatus {
         let mut s = self
             .status
             .lock()
             .map(|g| g.clone())
-            .unwrap_or_else(|_| CaptureStatus::new(false, &self.cfg.data_dir));
+            .unwrap_or_else(|_| CaptureStatus::new(false, &self.data_dir));
         // Refresh wallet/standings/hideout from manual.json if not yet populated in memory
         // (e.g., updated externally or via manual edit).
         if s.wallet.is_none() || s.last_standings_utc.is_none() || s.last_hideout_utc.is_none() {
-            let manual = state::load_manual(&self.cfg.data_dir);
+            let manual = state::load_manual(&self.data_dir);
             if s.last_standings_utc.is_none() {
                 s.last_standings_utc = latest_standings_utc(&manual);
             }
@@ -1413,7 +1423,7 @@ impl CaptureController {
     /// Persist `enabled` to `<data_dir>/capture.json` and cleanly start or stop
     /// the capture and OCR threads without blocking the HTTP server.
     pub fn set_enabled(&self, enabled: bool) -> Result<CaptureStatus, String> {
-        save_capture_config(&self.cfg.data_dir, &CaptureConfig { enabled })
+        save_capture_config(&self.data_dir, &CaptureConfig { enabled })
             .map_err(|e| format!("failed to save capture.json: {}", e))?;
         if let Ok(mut s) = self.status.lock() {
             s.enabled = enabled;
@@ -1457,7 +1467,8 @@ impl CaptureController {
         }
 
         // Dedicated async OCR worker thread
-        let ocr_cfg = self.cfg.clone();
+        let ocr_cfg = Arc::clone(&self.cfg);
+        let ocr_data_dir = self.data_dir.clone();
         let ocr_slot = Arc::clone(&slot);
         let ocr_stop = Arc::clone(&stop);
         let ocr_status = Arc::clone(&self.status);
@@ -1481,7 +1492,7 @@ impl CaptureController {
                             captured_utc,
                         } => {
                             let _ = recognition::log_hideout_miss_if_found(
-                                &ocr_cfg.data_dir,
+                                &ocr_data_dir,
                                 frame.width,
                                 frame.height,
                                 &frame.bgra,
@@ -1491,7 +1502,7 @@ impl CaptureController {
                         }
                     };
                     let outcome = recognition::process_capture_item_with_all_confirmers(
-                        &ocr_cfg.data_dir,
+                        &ocr_data_dir,
                         &item,
                         &mut wallet_confirmer,
                         &mut quest_confirmer,
@@ -1507,7 +1518,8 @@ impl CaptureController {
                     ocr_quest_unconfirmed.store(is_quest_unconfirmed, Ordering::Release);
                     ocr_hideout_unconfirmed.store(is_hideout_unconfirmed, Ordering::Release);
                     if outcome.updated {
-                        let _ = crate::server::rebuild_snapshot(&ocr_cfg);
+                        let live_cfg = ocr_cfg.lock().map(|g| g.clone()).unwrap_or_default();
+                        let _ = crate::server::rebuild_snapshot(&live_cfg);
                     }
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
@@ -1546,7 +1558,7 @@ impl CaptureController {
             .ok();
 
         // Capture thread (WGC on Windows, clean no-op notice on non-Windows)
-        let cap_cfg = self.cfg.clone();
+        let cap_cfg = Arc::clone(&self.cfg);
         let cap_stop = Arc::clone(&stop);
         let cap_slot = Arc::clone(&slot);
         let cap_status = Arc::clone(&self.status);
@@ -1611,7 +1623,7 @@ mod platform {
     use super::*;
 
     pub fn run_capture_loop(
-        cfg: Config,
+        cfg: Arc<Mutex<Config>>,
         stop: Arc<AtomicBool>,
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
@@ -1619,7 +1631,8 @@ mod platform {
         _quest_unconfirmed: Arc<AtomicBool>,
         _hideout_unconfirmed: Arc<AtomicBool>,
     ) {
-        log_lifecycle(&cfg.data_dir, "worker started");
+        let data_dir = cfg.lock().map(|g| g.data_dir.clone()).unwrap_or_default();
+        log_lifecycle(&data_dir, "worker started");
         if let Ok(mut s) = status.lock() {
             s.running = false;
             s.eft_window_found = false;
@@ -1631,7 +1644,7 @@ mod platform {
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(250));
         }
-        log_lifecycle(&cfg.data_dir, "worker stopped");
+        log_lifecycle(&data_dir, "worker stopped");
         slot.signal_stop();
     }
 }
@@ -2037,7 +2050,7 @@ mod platform {
     }
 
     pub fn run_capture_loop(
-        cfg: Config,
+        cfg_shared: Arc<Mutex<Config>>,
         stop: Arc<AtomicBool>,
         slot: Arc<LatestSlot>,
         status: Arc<Mutex<CaptureStatus>>,
@@ -2045,6 +2058,7 @@ mod platform {
         quest_unconfirmed: Arc<AtomicBool>,
         hideout_unconfirmed: Arc<AtomicBool>,
     ) {
+        let cfg = cfg_shared.lock().map(|g| g.clone()).unwrap_or_default();
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         log_lifecycle(&cfg.data_dir, "worker started");
 
@@ -2064,7 +2078,8 @@ mod platform {
         while !stop.load(Ordering::Acquire) {
             if last_raid_poll.elapsed() >= RAID_POLL_INTERVAL {
                 last_raid_poll = Instant::now();
-                let cached_raid = state::poll_raid_state(&cfg);
+                let live_cfg = cfg_shared.lock().map(|g| g.clone()).unwrap_or_else(|_| cfg.clone());
+                let cached_raid = state::poll_raid_state(&live_cfg);
                 match raid_gate.update_from_log(&cached_raid) {
                     GateTransition::SuspendedLog => {
                         session = None;

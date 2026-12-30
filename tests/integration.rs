@@ -3447,3 +3447,115 @@ fn v22_maps_woods_endpoint_end_to_end() {
     let (sh_st, _) = http(port, "POST", "/api/shutdown", None);
     assert_eq!(sh_st, 200);
 }
+
+#[test]
+fn server_logs_endpoints_and_persistence() {
+    let root = tmpdir("server-logs");
+    let logs = root.join("logs");
+    let empty_dir = root.join("empty-logs");
+    let data = root.join("data");
+    copy_dir(&fixture_logs(), &logs);
+    fs::create_dir_all(&empty_dir).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    seed_data(&data);
+
+    let port = 48000u16;
+    let config_path = root.join("config.json");
+    fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "data_dir": data.to_string_lossy(),
+            "port": port,
+            "utc_offset_minutes": -300,
+            "window": { "width": 1200, "height": 780 }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let child = Command::new(env!("CARGO_BIN_EXE_eft-hq"))
+        .args([
+            "serve",
+            "--config",
+            config_path.to_str().unwrap(),
+            "--port",
+            &port.to_string(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _guard = KillOnDrop(child);
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (st0, body0) = loop {
+        match std::panic::catch_unwind(|| http(port, "GET", "/api/logs", None)) {
+            Ok(r) => break r,
+            Err(_) => {
+                assert!(Instant::now() < deadline, "server did not come up");
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    };
+    assert_eq!(st0, 200);
+    let logs0: Value = serde_json::from_str(&body0).unwrap();
+    assert_eq!(logs0["configured"], false);
+    assert!(logs0["found"].is_boolean());
+    assert!(logs0["source"].is_string());
+
+    // Invalid folder -> 400
+    let bad_body = serde_json::json!({ "path": empty_dir.to_string_lossy() }).to_string();
+    let (st_bad, body_bad) = http(port, "POST", "/api/logs", Some(&bad_body));
+    assert_eq!(st_bad, 400);
+    let err_json: Value = serde_json::from_str(&body_bad).unwrap();
+    assert!(err_json["error"].as_str().unwrap().contains("log_*"));
+
+    // Valid folder -> 200, persists config.json (preserving window), runs digest, returns snapshot
+    let ok_body = serde_json::json!({ "path": logs.to_string_lossy() }).to_string();
+    let (st_ok, body_ok) = http(port, "POST", "/api/logs", Some(&ok_body));
+    assert_eq!(st_ok, 200);
+    let res: Value = serde_json::from_str(&body_ok).unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["raids"], 3);
+    assert!(res["sessions"].as_u64().unwrap() >= 1);
+    let logs_through = res["logs_through"].as_str().unwrap();
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Found 3 raids, logs through {}", logs_through)),
+        "unexpected message: {}",
+        res["message"]
+    );
+    assert_eq!(res["logs"]["configured"], true);
+    assert_eq!(res["logs"]["found"], true);
+    assert_eq!(res["logs"]["source"], "saved");
+    assert_eq!(res["logs"]["raids_parsed"], 3);
+    assert!(res["logs"]["last_digest_utc"].as_str().is_some());
+    assert!(res["snapshot"]["activity"].is_array());
+    assert_eq!(res["snapshot"]["activity_summary"]["raids"], 3);
+    assert_eq!(res["snapshot"]["logs"]["source"], "saved");
+
+    // config.json persisted with existing keys intact
+    let saved_cfg: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+    assert_eq!(saved_cfg["logs_dir"], logs.to_string_lossy().as_ref());
+    assert_eq!(saved_cfg["window"]["width"], 1200);
+    assert_eq!(saved_cfg["window"]["height"], 780);
+
+    // snapshot.json on disk must NOT contain the host logs filesystem path
+    let snap_disk = fs::read_to_string(data.join("snapshot.json")).unwrap();
+    assert!(!snap_disk.contains(logs.to_str().unwrap()));
+
+    // Subsequent GET /api/logs reflects persisted state
+    let (st_after, body_after) = http(port, "GET", "/api/logs", None);
+    assert_eq!(st_after, 200);
+    let logs_after: Value = serde_json::from_str(&body_after).unwrap();
+    assert_eq!(logs_after["configured"], true);
+    assert_eq!(logs_after["found"], true);
+    assert_eq!(logs_after["source"], "saved");
+    assert_eq!(logs_after["raids_parsed"], 3);
+    assert!(logs_after["last_digest_utc"].as_str().is_some());
+
+    let (sh_st, _) = http(port, "POST", "/api/shutdown", None);
+    assert_eq!(sh_st, 200);
+}

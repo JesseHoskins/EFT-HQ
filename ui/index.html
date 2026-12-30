@@ -31,7 +31,7 @@
     </div>
 
     <div class="tb-right">
-      <div id="health-chip" class="health-chip" aria-label="Parser health"></div>
+      <div id="health-chip" class="health-chip" role="button" tabindex="0" title="View parser health in Session" aria-label="Parser health"></div>
       <div class="lens-group" role="group" aria-label="Milestone lens">
         <button type="button" data-lens="all" class="on">All</button>
         <button type="button" data-lens="kappa">Kappa</button>
@@ -47,6 +47,7 @@
 
   <main class="main">
     <section id="view-dispatch" class="view on">
+      <div id="dispatch-logs-banner" class="logs-banner hidden" role="status" aria-live="polite"></div>
       <section id="pre-raid-strip" class="pre-raid-strip hidden" aria-label="Turn in before raid"></section>
       <div class="dispatch-grid">
         <aside class="rail-col" aria-label="Ranked maps and player status">

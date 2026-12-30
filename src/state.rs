@@ -10,6 +10,159 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+pub const DEFAULT_EFT_LOGS_DIR_WINDOWS: &str = r"C:\Battlestate Games\Escape from Tarkov\Logs";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogDirInfo {
+    pub sessions: usize,
+    pub logs_through: Option<String>,
+}
+
+pub fn local_appdata_eft_logs_dir(local_appdata: Option<&str>) -> Option<PathBuf> {
+    let raw = local_appdata?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(
+        PathBuf::from(raw)
+            .join("Battlestate Games")
+            .join("EscapeFromTarkov")
+            .join("Logs"),
+    )
+}
+
+fn parse_log_folder_date(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("log_")?;
+    let bytes = rest.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'.' || bytes[7] != b'.' {
+        return None;
+    }
+    let y = &rest[0..4];
+    let m = &rest[5..7];
+    let d = &rest[8..10];
+    if !y.bytes().all(|b| b.is_ascii_digit())
+        || !m.bytes().all(|b| b.is_ascii_digit())
+        || !d.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("{}-{}-{}", y, m, d))
+}
+
+pub fn has_log_subfolders(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("log_") && entry.path().is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn inspect_logs_dir(dir: &Path) -> Option<LogDirInfo> {
+    let rd = fs::read_dir(dir).ok()?;
+    let mut sessions = 0usize;
+    let mut logs_through: Option<String> = None;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("log_") && entry.path().is_dir() {
+            sessions += 1;
+            if let Some(date) = parse_log_folder_date(&name) {
+                if logs_through.as_deref().map(|cur| date.as_str() > cur).unwrap_or(true) {
+                    logs_through = Some(date);
+                }
+            }
+        }
+    }
+    if sessions == 0 {
+        return None;
+    }
+    Some(LogDirInfo {
+        sessions,
+        logs_through,
+    })
+}
+
+pub fn default_log_candidates(local_appdata: Option<&str>) -> Vec<(&'static str, PathBuf)> {
+    let mut out = vec![("default", PathBuf::from(DEFAULT_EFT_LOGS_DIR_WINDOWS))];
+    if let Some(p) = local_appdata_eft_logs_dir(local_appdata) {
+        out.push(("localappdata", p));
+    }
+    out
+}
+
+pub fn detect_logs_dir_with_candidates(
+    saved: Option<&Path>,
+    candidates: &[(&'static str, PathBuf)],
+) -> Option<(PathBuf, &'static str)> {
+    if let Some(s) = saved {
+        if has_log_subfolders(s) {
+            return Some((s.to_path_buf(), "saved"));
+        }
+    }
+    for (source, path) in candidates {
+        if has_log_subfolders(path) {
+            return Some((path.clone(), *source));
+        }
+    }
+    None
+}
+
+pub fn detect_logs_dir(
+    saved: Option<&Path>,
+    local_appdata: Option<&str>,
+) -> Option<(PathBuf, &'static str)> {
+    detect_logs_dir_with_candidates(saved, &default_log_candidates(local_appdata))
+}
+
+pub fn save_logs_dir_config(
+    config_path: &Path,
+    cfg: &Config,
+    logs_dir: &Path,
+) -> Result<(), String> {
+    update_config_json(config_path, cfg, Some(logs_dir), None)
+}
+
+pub fn update_config_json(
+    config_path: &Path,
+    cfg: &Config,
+    logs_dir: Option<&Path>,
+    logs_prompted: Option<bool>,
+) -> Result<(), String> {
+    let mut map: Map<String, Value> = match fs::read(config_path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(m)) => m,
+            _ => return Err("existing config.json is not a valid JSON object".to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut m = Map::new();
+            m.insert("data_dir".to_string(), json!(cfg.data_dir.to_string_lossy()));
+            m.insert("port".to_string(), json!(cfg.port));
+            if let Some(off) = cfg.utc_offset_minutes {
+                m.insert("utc_offset_minutes".to_string(), json!(off));
+            }
+            m
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Some(dir) = logs_dir {
+        map.insert("logs_dir".to_string(), json!(dir.to_string_lossy()));
+    }
+    if let Some(prompted) = logs_prompted {
+        map.insert("logs_prompted".to_string(), json!(prompted));
+    }
+    if let Some(parent) = config_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let encoded = serde_json::to_vec_pretty(&Value::Object(map)).map_err(|e| e.to_string())?;
+    atomic_write(config_path, &encoded).map_err(|e| e.to_string())
+}
+
 fn digest_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -71,6 +224,8 @@ pub struct Cursor {
     pub parser_version: u32,
     #[serde(default)]
     pub daily_templates_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_digest_utc: Option<String>,
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -665,7 +820,14 @@ fn file_kind(name: &str) -> Option<&'static str> {
 
 pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     let _digest_guard = digest_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let logs_dir = cfg.logs_dir.clone().ok_or("no logs dir configured (--logs-dir or config)")?;
+    let logs_dir = match cfg.logs_dir.clone() {
+        Some(p) => p,
+        None => detect_logs_dir(None, std::env::var("LOCALAPPDATA").ok().as_deref())
+            .map(|(p, _)| p)
+            .ok_or_else(|| {
+                "no logs dir found (checked default and LocalAppData locations)".to_string()
+            })?,
+    };
     let logs_rd = fs::read_dir(&logs_dir)
         .map_err(|e| format!("cannot read logs_dir {}: {}", logs_dir.display(), e))?;
     fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
@@ -893,6 +1055,7 @@ pub fn run_digest(cfg: &Config) -> Result<DigestReport, String> {
     }
 
     cursor.level_max = level_max;
+    cursor.last_digest_utc = Some(timeutil::iso(timeutil::now()));
     report.parse_errors = cursor.parse_errors;
     report.parse_errors_by_kind = cursor.parse_errors_by_kind.clone();
     report.parse_error_details = cursor.parse_error_details.clone();
@@ -1922,7 +2085,7 @@ pub fn build_snapshot_full(
     }
     // Dedupe raids by raid id (short_id), falling back to (session, start_ts, map),
     // keeping the richest record (duration > known map).
-    let mut deduped: HashMap<String, (i64, u8, Value)> = HashMap::new();
+    let mut deduped: HashMap<String, (i64, u8, String, Option<(i64, i64)>, Value)> = HashMap::new();
     for (sess_key, sevs) in &by_session {
         let mut starts: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.started").collect();
         starts.sort_by_key(|e| e.ts);
@@ -1974,10 +2137,12 @@ pub fn build_snapshot_full(
                 .find(|&c| c > min_end_ts && c <= start_upper);
             let upper = next_connect.unwrap_or(start_upper);
             let mut dur = None;
+            let mut end_ts = None;
             for (i, et) in match_overs.iter().enumerate() {
                 if !used_mo[i] && *et >= min_end_ts && *et <= upper {
                     used_mo[i] = true;
                     dur = Some(et - s.ts);
+                    end_ts = Some(*et);
                     break;
                 }
             }
@@ -1986,6 +2151,7 @@ pub fn build_snapshot_full(
                     if !used_dc[i] && *et >= min_end_ts && *et <= upper {
                         used_dc[i] = true;
                         dur = Some(et - s.ts);
+                        end_ts = Some(*et);
                         break;
                     }
                 }
@@ -2004,20 +2170,176 @@ pub fn build_snapshot_full(
                 "duration_s": dur,
                 "outcome": Value::Null
             });
+            let end_info = end_ts.zip(dur);
             match deduped.get(&dedupe_key) {
-                Some((_, old_r, _)) if *old_r >= richness => {}
+                Some((_, old_r, _, _, _)) if *old_r >= richness => {}
                 _ => {
-                    deduped.insert(dedupe_key, (s.ts, richness, rec));
+                    deduped.insert(dedupe_key, (s.ts, richness, norm_map, end_info, rec));
                 }
             }
         }
     }
-    let mut paired_raids: Vec<(i64, Value)> = deduped.into_values().map(|(ts, _, v)| (ts, v)).collect();
+    let mut paired_raid_activity: Vec<(i64, String, Option<(i64, i64)>)> = Vec::new();
+    let mut paired_raids: Vec<(i64, Value)> = deduped
+        .into_values()
+        .map(|(ts, _, norm_map, end_info, v)| {
+            paired_raid_activity.push((ts, norm_map, end_info));
+            (ts, v)
+        })
+        .collect();
     paired_raids.sort_by_key(|(ts, _)| *ts);
     paired_raids.reverse();
     let raids_parsed = paired_raids.len();
     let mut raids: Vec<Value> = paired_raids.into_iter().map(|(_, v)| v).collect();
     raids.truncate(15);
+
+    // Activity feed (strictly log-derived: raids, quests, dailies, real level-ups).
+    let mut activity_items: Vec<(i64, &str, String, Value)> = Vec::new();
+    for (start_ts, norm_map, end_info) in &paired_raid_activity {
+        activity_items.push((
+            *start_ts,
+            "raid.started",
+            norm_map.clone(),
+            json!({
+                "type": "raid.started",
+                "ts_utc": timeutil::iso(*start_ts),
+                "map": norm_map,
+            }),
+        ));
+        if let Some((end_ts, dur_s)) = end_info {
+            activity_items.push((
+                *end_ts,
+                "raid.ended",
+                norm_map.clone(),
+                json!({
+                    "type": "raid.ended",
+                    "ts_utc": timeutil::iso(*end_ts),
+                    "map": norm_map,
+                    "duration_s": dur_s,
+                }),
+            ));
+        }
+    }
+    let mut dailies_done = 0usize;
+    for e in events {
+        match e.kind.as_str() {
+            "quest.started" | "quest.finished" | "quest.failed" => {
+                let Some(q) = e.data.get("quest").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if meta.is_daily_template(q) {
+                    if e.kind == "quest.finished" {
+                        dailies_done += 1;
+                        let trader_name = e
+                            .data
+                            .get("trader")
+                            .and_then(|v| v.as_str())
+                            .and_then(|t| meta.trader_name(t))
+                            .unwrap_or("Unknown");
+                        activity_items.push((
+                            e.ts,
+                            "daily.finished",
+                            trader_name.to_string(),
+                            json!({
+                                "type": "daily.finished",
+                                "ts_utc": timeutil::iso(e.ts),
+                                "trader": trader_name,
+                            }),
+                        ));
+                    }
+                    continue;
+                }
+                let qmeta_ref = meta.resolve_quest(Some(q), q);
+                let resolved_name = qmeta_ref
+                    .as_ref()
+                    .and_then(|qm| (!qm.name.is_empty()).then(|| qm.name.clone()))
+                    .or_else(|| {
+                        manual
+                            .quests
+                            .get(q)
+                            .and_then(|mq| mq.name.clone())
+                            .filter(|n| !n.trim().is_empty() && n != q && !parser::is_24hex(n))
+                    });
+                let (quest_label, unidentified) = match resolved_name {
+                    Some(n) => (n, false),
+                    None => (q[..q.len().min(6)].to_string(), parser::is_24hex(q)),
+                };
+                let trader = e
+                    .data
+                    .get("trader")
+                    .and_then(|v| v.as_str())
+                    .and_then(|tid| meta.trader_name(tid).map(|s| s.to_string()))
+                    .or_else(|| qmeta_ref.and_then(|qm| qm.trader.clone()));
+                let mut o = Map::new();
+                o.insert("type".into(), json!(e.kind));
+                o.insert("ts_utc".into(), json!(timeutil::iso(e.ts)));
+                o.insert("quest".into(), json!(quest_label));
+                if let Some(tr) = trader {
+                    o.insert("trader".into(), json!(tr));
+                }
+                o.insert("unidentified".into(), json!(unidentified));
+                let kind_key = match e.kind.as_str() {
+                    "quest.started" => "quest.started",
+                    "quest.finished" => "quest.finished",
+                    _ => "quest.failed",
+                };
+                activity_items.push((e.ts, kind_key, quest_label, Value::Object(o)));
+            }
+            _ => {}
+        }
+    }
+    let mut level_obs: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.kind == "level.observed")
+        .collect();
+    level_obs.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+    let mut prev_lv = 0i64;
+    let mut level_ups = 0usize;
+    for e in level_obs {
+        let Some(lv) = e.data.get("level").and_then(|v| v.as_i64()) else {
+            continue;
+        };
+        if lv <= 0 {
+            continue;
+        }
+        if prev_lv > 0 && lv > prev_lv {
+            level_ups += 1;
+            activity_items.push((
+                e.ts,
+                "level.up",
+                lv.to_string(),
+                json!({
+                    "type": "level.up",
+                    "ts_utc": timeutil::iso(e.ts),
+                    "level": lv,
+                    "prev_level": prev_lv,
+                }),
+            ));
+            prev_lv = lv;
+        } else if prev_lv == 0 {
+            prev_lv = lv;
+        }
+    }
+    activity_items.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let activity: Vec<Value> = activity_items
+        .into_iter()
+        .take(150)
+        .map(|(_, _, _, v)| v)
+        .collect();
+    let quests_completed = acc
+        .values()
+        .filter(|a| a.log_state.as_deref() == Some("completed"))
+        .count();
+    let activity_summary = json!({
+        "raids": raids_parsed,
+        "quests_completed": quests_completed,
+        "dailies_done": dailies_done,
+        "level_ups": level_ups,
+    });
 
     // Recent flea / insurance signals.
     let mut sig_events: Vec<&Event> = events
@@ -2510,6 +2832,8 @@ pub fn build_snapshot_full(
         "dailies": dailies,
         "maps": maps,
         "raids": raids,
+        "activity": activity,
+        "activity_summary": activity_summary,
         "signals": signals,
         "radar": radar,
         "item_icons": item_icons_map,
@@ -2572,10 +2896,16 @@ pub fn build_snapshot_full(
                 if let Some(s) = snap.get_mut("signals").and_then(|v| v.as_array_mut()) {
                     s.truncate(6);
                 }
+                if let Some(a) = snap.get_mut("activity").and_then(|v| v.as_array_mut()) {
+                    a.truncate(80);
+                }
             }
             3 => {
                 if let Some(r) = snap.get_mut("raids").and_then(|v| v.as_array_mut()) {
                     r.truncate(10);
+                }
+                if let Some(a) = snap.get_mut("activity").and_then(|v| v.as_array_mut()) {
+                    a.truncate(40);
                 }
                 if let Some(qs) = snap.get_mut("quests").and_then(|v| v.as_array_mut()) {
                     for q in qs.iter_mut() {
@@ -2586,6 +2916,9 @@ pub fn build_snapshot_full(
             4 => {
                 if let Some(r) = snap.get_mut("radar").and_then(|v| v.as_array_mut()) {
                     r.truncate(15);
+                }
+                if let Some(a) = snap.get_mut("activity").and_then(|v| v.as_array_mut()) {
+                    a.truncate(20);
                 }
             }
             _ => {
@@ -3390,5 +3723,220 @@ mod tests {
         assert!(!snap_text.contains("198.51.100.5"));
         assert!(!snap_text.contains("507f1f77bcf86cd799439011"));
         assert!(!snap_text.contains("C:\\"));
+        assert!(c1.last_digest_utc.is_some());
+    }
+
+    #[test]
+    fn detect_logs_dir_priority_and_validation() {
+        let dir = TestDir::new("detect-logs");
+        let saved = dir.0.join("saved");
+        let default = dir.0.join("default");
+        let local = dir.0.join("local");
+        let empty = dir.0.join("empty");
+        let file_only = dir.0.join("file_only");
+        fs::create_dir_all(&empty).unwrap();
+        fs::create_dir_all(&file_only).unwrap();
+        fs::write(file_only.join("log_2026.12.01_00-00-00_1.0.0.0"), b"not a dir").unwrap();
+
+        let candidates = vec![
+            ("default", default.clone()),
+            ("localappdata", local.clone()),
+        ];
+
+        // Nothing valid yet
+        assert_eq!(detect_logs_dir_with_candidates(None, &candidates), None);
+        assert_eq!(detect_logs_dir_with_candidates(Some(&empty), &candidates), None);
+        assert_eq!(detect_logs_dir_with_candidates(Some(&file_only), &candidates), None);
+        assert!(!has_log_subfolders(&file_only));
+        assert!(!has_log_subfolders(&empty));
+
+        // LocalAppData valid -> picked when default invalid
+        fs::create_dir_all(local.join("log_2026.12.01_10-00-00_1.4.0.0")).unwrap();
+        assert_eq!(
+            detect_logs_dir_with_candidates(Some(&empty), &candidates),
+            Some((local.clone(), "localappdata"))
+        );
+
+        // Default valid -> beats localappdata
+        fs::create_dir_all(default.join("log_2026.12.02_10-00-00_1.4.0.0")).unwrap();
+        assert_eq!(
+            detect_logs_dir_with_candidates(None, &candidates),
+            Some((default.clone(), "default"))
+        );
+        assert_eq!(
+            detect_logs_dir_with_candidates(Some(&file_only), &candidates),
+            Some((default.clone(), "default"))
+        );
+
+        // Saved valid -> beats default and localappdata
+        fs::create_dir_all(saved.join("log_2026.12.03_10-00-00_1.4.0.0")).unwrap();
+        assert_eq!(
+            detect_logs_dir_with_candidates(Some(&saved), &candidates),
+            Some((saved.clone(), "saved"))
+        );
+
+        // local_appdata_eft_logs_dir helper
+        assert_eq!(local_appdata_eft_logs_dir(None), None);
+        assert_eq!(local_appdata_eft_logs_dir(Some("   ")), None);
+        let la = local_appdata_eft_logs_dir(Some(r"C:\Users\Test\AppData\Local")).unwrap();
+        assert!(la.ends_with(Path::new("Battlestate Games").join("EscapeFromTarkov").join("Logs")));
+    }
+
+    #[test]
+    fn inspect_logs_dir_counts_sessions_and_newest_date() {
+        let dir = TestDir::new("inspect-logs");
+        assert!(inspect_logs_dir(&dir.0).is_none());
+
+        fs::write(dir.0.join("log_2099.01.01_00-00-00_1.0.0.0"), b"file").unwrap();
+        assert!(inspect_logs_dir(&dir.0).is_none());
+
+        fs::create_dir_all(dir.0.join("log_2026.12.10_08-00-00_1.4.0.0")).unwrap();
+        fs::create_dir_all(dir.0.join("log_2026.12.29_21-15-00_1.4.0.1")).unwrap();
+        fs::create_dir_all(dir.0.join("log_custom_name")).unwrap();
+        fs::create_dir_all(dir.0.join("other_dir")).unwrap();
+
+        let info = inspect_logs_dir(&dir.0).unwrap();
+        assert_eq!(info.sessions, 3);
+        assert_eq!(info.logs_through.as_deref(), Some("2026-12-29"));
+
+        let dir2 = TestDir::new("inspect-logs-nodate");
+        fs::create_dir_all(dir2.0.join("log_unusual")).unwrap();
+        let info2 = inspect_logs_dir(&dir2.0).unwrap();
+        assert_eq!(info2.sessions, 1);
+        assert_eq!(info2.logs_through, None);
+    }
+
+    #[test]
+    fn activity_and_summary_strict_scope() {
+        let dir = TestDir::new("activity");
+        let meta_json = json!({
+            "traders": {
+                "54cb50c76803fa8b248b4571": "Prapor",
+                "5c0647fdd443bc2504c2d371": "Jaeger"
+            },
+            "quests": {
+                "111111111111111111111111": { "name": "Debut", "trader": "Prapor" },
+                "222222222222222222222222": { "name": "Checking", "trader": "Prapor" }
+            }
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let overrides_json = json!({
+            "daily_templates": ["616052ea3054fc0e2c24ce6e"]
+        });
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::to_vec(&overrides_json).unwrap(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+
+        let ev = |id: &str, ts: i64, kind: &str, data: Value| Event {
+            id: id.into(),
+            v: 1,
+            ts,
+            kind: kind.into(),
+            session: Some("s1".into()),
+            data,
+        };
+        let events = vec![
+            // First level.observed must NOT emit a fake level.up
+            ev("l1", 100, "level.observed", json!({ "level": 12 })),
+            // Lower stale level must NOT emit anything or reset prev_lv
+            ev("l2", 110, "level.observed", json!({ "level": 11 })),
+            ev("q1", 200, "quest.started", json!({ "quest": "111111111111111111111111", "trader": "54cb50c76803fa8b248b4571" })),
+            ev("r1", 300, "raid.started", json!({ "map": "bigmap", "short_id": "R1" })),
+            ev("r2", 900, "raid.match_over", json!({})),
+            ev("q2", 1000, "quest.finished", json!({ "quest": "111111111111111111111111", "trader": "54cb50c76803fa8b248b4571" })),
+            ev("q3", 1050, "quest.failed", json!({ "quest": "222222222222222222222222", "trader": "54cb50c76803fa8b248b4571" })),
+            ev("q4", 1100, "quest.started", json!({ "quest": "deadbeef0000111122223333", "trader": "54cb50c76803fa8b248b4571" })),
+            ev("d1", 1200, "quest.finished", json!({ "quest": "616052ea3054fc0e2c24ce6e", "trader": "5c0647fdd443bc2504c2d371" })),
+            // Real level-up 12 -> 13
+            ev("l3", 1300, "level.observed", json!({ "level": 13 })),
+        ];
+
+        let snap = build_snapshot(&events, &Manual::default(), &meta, &Cursor::default());
+        let act = snap["activity"].as_array().unwrap();
+        let sum = &snap["activity_summary"];
+
+        assert_eq!(sum["raids"], 1);
+        assert_eq!(sum["quests_completed"], 1);
+        assert_eq!(sum["dailies_done"], 1);
+        assert_eq!(sum["level_ups"], 1);
+
+        // Newest-first: level.up(13), daily.finished, quest.started(unid), quest.failed, quest.finished, raid.ended, raid.started, quest.started(Debut)
+        assert_eq!(act.len(), 8);
+        assert_eq!(act[0]["type"], "level.up");
+        assert_eq!(act[0]["level"], 13);
+        assert_eq!(act[0]["prev_level"], 12);
+
+        assert_eq!(act[1]["type"], "daily.finished");
+        assert_eq!(act[1]["trader"], "Jaeger");
+
+        assert_eq!(act[2]["type"], "quest.started");
+        assert_eq!(act[2]["quest"], "deadbe");
+        assert_eq!(act[2]["unidentified"], true);
+
+        assert_eq!(act[3]["type"], "quest.failed");
+        assert_eq!(act[3]["quest"], "Checking");
+        assert_eq!(act[3]["unidentified"], false);
+
+        assert_eq!(act[4]["type"], "quest.finished");
+        assert_eq!(act[4]["quest"], "Debut");
+        assert_eq!(act[4]["trader"], "Prapor");
+
+        assert_eq!(act[5]["type"], "raid.ended");
+        assert_eq!(act[5]["map"], "Customs");
+        assert_eq!(act[5]["duration_s"], 600);
+
+        assert_eq!(act[6]["type"], "raid.started");
+        assert_eq!(act[6]["map"], "Customs");
+
+        assert_eq!(act[7]["type"], "quest.started");
+        assert_eq!(act[7]["quest"], "Debut");
+
+        // Strict scope: no kills/xp/loot keys anywhere in activity items
+        for item in act {
+            let obj = item.as_object().unwrap();
+            for forbidden in ["kills", "xp", "loot", "rubles", "survival_rate"] {
+                assert!(!obj.contains_key(forbidden), "forbidden key {forbidden} in {item}");
+            }
+        }
+    }
+
+    #[test]
+    fn save_logs_dir_config_preserves_existing_keys() {
+        let dir = TestDir::new("save-logs-cfg");
+        let cfg_path = dir.0.join("nested").join("config.json");
+        fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec_pretty(&json!({
+                "window": { "width": 1280, "height": 800 },
+                "data_dir": "D:\\eft\\data",
+                "port": 47812,
+                "utc_offset_minutes": -300,
+                "logs_prompted": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let cfg = Config {
+            logs_dir: None,
+            data_dir: dir.0.join("data"),
+            port: 47812,
+            utc_offset_minutes: Some(-300),
+        };
+        let new_logs = dir.0.join("My Tarkov Logs");
+        save_logs_dir_config(&cfg_path, &cfg, &new_logs).unwrap();
+
+        let saved: Value = serde_json::from_slice(&fs::read(&cfg_path).unwrap()).unwrap();
+        assert_eq!(saved["logs_dir"], new_logs.to_string_lossy().as_ref());
+        assert_eq!(saved["window"]["width"], 1280);
+        assert_eq!(saved["window"]["height"], 800);
+        assert_eq!(saved["data_dir"], "D:\\eft\\data");
+        assert_eq!(saved["port"], 47812);
+        assert_eq!(saved["utc_offset_minutes"], -300);
+        assert_eq!(saved["logs_prompted"], true);
     }
 }

@@ -128,7 +128,7 @@ fn main() {
     }
 
     let resolved_config_path = config_path.clone().unwrap_or_else(default_config_path);
-    if cmd == "tray" && config_path.is_none() && resolved_config_path.exists() {
+    if (cmd == "tray" || cmd == "serve") && config_path.is_none() && resolved_config_path.exists() {
         if let Ok(b) = std::fs::read(&resolved_config_path) {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b) {
                 if v.is_object() {
@@ -221,7 +221,7 @@ fn main() {
             }
         },
         "serve" => {
-            if let Err(e) = eft_hq::server::serve(cfg) {
+            if let Err(e) = eft_hq::server::serve_with_config(cfg, resolved_config_path) {
                 eprintln!("serve failed: {}", e);
                 exit(2);
             }
