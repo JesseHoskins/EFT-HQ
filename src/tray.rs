@@ -1658,6 +1658,21 @@ mod win {
             }
         });
 
+        // Settings-page "Update & restart": the serve child drops a
+        // signal file (see update::UPDATE_REQUEST_FILE); the tray owns
+        // the apply + relaunch flow, so poll for it and run the same
+        // manual check the tray menu uses.
+        let watcher = Arc::clone(&state);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if watcher.quitting.load(Ordering::SeqCst) {
+                break;
+            }
+            if update::take_update_request(&watcher.app_dir) {
+                watcher.run_update_check(true);
+            }
+        });
+
         // Standard Win32 message loop.
         unsafe {
             let mut msg = MSG::default();

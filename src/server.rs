@@ -932,6 +932,33 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                 let probe = crate::update::check_for_update(&app_dir);
                 json_response(200, &format_update_probe_json(probe, local_current))
             }
+            (Method::Post, "/api/update/apply") => {
+                // The serve child cannot apply an update itself (the tray
+                // owns stop/swap/relaunch), so an available update is
+                // handed to the tray via a signal file it watches for.
+                let app_dir = install_dir().unwrap_or_else(|| PathBuf::from("."));
+                let local_current = crate::update::read_local_version_short(&app_dir);
+                let probe = crate::update::check_for_update(&app_dir);
+                let available =
+                    matches!(probe, crate::update::UpdateProbeResult::Available { .. });
+                if available {
+                    match crate::update::request_update_via_tray(&app_dir) {
+                        Ok(()) => {
+                            let mut body = format_update_probe_json(probe, local_current);
+                            body["requested"] = json!(true);
+                            json_response(200, &body)
+                        }
+                        Err(e) => json_response(
+                            500,
+                            &json!({ "error": format!("Failed to request update: {e}") }),
+                        ),
+                    }
+                } else {
+                    let mut body = format_update_probe_json(probe, local_current);
+                    body["requested"] = json!(false);
+                    json_response(200, &body)
+                }
+            }
             (Method::Get, "/api/capture") => match serde_json::to_value(capture.status()) {
                 Ok(v) => json_response(200, &v),
                 Err(e) => json_response(500, &json!({ "error": e.to_string() })),

@@ -194,6 +194,31 @@ pub fn append_update_log_line(log_path: &Path, ts_iso: &str, msg: &str) -> io::R
 
 /// Silently append a timestamped updater event to `<app_dir>\eft-hq.log`.
 /// Never panics and never prints to a console.
+/// File the web UI drops in the install dir to ask the tray process to
+/// run its update flow. The Settings page runs in the serve child, which
+/// cannot apply an update: only the tray owns stop-child / swap /
+/// relaunch. The tray watches for this file and consumes it.
+pub const UPDATE_REQUEST_FILE: &str = "update-request.json";
+
+pub fn request_update_via_tray(app_dir: &Path) -> io::Result<()> {
+    std::fs::write(
+        app_dir.join(UPDATE_REQUEST_FILE),
+        b"{\"source\":\"settings-ui\"}\n",
+    )
+}
+
+/// One-shot: returns true (and removes the file) when a UI update
+/// request is pending.
+pub fn take_update_request(app_dir: &Path) -> bool {
+    let p = app_dir.join(UPDATE_REQUEST_FILE);
+    if p.exists() {
+        let _ = std::fs::remove_file(&p);
+        true
+    } else {
+        false
+    }
+}
+
 pub fn log_update_event(app_dir: &Path, msg: &str) {
     let ts = timeutil::iso(timeutil::now());
     let log_path = app_dir.join(UPDATE_LOG_FILENAME);
@@ -1325,6 +1350,19 @@ mod tests {
             zw.finish().unwrap();
         }
         buf.into_inner()
+    }
+
+    #[test]
+    fn update_request_signal_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("eft-hq-upd-req-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!take_update_request(&dir));
+        request_update_via_tray(&dir).unwrap();
+        assert!(dir.join(UPDATE_REQUEST_FILE).exists());
+        assert!(take_update_request(&dir));
+        assert!(!take_update_request(&dir), "request is one-shot");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

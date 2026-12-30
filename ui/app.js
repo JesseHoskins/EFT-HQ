@@ -160,6 +160,7 @@ const settingsPending = new Set();
 let mapExtractsDefaultApplied = false;
 let updateCheckPending = false;
 let updateCheckResult = null;
+let updateApplyState = null; // null | "pending" | "requested" | error string
 // Maps view state (lazy-loaded only when the user opens Maps; zero cost otherwise).
 let mapsList = null;
 let mapsListLoaded = false;
@@ -3716,6 +3717,7 @@ async function checkForUpdates() {
   if (updateCheckPending) return;
   updateCheckPending = true;
   updateCheckResult = null;
+  updateApplyState = null;
   renderSettings();
   try {
     const r = await fetch("/api/update/check", { method: "POST" });
@@ -3748,6 +3750,34 @@ async function checkForUpdates() {
   }
 }
 
+async function applyUpdate() {
+  if (updateApplyState === "pending" || updateApplyState === "requested") return;
+  updateApplyState = "pending";
+  renderSettings();
+  try {
+    const r = await fetch("/api/update/apply", { method: "POST" });
+    let data = null;
+    try {
+      data = await r.json();
+    } catch {
+      data = null;
+    }
+    if (r.ok && data && data.requested) {
+      updateApplyState = "requested";
+      if (data.message) updateCheckResult = data;
+    } else if (r.ok && data && data.update_available === false) {
+      updateCheckResult = data;
+      updateApplyState = null;
+    } else {
+      updateApplyState = (data && (data.message || data.error)) || `Update request failed (HTTP ${r.status}).`;
+    }
+  } catch (err) {
+    updateApplyState = `Update request failed: ${err.message}`;
+  } finally {
+    renderSettings();
+  }
+}
+
 function buildUpdateResultHtml() {
   if (updateCheckPending) {
     return `<div class="settings-update-result is-pending">Checking for updates…</div>`;
@@ -3767,9 +3797,23 @@ function buildUpdateResultHtml() {
   const metaHtml = metaBits.length
     ? `<div class="settings-update-meta">${metaBits.join(' <span class="faint">·</span> ')}</div>`
     : "";
+  let applyHtml = "";
+  if (res.ok && res.update_available) {
+    if (updateApplyState === "requested") {
+      applyHtml = `<div class="settings-update-meta">Update requested — the tray will apply it and EFT HQ will restart.</div>`;
+    } else if (updateApplyState === "pending") {
+      applyHtml = `<div class="settings-update-meta"><button type="button" class="tb-btn" disabled>Requesting…</button></div>`;
+    } else {
+      const errHtml = updateApplyState
+        ? `<div class="settings-update-meta">${esc(updateApplyState)}</div>`
+        : "";
+      applyHtml = `${errHtml}<div class="settings-update-meta"><button type="button" id="setting-update-apply" class="tb-btn">Update &amp; restart</button></div>`;
+    }
+  }
   return `<div class="settings-update-result ${cls}" role="status" aria-live="polite">
     <div>${parts.join(" ") || (res.ok ? "Up to date." : "Update check unavailable.")}</div>
     ${metaHtml}
+    ${applyHtml}
   </div>`;
 }
 
@@ -3867,7 +3911,7 @@ function renderSettings() {
           <div class="settings-row-top">
             <div class="settings-row-info">
               <div class="settings-row-label">Updates</div>
-              <div class="settings-row-desc">Check the latest release without stopping the running server.</div>
+              <div class="settings-row-desc">Check the latest release; applying an update restarts EFT HQ, same as the tray menu.</div>
             </div>
             <div class="settings-row-ctrl">
               <button type="button" id="setting-update-check" class="tb-btn" ${updateCheckPending ? "disabled" : ""}>${updateCheckPending ? "Checking…" : "Check for updates"}</button>
@@ -3903,6 +3947,10 @@ function renderSettings() {
   const updateBtn = $("#setting-update-check");
   if (updateBtn) {
     updateBtn.addEventListener("click", () => checkForUpdates());
+  }
+  const applyBtn = $("#setting-update-apply");
+  if (applyBtn) {
+    applyBtn.addEventListener("click", () => applyUpdate());
   }
   wireLogsPickerEvents(root);
 }
