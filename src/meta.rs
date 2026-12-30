@@ -166,6 +166,8 @@ pub struct QuestMeta {
     #[serde(default)]
     pub map: Option<String>,
     #[serde(default)]
+    pub maps: Vec<String>,
+    #[serde(default)]
     pub wiki: Option<String>,
     #[serde(default)]
     pub min_level: Option<i64>,
@@ -579,6 +581,7 @@ fn merge_meta_and_override(m: &QuestMeta, o: &QuestMeta) -> QuestMeta {
         name: if !m.name.is_empty() { m.name.clone() } else { o.name.clone() },
         trader: m.trader.clone().or_else(|| o.trader.clone()),
         map: m.map.clone().or_else(|| o.map.clone()),
+        maps: if !m.maps.is_empty() { m.maps.clone() } else { o.maps.clone() },
         wiki: m.wiki.clone().or_else(|| o.wiki.clone()),
         min_level: m.min_level.or(o.min_level),
         experience: if m.experience > 0 { m.experience } else { o.experience },
@@ -646,6 +649,7 @@ fn merge_user_override_over(u: &QuestMeta, base: &QuestMeta) -> QuestMeta {
         name: if !u.name.is_empty() { u.name.clone() } else { base.name.clone() },
         trader: u.trader.clone().or_else(|| base.trader.clone()),
         map: u.map.clone().or_else(|| base.map.clone()),
+        maps: if !u.maps.is_empty() { u.maps.clone() } else { base.maps.clone() },
         wiki: u.wiki.clone().or_else(|| base.wiki.clone()),
         min_level: u.min_level.or(base.min_level),
         experience: if u.experience > 0 { u.experience } else { base.experience },

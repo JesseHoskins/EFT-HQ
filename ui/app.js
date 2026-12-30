@@ -416,6 +416,12 @@ function questMapName(q) {
   return q.map || "Any / Unknown";
 }
 
+function questMapNames(q) {
+  // v2.8: multi-map quests appear under each of their maps in Dispatch.
+  const list = Array.isArray(q.maps) ? q.maps.filter((m) => typeof m === "string" && m) : [];
+  return list.length ? list : [questMapName(q)];
+}
+
 function questMilestone(q) {
   const slug = slugify(q.name);
   if (KAPPA_SLUGS.has(slug)) return "kappa";
@@ -572,33 +578,34 @@ function computeMaps() {
     if (!isLiveQuest(q)) continue;
     // Quarantined unidentified quests are excluded from all map counts/summaries.
     if (isUnidentifiedQuest(q)) continue;
-    const m = questMapName(q);
-    if (!byMap.has(m)) {
-      byMap.set(m, {
-        map: m,
-        runnable: [],
-        blocked: [],
-        unlock_sum: 0,
-        unlock_max: 0,
-        keyCount: 0,
-        firCount: 0,
-        markerCount: 0,
-        milestoneCount: 0,
-        last_raid_utc: recency.get(m) || null,
-      });
-    }
-    const entry = byMap.get(m);
-    if (isBlockedQuest(q)) {
-      entry.blocked.push(q);
-    } else {
-      entry.runnable.push(q);
-      const u = unlockWeight(q);
-      entry.unlock_sum += u;
-      if (u > entry.unlock_max) entry.unlock_max = u;
-      entry.keyCount += (q.keys || []).length;
-      entry.firCount += (q.fir_items || []).length;
-      entry.markerCount += detectMarkers(q).length;
-      if (matchesLens(q)) entry.milestoneCount += 1;
+    for (const m of questMapNames(q)) {
+      if (!byMap.has(m)) {
+        byMap.set(m, {
+          map: m,
+          runnable: [],
+          blocked: [],
+          unlock_sum: 0,
+          unlock_max: 0,
+          keyCount: 0,
+          firCount: 0,
+          markerCount: 0,
+          milestoneCount: 0,
+          last_raid_utc: recency.get(m) || null,
+        });
+      }
+      const entry = byMap.get(m);
+      if (isBlockedQuest(q)) {
+        entry.blocked.push(q);
+      } else {
+        entry.runnable.push(q);
+        const u = unlockWeight(q);
+        entry.unlock_sum += u;
+        if (u > entry.unlock_max) entry.unlock_max = u;
+        entry.keyCount += (q.keys || []).length;
+        entry.firCount += (q.fir_items || []).length;
+        entry.markerCount += detectMarkers(q).length;
+        if (matchesLens(q)) entry.milestoneCount += 1;
+      }
     }
   }
   return [...byMap.values()].sort((a, b) => {

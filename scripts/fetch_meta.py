@@ -213,10 +213,20 @@ def main():
                 "station": station_name.get(cu.get("station"), cu.get("station")),
                 "level": cu.get("level"),
             })
+        quest_maps = sorted({
+            n for o in t.get("objectives") or []
+            for mid in (o.get("maps") or [])
+            if (n := map_name(mid))
+        })
+        if not quest_maps and t.get("map"):
+            n = map_name(t["map"])
+            if n:
+                quest_maps = [n]
         return {
             "name": t_en.get(t.get("name"), t.get("normalizedName") or qid),
             "trader": trader_name(t.get("trader")),
             "map": map_name(t.get("map")) if t.get("map") else None,
+            "maps": quest_maps,
             "wiki": t.get("wikiLink"),
             "min_level": t.get("minPlayerLevel"),
             "experience": t.get("experience") or 0,

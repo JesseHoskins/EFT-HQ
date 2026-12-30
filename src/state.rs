@@ -2136,8 +2136,30 @@ pub fn build_snapshot_full(
         if let Some(t) = trader {
             q.insert("trader".into(), json!(t));
         }
-        if let Some(mp) = map {
+        if let Some(mp) = &map {
             q.insert("map".into(), json!(mp));
+        }
+        // v2.8: every map the quest has objectives on (dataset per-objective
+        // maps), so Dispatch can list a multi-map quest under each of its
+        // maps instead of burying it in Any / Unknown. Falls back to the
+        // single resolved map.
+        let mut maps_list: Vec<String> = Vec::new();
+        if let Some(qm) = qmeta_ref {
+            for cand in &qm.maps {
+                if let Some(n) = norm_opt(cand) {
+                    if !maps_list.contains(&n) {
+                        maps_list.push(n);
+                    }
+                }
+            }
+        }
+        if maps_list.is_empty() {
+            if let Some(mp) = &map {
+                maps_list.push(mp.clone());
+            }
+        }
+        if !maps_list.is_empty() {
+            q.insert("maps".into(), json!(maps_list));
         }
         q.insert("state".into(), json!(state));
         q.insert("pct".into(), pct.map(|p| json!(p)).unwrap_or(Value::Null));
@@ -2937,31 +2959,46 @@ pub fn build_snapshot_full(
         if q.get("unidentified").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
-        let mp = q
-            .get("map")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Any / Unknown")
-            .to_string();
-        let entry = map_acc.entry(mp).or_insert(MapAcc {
-            runnable: 0,
-            blocked: 0,
-            unlock_sum: 0,
-            unlock_max: 0,
-            last_raid_utc: None,
-        });
-        // WS6: active/completed quests are never counted as blocked on maps.
-        if st != "active"
-            && st != "completed"
-            && (q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
-                || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked"))
-        {
-            entry.blocked += 1;
-        } else {
-            let u = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            entry.runnable += 1;
-            entry.unlock_sum += u;
-            entry.unlock_max = entry.unlock_max.max(u);
+        // v2.8: a quest counts under every map it has objectives on.
+        let mut mps: Vec<String> = q
+            .get("maps")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().filter(|s| !s.is_empty()).map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if mps.is_empty() {
+            mps.push(
+                q.get("map")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Any / Unknown")
+                    .to_string(),
+            );
+        }
+        for mp in mps {
+            let entry = map_acc.entry(mp).or_insert(MapAcc {
+                runnable: 0,
+                blocked: 0,
+                unlock_sum: 0,
+                unlock_max: 0,
+                last_raid_utc: None,
+            });
+            // WS6: active/completed quests are never counted as blocked on maps.
+            if st != "active"
+                && st != "completed"
+                && (q.get("blocked_kind").and_then(|v| v.as_str()).is_some()
+                    || q.get("tstate").and_then(|v| v.as_str()) == Some("blocked"))
+            {
+                entry.blocked += 1;
+            } else {
+                let u = q.get("unlocks").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                entry.runnable += 1;
+                entry.unlock_sum += u;
+                entry.unlock_max = entry.unlock_max.max(u);
+            }
         }
     }
     for r in &raids {
@@ -5491,6 +5528,59 @@ mod tests {
         }
     }
 
+
+
+    #[test]
+    fn v28_multi_map_quest_listed_under_each_map() {
+        // A quest whose objectives span Customs + Shoreline (dataset map
+        // is null) must surface in BOTH map groups, not Any / Unknown.
+        let dir = TestDir::new("v28-multimap");
+        let meta_json = json!({
+            "version": 3,
+            "traders": { "54cb50c76803fa8b248b4571": "Prapor" },
+            "quests": {
+                "1000000000000000000000aa": {
+                    "name": "Two Map Op", "trader": "Prapor", "map": null,
+                    "maps": ["Customs", "Shoreline"],
+                    "objectives": ["Mark the extract on Customs", "Mark the extract on Shoreline"]
+                }
+            },
+            "items": {}
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let ev = |id: &str, ts: i64, kind: &str, data: Value| Event {
+            id: id.into(),
+            v: 1,
+            ts,
+            kind: kind.into(),
+            session: Some("s1".into()),
+            data,
+        };
+        let events = vec![ev(
+            "q1",
+            100,
+            "quest.started",
+            json!({ "quest": "1000000000000000000000aa", "trader": "54cb50c76803fa8b248b4571" }),
+        )];
+        let snap = build_snapshot(&events, &Manual::default(), &meta, &Cursor::default());
+        let q = snap["quests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["name"] == "Two Map Op")
+            .expect("quest present");
+        assert_eq!(q["maps"], json!(["Customs", "Shoreline"]));
+        let maps = snap["maps"].as_array().unwrap();
+        for mp in ["Customs", "Shoreline"] {
+            let row = maps.iter().find(|x| x["map"] == mp).expect("map row present");
+            assert_eq!(row["runnable"], 1, "{mp} counts the quest");
+        }
+        assert!(
+            maps.iter().find(|x| x["map"] == "Any / Unknown").is_none(),
+            "quest must not be bucketed into Any / Unknown"
+        );
+    }
 
     #[test]
     fn v27_trim_cascade_preserves_active_objectives() {
