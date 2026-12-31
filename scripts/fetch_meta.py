@@ -11,6 +11,20 @@ on stderr. Writes are atomic (tmp file + os.replace).
 import json, os, sys, time, urllib.request
 
 BASE = "https://json.tarkov.dev/pvp-season"
+# v2.27: quest-item template names live in NO tarkov.dev dataset (quest
+# items are not regular items) — they resolve from the SPT global en
+# locale ("<tplId> Name"), with the SeasonBackport 1.4.0.0 backport
+# locales as a second source for newer templates. Both are optional:
+# a failed locale fetch degrades to the previous behavior, never a
+# failed build.
+SPT_LOCALE_URL = ("https://raw.githubusercontent.com/sp-tarkov/server/master/"
+                  "project/assets/database/locales/global/en.json")
+SB_LOCALE_URLS = (
+    "https://raw.githubusercontent.com/SP-Tushonka/SeasonBackport/master/"
+    "SPTushonka.SeasonBackport.Server/SPT_Data/database/locales/global/en.json",
+    "https://raw.githubusercontent.com/SP-Tushonka/SeasonBackport/master/"
+    "SPTushonka.SeasonBackport.Server/SPT_Data/changes/database/locales/global/en.json",
+)
 FALLBACK_MODES = ("regular", "pve")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 muse-eft-hq/1.0"}
@@ -38,6 +52,19 @@ def fetch(name, required=True, base=BASE):
         if required:
             raise
         print(f"warn: {base}/{name} unavailable ({e})", file=sys.stderr)
+        return {}
+
+
+def fetch_json_url(url):
+    """Fetch a whole JSON document by URL. Optional-source discipline:
+    any failure warns and yields {} so the meta build proceeds."""
+    req = urllib.request.Request(url, headers=UA)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            d = json.load(r)
+            return d if isinstance(d, dict) else {}
+    except Exception as e:
+        print(f"warn: {url} unavailable ({e})", file=sys.stderr)
         return {}
 
 
@@ -105,6 +132,34 @@ def main():
         print(f"meta fetch FAILED: {e} (existing tarkov-meta.json preserved)", file=sys.stderr)
         return 1
 
+    # v2.27: quest-item name sources (see SPT_LOCALE_URL). Flat dicts;
+    # item template names live under "<tplId> Name".
+    spt_locale = fetch_json_url(SPT_LOCALE_URL)
+    sb_locales = [fetch_json_url(u) for u in SB_LOCALE_URLS]
+    qi_seen = set()
+    qi_resolved_by = {"spt_locale": set(), "seasonbackport": set(), "tarkov_items": set()}
+
+    def quest_item_name(qid):
+        """Resolve a questItem template id to its real client name.
+        Order: SPT global locale, SeasonBackport locales, then the
+        tarkov.dev items dataset (a few quest items are regular items).
+        Returns None when no source carries the id — the caller then
+        emits nothing rather than a fabricated name."""
+        qi_seen.add(qid)
+        n = spt_locale.get(f"{qid} Name")
+        if n:
+            qi_resolved_by["spt_locale"].add(qid)
+            return n
+        for loc in sb_locales:
+            n = loc.get(f"{qid} Name")
+            if n:
+                qi_resolved_by["seasonbackport"].add(qid)
+                return n
+        n = items_en.get(qid) or item_name(qid)
+        if n:
+            qi_resolved_by["tarkov_items"].add(qid)
+        return n
+
     def item_name(iid):
         it = items.get(iid)
         if not it:
@@ -134,7 +189,8 @@ def main():
         obj_struct = []  # v2.25B: structured objectives for Dispatch digests/classification
         marker_agg = {}  # v2.25B addendum: markerItem id -> [count_sum, all_optional]
         seen_req = set()
-        seen_qi = set()
+        qi_best = {}  # v2.27: questItem id -> (kind_rank, entry); emitted after the loop
+        qi_order = []
         for o in t.get("objectives", []):
             desc = t_en.get(o.get("description", ""), "")
             otype = o.get("type", "")
@@ -173,22 +229,33 @@ def main():
                         })
             qitem_id = o.get("questItem")
             if isinstance(qitem_id, str) and qitem_id:
-                # Quest-item ids have no name table in the upstream datasets
-                # (they are not regular items). NEVER fall back to the
-                # objective description as the "name" — that leaked raw
-                # objective text into the app's Bring line (e.g. "Quest
-                # item: Locate and obtain the lab journal on Factory").
-                # Only emit the entry when a real item name resolves;
-                # curated override layers may still supply named entries.
-                q_label = items_en.get(qitem_id) or item_name(qitem_id)
-                if q_label and (qitem_id, otype) not in seen_qi:
-                    seen_qi.add((qitem_id, otype))
-                    quest_items.append({
-                        "item": qitem_id,
-                        "name": q_label,
-                        "count": cnt,
-                        "kind": otype or "questItem",
-                    })
+                # v2.27 diagnosis: the upstream payload carries the
+                # template id as a plain string — it was never lost or
+                # nested upstream. The old code dropped the entry
+                # because neither name source it consulted contains
+                # quest-item templates (items_en is keyed by item NAME,
+                # and quest items are absent from the items dataset),
+                # so resolution always failed and quest_items shipped
+                # empty for all 555 quests. Names now resolve via
+                # quest_item_name (SPT locale et al.). NEVER fall back
+                # to the objective description as the "name" — that
+                # leaked raw objective text into the app's Bring line
+                # (e.g. "Quest item: Locate and obtain the lab journal
+                # on Factory"). One entry per template id: a find+give
+                # pair for the same disk is one item to bring, so the
+                # find kind wins over the hand-over.
+                q_label = quest_item_name(qitem_id)
+                if q_label:
+                    rank = {"findQuestItem": 0, "plantQuestItem": 1,
+                            "giveQuestItem": 2}.get(otype, 3)
+                    entry = {"item": qitem_id, "name": q_label,
+                             "count": cnt, "kind": otype or "questItem"}
+                    prev = qi_best.get(qitem_id)
+                    if prev is None:
+                        qi_order.append(qitem_id)
+                        qi_best[qitem_id] = (rank, entry)
+                    elif rank < prev[0]:
+                        qi_best[qitem_id] = (rank, entry)
             if otype == "shoot":
                 # Weapon requirements live in `usingWeapon`, NOT in
                 # items/item — build_quest previously dropped them, so a
@@ -286,11 +353,14 @@ def main():
                     "time": [t_from, t_until] if (t_from or t_until) else None,
                     "exit": o.get("exitName") if isinstance(o.get("exitName"), str) and o.get("exitName") else None,
                     "transit": any("marathon" in s.lower() for s in exit_status) and "ExpBonusSurvived" not in exit_status,
-                    "quest_item": (items_en.get(qitem_id) or item_name(qitem_id)) if isinstance(qitem_id, str) and qitem_id else None,
+                    "quest_item": quest_item_name(qitem_id) if isinstance(qitem_id, str) and qitem_id else None,
                     "marker": item_name(marker_id) if isinstance(marker_id, str) and marker_id else None,
                     "shot": o.get("shotType") if isinstance(o.get("shotType"), str) and o.get("shotType") else None,
                     "body": [str(b).rsplit("/", 1)[-1] for b in (o.get("bodyParts") or []) if b],
                 })
+        # v2.27: emit the deduped quest-item entries (first-seen order).
+        for _qid in qi_order:
+            quest_items.append(qi_best[_qid][1])
         # v2.25B addendum: emit the aggregated marker requirements.
         for mid, (mcnt, m_all_opt) in marker_agg.items():
             mname = item_name(mid)
@@ -867,6 +937,9 @@ def main():
     if hideout_fallback:
         hs_label += " [fallback]"
     print(f"tarkov-meta.json: {len(quests)} quests{extra_info}, {len(meta['items'])} items, {len(item_market)} priced items (flea={prices_source}), {len(barters)} barters ({barters_source or 'none'}), {len(trader_offers)} trader offers, {len(crafts)} crafts, {len(hideout_stations)} hideout stations ({hs_label})")
+    qi_unresolved = (qi_seen - qi_resolved_by["spt_locale"]
+                     - qi_resolved_by["seasonbackport"] - qi_resolved_by["tarkov_items"])
+    print(f"quest-item names: {len(qi_seen)} template ids — spt_locale {len(qi_resolved_by['spt_locale'])}, seasonbackport {len(qi_resolved_by['seasonbackport'])}, tarkov_items {len(qi_resolved_by['tarkov_items'])}, unresolved {len(qi_unresolved)}")
     return 0
 
 
