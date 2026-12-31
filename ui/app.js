@@ -265,7 +265,14 @@ let mapLoadingId = null;
 let mapError = "";
 let mapTraderFilter = "all";
 let mapShowQuests = true;
-let mapShowExtracts = false;
+// v2.28: extracts default ON, matching the server-side fresh-settings
+// default (a stored pref still wins via applySettingsFromSnapshot).
+let mapShowExtracts = true;
+// v2.28: Factory floor selector + Reserve Bunkers toggle state. These
+// only restyle the shipped SVG's own groups — pins are never filtered
+// by floor (objectives carry no floor data).
+let mapFactoryFloor = "Ground_Floor";
+let mapReserveBunkers = true;
 let mapSelectedPinKey = null;
 let mapSelectedZoneIdx = 0;
 let mapSelectedExtractId = null;
@@ -5552,6 +5559,61 @@ function visibleMapExtracts(data) {
   return Array.isArray(data.extracts) ? data.extracts : [];
 }
 
+// v2.28: Season 2 extract classes, curated in season_overrides.json
+// (extract_classes) and joined server-side onto each map view. The
+// client only ever displays what that curation carries.
+const EXTRACT_TYPES = {
+  pmc: { label: "PMC", note: "PMC only" },
+  scav: { label: "Scav", note: "Scav only" },
+  shared: { label: "Shared", note: "Usable by PMC and Scav independently" },
+  "co-op": { label: "Co-op", note: "Requires one PMC and one Scav together" },
+  untar: { label: "UNTAR", note: "UNTAR (UN) extract — Season 2 class" },
+};
+const EXTRACT_TYPE_ORDER = ["pmc", "scav", "shared", "co-op", "untar"];
+
+function extractTypeOf(ext) {
+  const t = String(ext?.type || ext?.faction || "").toLowerCase();
+  return Object.prototype.hasOwnProperty.call(EXTRACT_TYPES, t) ? t : "shared";
+}
+
+// The owner's Friend's Extract modifier is a CLASS-level fact: one
+// Scav extract per map is usable in a PMC raid, and no allowed source
+// says which one — so the note rides on the Scav class as a whole,
+// never on a specific extract.
+const FRIENDS_EXTRACT_NOTE =
+  "Friend's Extract (Season 2 modifier): one Scav extract on this map is also usable in a PMC raid — which one is not published.";
+
+// v2.28: Factory's shipped SVG carries four floor groups and Reserve's
+// a Bunkers group, all drawn superimposed. These controls only toggle
+// the mounted clone's group visibility — nothing is re-projected and
+// pins are not floor-filtered.
+const FACTORY_FLOOR_GROUPS = [
+  ["Basement", "Basement"],
+  ["Ground_Floor", "Ground"],
+  ["Second_Floor", "Floor 2"],
+  ["Third_Floor", "Floor 3"],
+];
+
+function applyMapArtworkGroups() {
+  const svg = mapActiveSvg;
+  if (!svg) return;
+  if (mapSelectedId === "factory") {
+    for (const [id] of FACTORY_FLOOR_GROUPS) {
+      const g = svg.querySelector(`#${CSS.escape(id)}`);
+      if (g) g.style.display = id === mapFactoryFloor ? "" : "none";
+    }
+  } else if (mapSelectedId === "reserve") {
+    const g = svg.querySelector("#Bunkers");
+    if (g) g.style.display = mapReserveBunkers ? "" : "none";
+  }
+}
+
+function snapshotQuestFor(qid) {
+  if (!qid) return null;
+  const want = String(qid);
+  return (S?.quests || []).find((x) => String(x.key) === want || String(x.id) === want) || null;
+}
+
 function mapClamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
 }
@@ -5645,6 +5707,7 @@ function mountInlineMapSvg(entry, imgEl, emptyEl) {
   if (imgEl) imgEl.classList.add("hidden");
   if (emptyEl) emptyEl.classList.add("hidden");
   applyMapTransform(false);
+  applyMapArtworkGroups();
   return true;
 }
 
@@ -5861,8 +5924,9 @@ function updateMapSelectionStyles() {
   document.querySelectorAll("#map-markers-layer .map-extract").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
   });
-  document.querySelectorAll("#maps-legend-panel .legend-pin-row").forEach((el) => {
-    el.classList.toggle("is-selected", el.dataset.pinKey === mapSelectedPinKey);
+  document.querySelectorAll("#maps-legend-panel .legend-target-row").forEach((el) => {
+    const keys = (el.dataset.pinKeys || "").split(",");
+    el.classList.toggle("is-selected", !!mapSelectedPinKey && keys.includes(mapSelectedPinKey));
   });
   document.querySelectorAll("#maps-legend-panel .legend-extract-row").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
@@ -5908,7 +5972,8 @@ function selectMapPin(key, opts = {}) {
   updateMapSelectionStyles();
   const pin = groupPins[mapSelectedZoneIdx] || groupPins[0];
   if (opts.scrollLegend) {
-    const row = document.querySelector(`#maps-legend-panel .legend-pin-row[data-pin-key="${CSS.escape(next)}"]`);
+    const row = [...document.querySelectorAll("#maps-legend-panel .legend-target-row")]
+      .find((el) => (el.dataset.pinKeys || "").split(",").includes(next));
     if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
   if (opts.centerMap) {
@@ -6176,7 +6241,13 @@ function renderMapsSwitcher() {
     const m = byName.get(e.map);
     if (!m || m.available === false || seen.has(m.id)) continue;
     seen.add(m.id);
-    pills.push({ m, count: `<span class="num">${e.runnable.length}</span> ready` });
+    // v2.28: the switcher speaks the Dispatch rail's language — same
+    // order (computeMaps) and the same three numbers per map:
+    // ready · LEV · +unlocks.
+    pills.push({
+      m,
+      count: `<span class="num">${e.runnable.length}</span> ready · LEV <span class="num">${Number(e.importance || 0).toFixed(1)}</span> · <span class="num">+${Number(e.unlock_sum || 0)}</span> unlocks`,
+    });
   }
   const rest = list
     .filter((m) => m.available !== false && !seen.has(m.id))
@@ -6380,6 +6451,46 @@ function renderMapsFilters(data) {
       renderMaps();
     });
   });
+
+}
+
+// v2.28: artwork-group controls — Factory's floor selector (one floor
+// at a time, Ground by default) and Reserve's Bunkers toggle (shown by
+// default). They live as an overlay in the map viewport's corner, NOT
+// in the filters bar: a bar group made the toolbar wrap and cost the
+// canvas ~70px of height on Factory (DOM-measured), which the v2.28
+// footprint constraint forbids. Rendered only on maps whose shipped
+// artwork carries the groups.
+function renderMapArtworkControls() {
+  const el = $("#map-artwork-controls");
+  if (!el) return;
+  if (mapSelectedId === "factory") {
+    el.classList.remove("hidden");
+    el.innerHTML = `<span class="map-artwork-label">Floor</span>` +
+      FACTORY_FLOOR_GROUPS.map(([id, label]) =>
+        `<button type="button" class="map-artwork-btn${mapFactoryFloor === id ? " on" : ""}" data-map-floor="${esc(id)}" aria-pressed="${mapFactoryFloor === id ? "true" : "false"}">${esc(label)}</button>`).join("");
+  } else if (mapSelectedId === "reserve") {
+    el.classList.remove("hidden");
+    el.innerHTML = `<button type="button" class="map-artwork-btn${mapReserveBunkers ? " on" : ""}" data-map-bunkers aria-pressed="${mapReserveBunkers ? "true" : "false"}" title="Show or hide the bunker interiors drawn under the Reserve base map">Bunkers ${mapReserveBunkers ? "shown" : "hidden"}</button>`;
+  } else {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.querySelectorAll("[data-map-floor]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mapFactoryFloor = btn.dataset.mapFloor || "Ground_Floor";
+      applyMapArtworkGroups();
+      renderMapArtworkControls();
+    });
+  });
+  el.querySelectorAll("[data-map-bunkers]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mapReserveBunkers = !mapReserveBunkers;
+      applyMapArtworkGroups();
+      renderMapArtworkControls();
+    });
+  });
 }
 
 function collectGroupObjectives(groupPins) {
@@ -6510,6 +6621,26 @@ function mapHighLeverageQuestKeys(mapName) {
   return keys;
 }
 
+// v2.28: the Maps rail speaks Dispatch's language — one structured
+// digest per quest (the same server-built q.digest Dispatch shows),
+// never the full objective prose list. Fallback mirrors questDigest:
+// the shortened first objective, labeled as nothing more than it is.
+function mapQuestDigest(qg, q) {
+  if (q) {
+    const d = questDigest(q);
+    if (d) return d;
+  }
+  for (const g of qg?.groups || []) {
+    const objs = collectGroupObjectives(g.pins || []);
+    const first = objs.find((o) => String(o?.text || "").trim());
+    if (first) {
+      const t = String(first.text).trim();
+      return t.length > 90 ? `${t.slice(0, 90).trimEnd()}…` : t;
+    }
+  }
+  return "";
+}
+
 function renderMapMarkersAndLabels(data) {
   const labelsEl = $("#map-labels-layer");
   const markersEl = $("#map-markers-layer");
@@ -6536,10 +6667,12 @@ function renderMapMarkersAndLabels(data) {
     const y = Number(ext.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return "";
     const id = String(ext.id || ext.name || "");
-    const faction = String(ext.faction || "shared").toLowerCase();
+    // v2.28: pins are colored by the curated Season 2 class, not the
+    // raw dataset faction.
+    const type = extractTypeOf(ext);
     const sel = id === mapSelectedExtractId ? " is-selected" : "";
     const name = String(ext.name || "Extract");
-    return `<button type="button" class="map-extract faction-${esc(faction)}${sel}" data-extract-id="${esc(id)}" data-nx="${x}" data-ny="${y}" aria-label="${esc(name)} extract (${esc(faction)})"></button>`;
+    return `<button type="button" class="map-extract ext-${esc(type)}${sel}" data-extract-id="${esc(id)}" data-nx="${x}" data-ny="${y}" aria-label="${esc(name)} extract (${esc(EXTRACT_TYPES[type].label)})"></button>`;
   }).join("");
 
   // v2.20B: pins are state-colored (amber = high-leverage quest,
@@ -6610,12 +6743,22 @@ function renderMapMarkersAndLabels(data) {
     });
     btn.addEventListener("pointerenter", () => {
       if (!ext || mapDragState) return;
-      const faction = String(ext.faction || "shared").toUpperCase();
-      const conds = Array.isArray(ext.conditions) && ext.conditions.length
-        ? ext.conditions.join(" · ")
-        : "";
-      const sub = conds ? `${faction} · ${conds}` : faction;
-      showMapTooltip(btn, ext.name || "Extract", sub, "extract");
+      // v2.28: tooltip leads with the curated class and carries only
+      // what the curation records — conditions plus requirement
+      // details verbatim. The Friend's Extract line is class-level
+      // (Scav class as a whole), never a claim about this extract.
+      const type = extractTypeOf(ext);
+      const parts = [EXTRACT_TYPES[type].note];
+      if (Array.isArray(ext.conditions) && ext.conditions.length) {
+        parts.push(ext.conditions.join(" · "));
+      }
+      if (Array.isArray(ext.requirements)) {
+        for (const r of ext.requirements) {
+          if (r?.detail) parts.push(String(r.detail));
+        }
+      }
+      if (type === "scav") parts.push(FRIENDS_EXTRACT_NOTE);
+      showMapTooltip(btn, ext.name || "Extract", parts.join(" · "), "extract");
     });
     btn.addEventListener("pointerleave", hideMapTooltip);
   });
@@ -6684,35 +6827,41 @@ function renderMapsLegend(data) {
   } else {
     pinsBody = questGroups.map((qg) => {
       const isHl = hlSet.has(qg.qid);
-      const pinBg = isHl ? "#e5a93b" : "#77808d";
       const collapseKey = `${mapSelectedId}:${qg.qid}`;
       const collapsed = mapCollapsedQuests.has(collapseKey);
       const chips = qg.groups.map(({ key, pin }) => {
         const sel = key === mapSelectedPinKey ? " is-selected" : "";
-        return `<button type="button" class="legend-pin-chip${isHl ? " is-hl" : " is-opp"}${sel}" data-pin-chip="${esc(key)}" title="Pin ${esc(pin.legend_number)} — ${esc(qg.quest_name)}">${esc(pin.legend_number)}</button>`;
+        return `<button type="button" class="legend-pin-chip${isHl ? " is-hl" : " is-opp"}${sel}" data-pin-chip="${esc(key)}" title="Show pin ${esc(pin.legend_number)} on the map — ${esc(qg.quest_name)}">${esc(pin.legend_number)}</button>`;
       }).join("");
       const levChip = qg.leverage != null
         ? `<span class="legend-lev-chip${isHl ? " is-hl" : ""}" title="Leverage">LEV <span class="num">${qg.leverage.toFixed(1)}</span></span>`
         : "";
-      const rows = collapsed ? "" : qg.groups.map(({ key, pin, pins: groupPins }) => {
-        const sel = key === mapSelectedPinKey ? " is-selected" : "";
-        const objs = collectGroupObjectives(groupPins);
-        const objsHtml = objs.length > 1
-          ? `<ul class="legend-obj-list">${objs.map((o) => `<li>${esc(o.text || "")}</li>`).join("")}</ul>`
-          : (pin.objective_text ? `<div class="legend-obj-text">${esc(pin.objective_text)}</div>` : "");
-        const tags = buildLegendHonestyTags(groupPins, pin);
-        const tagsHtml = tags.length ? `<span class="legend-tag-row">${tags.join("")}</span>` : "";
-        const allPossible = groupPins.every((p) => p.possible === true);
-        const anyMixed = groupPins.some((p) => p.location_kind === "mixed") || (groupPins.some((p) => p.has_possible === true) && !allPossible);
-        const numCls = allPossible ? " is-possible" : (anyMixed ? " has-possible" : "");
-        return `<button type="button" class="legend-pin-row${sel}" data-pin-key="${esc(key)}">
-          <span class="legend-num${numCls}" style="--pin-bg:${pinBg}">${esc(pin.legend_number)}</span>
-          <span class="legend-pin-body">
-            ${objsHtml}
-            ${tagsHtml}
+      // v2.28: one digest row per quest replaces the per-objective
+      // prose rows. The row is the click-to-target surface: clicking
+      // it selects (and re-clicking cycles) the quest's pins, exactly
+      // as the old pin rows did; the number chips target single pins.
+      const q = snapshotQuestFor(qg.qid);
+      const wikiUrl = q ? safeUrl(q.wiki) : "";
+      const digest = mapQuestDigest(qg, q);
+      const seenTags = new Set();
+      const mergedTags = [];
+      for (const g of qg.groups) {
+        for (const t of buildLegendHonestyTags(g.pins, g.pin)) {
+          if (!seenTags.has(t)) {
+            seenTags.add(t);
+            mergedTags.push(t);
+          }
+        }
+      }
+      const questSel = qg.groups.some(({ key }) => key === mapSelectedPinKey) ? " is-selected" : "";
+      const firstKey = qg.groups.length ? qg.groups[0].key : "";
+      const body = collapsed ? "" : `<button type="button" class="legend-target-row${questSel}" data-pin-key="${esc(firstKey)}" data-pin-keys="${esc(qg.groups.map((g) => g.key).join(","))}" title="Show this quest's pins on the map">
+          <span class="legend-target-body">
+            ${digest ? `<span class="legend-digest">${esc(digest)}</span>` : ""}
+            ${mergedTags.length ? `<span class="legend-tag-row">${mergedTags.join("")}</span>` : ""}
           </span>
+          <span class="legend-target-hint" aria-hidden="true">◎ pins</span>
         </button>`;
-      }).join("");
       return `<div class="legend-quest-group${isHl ? " is-hl" : ""}">
         <div class="legend-quest-head">
           <button type="button" class="legend-quest-toggle" data-quest-collapse="${esc(collapseKey)}" aria-expanded="${collapsed ? "false" : "true"}">
@@ -6722,20 +6871,31 @@ function renderMapsLegend(data) {
           <span class="legend-quest-meta">
             ${levChip}
             <span class="legend-trader">${esc(qg.trader)}</span>
+            ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
             ${planControlFor(qg.qid)}
           </span>
         </div>
         <div class="legend-pin-chips">${chips}</div>
-        ${rows}
+        ${body}
       </div>`;
     }).join("");
   }
 
   const unpinnedBody = unpinned.length
     ? unpinned.map((u) => {
-        const objs = Array.isArray(u.objectives) && u.objectives.length
-          ? `<ul class="legend-obj-list">${u.objectives.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
-          : "";
+        // v2.28: text-only rows get the same digest treatment as
+        // pinned ones — the structured digest when the snapshot quest
+        // is known, else the shortened first objective.
+        const uq = snapshotQuestFor(String(u.quest_id || ""));
+        let digest = uq ? questDigest(uq) : "";
+        if (!digest && Array.isArray(u.objectives)) {
+          const first = u.objectives.find((t) => String(t || "").trim());
+          if (first) {
+            const t = String(first).trim();
+            digest = t.length > 90 ? `${t.slice(0, 90).trimEnd()}…` : t;
+          }
+        }
+        const wikiUrl = uq ? safeUrl(uq.wiki) : "";
         const noteHtml = u.note ? `<div class="legend-note">${esc(u.note)}</div>` : "";
         const multiTag = u.multi_map ? `<span class="legend-multi-tag">Multi-map</span>` : "";
         const levChip = typeof u.leverage === "number"
@@ -6744,13 +6904,13 @@ function renderMapsLegend(data) {
         return `<div class="legend-unpinned-row">
           <span class="legend-pin-top">
             <span class="legend-quest-name">${esc(u.quest_name || "")}</span>
-            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(u.trader || "")}</span>${planControlFor(String(u.quest_id || ""))}</span>
+            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(u.trader || "")}</span>${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}${planControlFor(String(u.quest_id || ""))}</span>
           </span>
           <span class="legend-tag-row">
             <span class="legend-reason-tag">${esc(u.reason_label || "No zone position data")}</span>
             ${multiTag}
           </span>
-          ${objs}
+          ${digest ? `<div class="legend-digest">${esc(digest)}</div>` : ""}
           ${noteHtml}
         </div>`;
       }).join("")
@@ -6758,29 +6918,59 @@ function renderMapsLegend(data) {
 
   let extractsSection = "";
   if (mapShowExtracts) {
+    // v2.28: extracts are presented by their curated Season 2 class —
+    // a type legend with per-type counts, color-coded rows, and the
+    // curation's recorded requirements as quiet tags (full detail +
+    // source in the tooltip). Nothing renders that the curation
+    // doesn't carry.
+    const typeCounts = new Map();
+    for (const ext of extracts) {
+      const t = extractTypeOf(ext);
+      typeCounts.set(t, (typeCounts.get(t) || 0) + 1);
+    }
+    const typeLegend = EXTRACT_TYPE_ORDER.filter((t) => typeCounts.has(t))
+      .map((t) => `<span class="legend-type-pill ext-${t}" title="${esc(EXTRACT_TYPES[t].note)}">${esc(EXTRACT_TYPES[t].label)} <span class="num">${typeCounts.get(t)}</span></span>`)
+      .join("");
     const extRows = extracts.length
       ? extracts.map((ext) => {
           const id = String(ext.id || ext.name || "");
           const sel = id === mapSelectedExtractId ? " is-selected" : "";
-          const faction = String(ext.faction || "shared").toUpperCase();
+          const type = extractTypeOf(ext);
           const conds = Array.isArray(ext.conditions) && ext.conditions.length
             ? `<div class="legend-extract-conds">${esc(ext.conditions.join(" · "))}</div>`
             : "";
+          const reqTags = Array.isArray(ext.requirements) && ext.requirements.length
+            ? `<span class="legend-req-tags">${ext.requirements.map((r) => {
+                const inferred = String(r?.confidence || "") === "category-inference";
+                const title = `${String(r?.detail || "")}${r?.source ? ` — ${String(r.source)}` : ""}`;
+                return `<span class="legend-req-tag${inferred ? " is-inferred" : ""}" title="${esc(title)}">${esc(String(r?.detail || ""))}</span>`;
+              }).join("")}</span>`
+            : "";
           return `<button type="button" class="legend-extract-row${sel}" data-extract-id="${esc(id)}">
-            <span class="legend-extract-diamond" aria-hidden="true"></span>
+            <span class="legend-extract-diamond ext-${esc(type)}" aria-hidden="true"></span>
             <span class="legend-extract-body">
               <div class="legend-extract-name">${esc(ext.name || "Extract")}</div>
               ${conds}
+              ${reqTags}
             </span>
-            <span class="legend-faction-pill">${esc(faction)}</span>
+            <span class="legend-type-pill ext-${esc(type)}" title="${esc(EXTRACT_TYPES[type].note)}">${esc(EXTRACT_TYPES[type].label)}</span>
           </button>`;
         }).join("")
       : `<div class="legend-empty">No extracts available for this map.</div>`;
+    const seasonalNote = data?.metadata?.seasonal_rules_note
+      ? `<div class="legend-extract-note">${esc(String(data.metadata.seasonal_rules_note))}</div>`
+      : "";
+    const friendsNote = typeCounts.has("scav")
+      ? `<div class="legend-extract-note">${esc(FRIENDS_EXTRACT_NOTE)}</div>`
+      : "";
     extractsSection = `<section class="legend-section">
       <div class="legend-head is-extract">
         <span>Extracts</span>
         <span class="num">${extracts.length}</span>
       </div>
+      ${typeLegend ? `<div class="legend-type-legend">${typeLegend}</div>` : ""}
+      ${seasonalNote}
+      ${friendsNote}
       ${extRows}
     </section>`;
   }
@@ -6801,6 +6991,7 @@ function renderMapsLegend(data) {
         <span class="num">${mapShowQuests ? questGroups.length : 0}</span>
       </div>
       ${possibleKeyHtml}
+      ${mapShowQuests && pinGroups.length ? `<div class="legend-hint">Select a quest — or its pin numbers — to highlight its pins on the map.</div>` : ""}
       ${pinsBody}
     </section>
     <section class="legend-section">
@@ -6814,7 +7005,7 @@ function renderMapsLegend(data) {
     ${extractsSection}
     ${metaParts.length ? `<div class="legend-meta-foot">${esc(metaParts.join(" · "))}</div>` : ""}`;
 
-  el.querySelectorAll(".legend-pin-row").forEach((btn) => {
+  el.querySelectorAll(".legend-target-row").forEach((btn) => {
     btn.addEventListener("click", () => {
       selectMapPin(btn.dataset.pinKey, { scrollLegend: false, centerMap: true, toggle: false, cycleZone: true });
     });
@@ -6864,6 +7055,8 @@ function renderMapsContent(data) {
   if (!data) {
     if (titleEl) titleEl.textContent = mapSelectedId ? mapSelectedId.replace(/-/g, " ") : "Maps";
     if (metaEl) metaEl.textContent = "";
+    $("#map-attribution")?.classList.add("hidden");
+    $("#map-artwork-controls")?.classList.add("hidden");
     mapSvgWantedUrl = "";
     hideInlineMapSvg();
     mapUseImgFallback = false;
@@ -6884,6 +7077,10 @@ function renderMapsContent(data) {
   const mapName = String(info.name || mapSelectedId || "Map");
   if (headEl) headEl.setAttribute("style", mapAccentStyle(mapName));
   if (titleEl) titleEl.textContent = mapName;
+  // v2.28: CC BY-NC-SA 4.0 attribution for the map artwork — visible
+  // whenever a map is on screen, tucked in the viewport corner.
+  $("#map-attribution")?.classList.remove("hidden");
+  renderMapArtworkControls();
 
   const visPins = visibleMapPins(data);
   const visGroups = groupMapPinsByLegend(visPins);

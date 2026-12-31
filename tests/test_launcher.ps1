@@ -147,14 +147,14 @@ try {
     $proc1 = Start-Process -FilePath $exe -ArgumentList @('serve', '--config', (Quote-Arg $cfgPath), '--port', "$port", '--data-dir', (Quote-Arg $dataDir), '--logs-dir', (Quote-Arg $logsDir)) -PassThru -WindowStyle Hidden
     $settings = Wait-ServerReady -port $port -proc $proc1
     Assert-True ($settings.port -eq $port) "GET /api/settings port mismatch: $($settings.port) != $port"
-    Assert-True ($settings.maps_extracts_default -eq $false) 'maps_extracts_default should default to false'
+    Assert-True ($settings.maps_extracts_default -eq $true) 'maps_extracts_default should default to true (v2.28)'
     Assert-True ($settings.PSObject.Properties.Name -contains 'start_with_windows') 'missing start_with_windows'
     Assert-True ($settings.PSObject.Properties.Name -contains 'capture_enabled') 'missing capture_enabled'
 
     $snap = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/snapshot" -TimeoutSec 5
     Assert-True ($null -ne $snap.settings) 'snapshot missing settings object'
     Assert-True ($snap.settings.port -eq $port) 'snapshot.settings.port mismatch'
-    Assert-True ($snap.settings.maps_extracts_default -eq $false) 'snapshot.settings.maps_extracts_default mismatch'
+    Assert-True ($snap.settings.maps_extracts_default -eq $true) 'snapshot.settings.maps_extracts_default mismatch (v2.28 default)'
     Assert-True ($null -ne $snap.logs) 'snapshot missing logs object'
 
     $patched = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/settings" -Method Patch -ContentType 'application/json' -Body '{"maps_extracts_default":true}' -TimeoutSec 5

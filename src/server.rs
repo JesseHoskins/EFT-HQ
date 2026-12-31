@@ -364,7 +364,11 @@ fn save_maps_show_all(config_path: &Path, cfg: &Config, value: Value) -> Result<
 }
 
 fn read_maps_extracts_default(config_path: &Path) -> bool {
-    read_maps_bool_default(config_path, "maps_extracts_default", false)
+    // v2.28: the Extracts layer defaults ON for fresh settings (it
+    // shipped default-off through v2.27 and read as a bug — extracts
+    // are core map information). A value already stored in config.json
+    // still wins; only the no-value fallback changed.
+    read_maps_bool_default(config_path, "maps_extracts_default", true)
 }
 
 fn save_maps_extracts_default(
@@ -1388,19 +1392,20 @@ mod tests {
             utc_offset_minutes: Some(-300),
         };
 
-        assert!(!read_maps_extracts_default(&cfg_path));
-        save_maps_extracts_default(&cfg_path, &cfg, true).unwrap();
+        // v2.28: fresh config (no stored value) defaults ON.
         assert!(read_maps_extracts_default(&cfg_path));
+        save_maps_extracts_default(&cfg_path, &cfg, false).unwrap();
+        assert!(!read_maps_extracts_default(&cfg_path));
 
         let saved: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
         assert_eq!(saved.get("port").and_then(|v| v.as_u64()), Some(47812));
         assert_eq!(saved.get("utc_offset_minutes").and_then(|v| v.as_i64()), Some(-300));
         assert_eq!(
             saved.get("maps_extracts_default").and_then(|v| v.as_bool()),
-            Some(true)
+            Some(false)
         );
 
-        // Preserve unrelated existing fields when toggling back off.
+        // Preserve unrelated existing fields when toggling back on.
         let mut with_extra = saved.as_object().unwrap().clone();
         with_extra.insert("logs_dir".to_string(), json!(r"D:\Tarkov\Logs"));
         with_extra.insert("logs_prompted".to_string(), json!(true));
@@ -1410,14 +1415,14 @@ mod tests {
         )
         .unwrap();
 
-        save_maps_extracts_default(&cfg_path, &cfg, false).unwrap();
-        assert!(!read_maps_extracts_default(&cfg_path));
+        save_maps_extracts_default(&cfg_path, &cfg, true).unwrap();
+        assert!(read_maps_extracts_default(&cfg_path));
         let after: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
         assert_eq!(after.get("logs_dir").and_then(|v| v.as_str()), Some(r"D:\Tarkov\Logs"));
         assert_eq!(after.get("logs_prompted").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(
             after.get("maps_extracts_default").and_then(|v| v.as_bool()),
-            Some(false)
+            Some(true)
         );
 
         let _ = std::fs::remove_dir_all(&dir);

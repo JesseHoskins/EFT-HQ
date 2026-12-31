@@ -1333,6 +1333,7 @@ impl Meta {
 // ---------- maps-meta.json (per-map quest view) ----------
 
 const EMBEDDED_MAPS_META: &[u8] = include_bytes!("../data/maps-meta.json");
+const EMBEDDED_SEASON_OVERRIDES: &[u8] = include_bytes!("../data/season_overrides.json");
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct MapLabel {
@@ -1351,6 +1352,74 @@ pub struct MapExtract {
     pub y: f64,
     #[serde(default)]
     pub conditions: Vec<String>,
+}
+
+/// v2.28: one curated label addition (audit-driven POI labels the
+/// upstream label data does not carry). Ships in season_overrides.json
+/// under `map_label_additions`, which no fetcher ever writes, so
+/// fetch_maps.py regenerating maps-meta.json cannot erase them; the
+/// join happens in build_map_view and never moves a shipped label.
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapLabelAddition {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// v2.28: one recorded requirement on a curated extract class entry —
+/// carried verbatim from the Phase 0 classification draft (kind, prose
+/// detail, confidence, source). Nothing is displayed that is not here.
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct ExtractRequirement {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// v2.28: the curated Season 2 class of one maps-meta extract
+/// (PMC / Scav / Shared / Co-op / UNTAR), from the Phase 0 draft.
+/// A list per map, not an id-keyed object: maps-meta itself carries
+/// Factory "Gate 3" twice under one id (a pmc and a scav entry), and
+/// the join matches on (id, faction) so both keep their own class.
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct ExtractClass {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub faction: String,
+    #[serde(rename = "type", default)]
+    pub class: String,
+    #[serde(default)]
+    pub requirements: Vec<ExtractRequirement>,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct ExtractClassMap {
+    #[serde(default)]
+    pub seasonal_rules_note: Option<String>,
+    #[serde(default)]
+    pub extracts: Vec<ExtractClass>,
+}
+
+/// The two v2.28 curated keys of season_overrides.json, parsed
+/// separately from OverridesFile so the quest-side loader is untouched.
+#[derive(Deserialize, Default, Clone, Debug)]
+struct MapCuratedFile {
+    #[serde(default)]
+    extract_classes: BTreeMap<String, ExtractClassMap>,
+    #[serde(default)]
+    map_label_additions: BTreeMap<String, Vec<MapLabelAddition>>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -1429,6 +1498,13 @@ pub struct MapsMeta {
     pub fetched_utc: Option<String>,
     #[serde(default)]
     pub maps: BTreeMap<String, MapMeta>,
+    /// v2.28 curated layers from season_overrides.json (never part of
+    /// maps-meta.json, so parse_json leaves them empty; load() and
+    /// load_from_file() attach them).
+    #[serde(skip)]
+    pub extract_classes: BTreeMap<String, ExtractClassMap>,
+    #[serde(skip)]
+    pub label_additions: BTreeMap<String, Vec<MapLabelAddition>>,
 }
 
 impl MapsMeta {
@@ -1437,24 +1513,62 @@ impl MapsMeta {
     }
 
     pub fn load_from_file(path: &Path) -> MapsMeta {
-        std::fs::read(path)
+        let mut m = std::fs::read(path)
             .ok()
             .and_then(|b| Self::parse_json(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        m.attach_curated(None);
+        m
+    }
+
+    /// v2.28: attach the curated season_overrides layers (extract
+    /// classes + label additions). A data_dir copy wins over the
+    /// bundled file, mirroring the maps-meta disk-first doctrine.
+    fn attach_curated(&mut self, data_dir: Option<&Path>) {
+        let bytes = data_dir
+            .and_then(|d| std::fs::read(d.join("season_overrides.json")).ok())
+            .unwrap_or_else(|| EMBEDDED_SEASON_OVERRIDES.to_vec());
+        if let Ok(curated) = serde_json::from_slice::<MapCuratedFile>(&bytes) {
+            self.extract_classes = curated.extract_classes;
+            self.label_additions = curated.map_label_additions;
+        }
+    }
+
+    /// The curated class of one extract on one map, matched on
+    /// (extract id, dataset faction); a lone id match wins when the
+    /// map carries the id only once. Curated wins over the raw
+    /// dataset faction wherever an entry exists.
+    fn extract_class(&self, map_id: &str, extract: &MapExtract) -> Option<&ExtractClass> {
+        let class_map = self.extract_classes.get(map_id)?;
+        let mut by_id: Option<&ExtractClass> = None;
+        for c in &class_map.extracts {
+            if c.id == extract.id {
+                if c.faction.eq_ignore_ascii_case(&extract.faction) {
+                    return Some(c);
+                }
+                if by_id.is_none() {
+                    by_id = Some(c);
+                }
+            }
+        }
+        by_id
     }
 
     /// Prefer runtime `data_dir/maps-meta.json` so refreshed tarkov.dev data
     /// takes effect with zero rebuild; fall back to the bundled snapshot.
     pub fn load(data_dir: &Path) -> MapsMeta {
         let disk = data_dir.join("maps-meta.json");
+        let mut m = None;
         if let Ok(b) = std::fs::read(&disk) {
-            if let Ok(m) = Self::parse_json(&b) {
-                if !m.maps.is_empty() {
-                    return m;
+            if let Ok(parsed) = Self::parse_json(&b) {
+                if !parsed.maps.is_empty() {
+                    m = Some(parsed);
                 }
             }
         }
-        Self::parse_json(EMBEDDED_MAPS_META).unwrap_or_default()
+        let mut m = m.unwrap_or_else(|| Self::parse_json(EMBEDDED_MAPS_META).unwrap_or_default());
+        m.attach_curated(Some(data_dir));
+        m
     }
 
     fn find_map(&self, map_id: &str) -> Option<&MapMeta> {
@@ -1945,14 +2059,38 @@ impl MapsMeta {
             })
             .collect();
 
+        // v2.28: each extract carries its curated Season 2 class
+        // (extract_classes in season_overrides.json) joined on
+        // (id, faction); uncurated extracts fall back to their dataset
+        // faction as the type. Requirements ship verbatim from the
+        // curation — nothing is derived or invented here.
         let extracts_json: Vec<serde_json::Value> = map
             .extracts
             .iter()
             .map(|e| {
+                let class = self.extract_class(&map.id, e);
+                let requirements: Vec<serde_json::Value> = class
+                    .map(|c| {
+                        c.requirements
+                            .iter()
+                            .map(|r| {
+                                serde_json::json!({
+                                    "kind": r.kind,
+                                    "detail": r.detail,
+                                    "confidence": r.confidence,
+                                    "source": r.source,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 serde_json::json!({
                     "id": e.id,
                     "name": e.name,
                     "faction": e.faction,
+                    "type": class.map(|c| c.class.as_str()).unwrap_or(e.faction.as_str()),
+                    "requirements": requirements,
+                    "class_source": class.map(|c| c.source.as_str()).unwrap_or(""),
                     "x": e.x.clamp(0.0, 1.0),
                     "y": e.y.clamp(0.0, 1.0),
                     "conditions": e.conditions,
@@ -1960,7 +2098,11 @@ impl MapsMeta {
             })
             .collect();
 
-        let labels_json: Vec<serde_json::Value> = map
+        // v2.28: curated label additions append after the shipped
+        // labels (never moving one); an addition whose text a shipped
+        // label already carries is skipped so a future upstream
+        // addition cannot double-print.
+        let mut labels_json: Vec<serde_json::Value> = map
             .labels
             .iter()
             .map(|l| {
@@ -1971,6 +2113,23 @@ impl MapsMeta {
                 })
             })
             .collect();
+        if let Some(additions) = self.label_additions.get(&map.id) {
+            for a in additions {
+                let dup = map
+                    .labels
+                    .iter()
+                    .any(|l| l.text.trim().eq_ignore_ascii_case(a.text.trim()));
+                if dup {
+                    continue;
+                }
+                labels_json.push(serde_json::json!({
+                    "text": a.text,
+                    "x": a.x.clamp(0.0, 1.0),
+                    "y": a.y.clamp(0.0, 1.0),
+                    "curated": true,
+                }));
+            }
+        }
 
         let pin_count = pin_json.len();
         let unpinned_count = unpinned_json.len();
@@ -2004,6 +2163,13 @@ impl MapsMeta {
                 "legend_entry_count": legend_entry_count,
                 "unpinned_quest_count": unpinned_count,
                 "extract_count": extract_count,
+                // v2.28: the curation's per-map honesty note about
+                // unpublished per-extract seasonal gates (null when
+                // the curation carries none for this map).
+                "seasonal_rules_note": self
+                    .extract_classes
+                    .get(&map.id)
+                    .and_then(|c| c.seasonal_rules_note.clone()),
             },
         }))
     }
@@ -2512,6 +2678,140 @@ mod tests {
         assert!(view["extracts"].as_array().unwrap().len() >= 15);
         assert!(view["pins"].as_array().unwrap().is_empty());
         assert!(view["unpinned"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn maps_meta_v228_extract_classes_join_with_draft_counts() {
+        // The shipped curation must reproduce the Phase 0 draft exactly:
+        // 141 extracts typed (PMC 52 / Scav 47 / Shared 18 / Co-op 9 /
+        // UNTAR 15) with 64 recorded requirements.
+        let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut total = 0usize;
+        let mut req_total = 0usize;
+        for id in [
+            "woods",
+            "interchange",
+            "customs",
+            "factory",
+            "ground-zero",
+            "lighthouse",
+            "reserve",
+            "shoreline",
+            "streets-of-tarkov",
+        ] {
+            let view = maps
+                .build_map_view(id, &serde_json::json!({ "quests": [] }))
+                .unwrap();
+            for e in view["extracts"].as_array().unwrap() {
+                let t = e["type"].as_str().unwrap();
+                assert!(
+                    matches!(t, "pmc" | "scav" | "shared" | "co-op" | "untar"),
+                    "{id}: unexpected extract type {t}"
+                );
+                *counts.entry(t.to_string()).or_default() += 1;
+                total += 1;
+                req_total += e["requirements"].as_array().unwrap().len();
+            }
+        }
+        assert_eq!(total, 141);
+        assert_eq!(counts.get("pmc"), Some(&52));
+        assert_eq!(counts.get("scav"), Some(&47));
+        assert_eq!(counts.get("shared"), Some(&18));
+        assert_eq!(counts.get("co-op"), Some(&9));
+        assert_eq!(counts.get("untar"), Some(&15));
+        assert_eq!(req_total, 64);
+
+        // Factory Gate 3 ships twice under one id: the (id, faction)
+        // join must keep the pmc entry pmc and the scav entry scav.
+        let factory = maps
+            .build_map_view("factory", &serde_json::json!({ "quests": [] }))
+            .unwrap();
+        let gate3: Vec<&serde_json::Value> = factory["extracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == "Gate 3")
+            .collect();
+        assert_eq!(gate3.len(), 2);
+        assert!(gate3.iter().any(|e| e["faction"] == "pmc" && e["type"] == "pmc"));
+        assert!(gate3.iter().any(|e| e["faction"] == "scav" && e["type"] == "scav"));
+
+        // UNTAR stays category-level honest: the standing requirement
+        // is present and marked category-inference.
+        let woods = maps
+            .build_map_view("woods", &serde_json::json!({ "quests": [] }))
+            .unwrap();
+        let un_bridge = woods["extracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "UN Bridge V-Ex")
+            .unwrap();
+        assert_eq!(un_bridge["type"], "untar");
+        assert!(un_bridge["requirements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["confidence"] == "category-inference"));
+
+        // A wiki-verified requirement from the draft survives verbatim.
+        let reserve = maps
+            .build_map_view("reserve", &serde_json::json!({ "quests": [] }))
+            .unwrap();
+        let cliff = reserve["extracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "Cliff Descent")
+            .unwrap();
+        assert!(cliff["requirements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["detail"].as_str().unwrap().contains("Red Rebel")));
+        assert!(woods["metadata"]["seasonal_rules_note"]
+            .as_str()
+            .unwrap()
+            .contains("NOT published"));
+    }
+
+    #[test]
+    fn maps_meta_v228_label_additions_append_without_moving_shipped() {
+        let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
+        let woods = maps
+            .build_map_view("woods", &serde_json::json!({ "quests": [] }))
+            .unwrap();
+        let labels = woods["labels"].as_array().unwrap();
+        let shipped = maps.maps.get("woods").unwrap().labels.len();
+        assert_eq!(labels.len(), shipped + 2);
+        // Shipped labels keep their exact order and positions.
+        for (i, l) in maps.maps.get("woods").unwrap().labels.iter().enumerate() {
+            assert_eq!(labels[i]["text"], l.text);
+            assert_eq!(labels[i]["x"].as_f64().unwrap(), l.x.clamp(0.0, 1.0));
+            assert_eq!(labels[i]["y"].as_f64().unwrap(), l.y.clamp(0.0, 1.0));
+        }
+        let added: Vec<&str> = labels[shipped..]
+            .iter()
+            .map(|l| l["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(added, vec!["Shatun's Hideout", "Old House"]);
+        assert!(labels[shipped..]
+            .iter()
+            .all(|l| l["curated"] == serde_json::json!(true)));
+
+        let streets = maps
+            .build_map_view("streets-of-tarkov", &serde_json::json!({ "quests": [] }))
+            .unwrap();
+        let texts: Vec<&str> = streets["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["text"].as_str().unwrap())
+            .collect();
+        for want in ["MVD Academy", "Chekannaya 15", "Stylobate"] {
+            assert!(texts.contains(&want), "streets missing label {want}");
+        }
     }
 
     #[test]

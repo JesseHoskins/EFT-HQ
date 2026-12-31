@@ -2610,11 +2610,21 @@ th {
 
 .maps-switcher {
   display: flex;
-  flex-wrap: wrap;
+  /* v2.28: pills carry Dispatch's three numbers now (ready · LEV ·
+     +unlocks) — one row, horizontally scrollable, so the top bar
+     never grows taller and the canvas keeps its footprint. */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 6px;
 }
 
+.maps-switcher::-webkit-scrollbar {
+  display: none;
+}
+
 .map-pill {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -3072,13 +3082,21 @@ th {
   transform: translate(-50%, -50%) scale(1.22);
 }
 
+/* v2.28: extract type colors — one hue per curated Season 2 class,
+   shared by the canvas pins, the rail diamonds, and the type pills. */
+.ext-pmc { --ext-color: #68b27f; }
+.ext-scav { --ext-color: #e08a3c; }
+.ext-shared { --ext-color: #8fa3bf; }
+.ext-co-op { --ext-color: #b07fe0; }
+.ext-untar { --ext-color: #4fa3e3; }
+
 .map-extract {
   position: absolute;
   width: 14px;
   height: 14px;
   padding: 0;
   border-radius: 2px;
-  border: 2px solid var(--sell);
+  border: 2px solid var(--ext-color, var(--sell));
   background: rgba(10, 11, 13, 0.92);
   pointer-events: auto;
   cursor: pointer;
@@ -3091,7 +3109,7 @@ th {
   content: "";
   position: absolute;
   inset: 3px;
-  background: var(--sell);
+  background: var(--ext-color, var(--sell));
   border-radius: 1px;
   opacity: 0.85;
 }
@@ -3109,9 +3127,74 @@ th {
   box-shadow: 0 0 0 3px rgba(104, 178, 127, 0.42), 0 2px 8px rgba(0, 0, 0, 0.92);
 }
 
-.map-extract.faction-scav {
-  border-style: solid;
-  background: rgba(20, 32, 24, 0.92);
+/* v2.28: CC BY-NC-SA 4.0 credit for the tarkov.dev SVG map artwork —
+   viewport corner, always visible while a map is shown. */
+.map-attribution {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  z-index: 25;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: rgba(13, 14, 17, 0.78);
+  border: 1px solid var(--line-soft);
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.5;
+  pointer-events: auto;
+}
+
+.map-attribution a {
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* v2.28: artwork-group controls (Factory floors / Reserve Bunkers) —
+   a viewport-corner overlay so the toolbar never grows. */
+.map-artwork-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  background: rgba(13, 14, 17, 0.82);
+  border: 1px solid var(--line-soft);
+}
+
+.map-artwork-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--faint);
+  padding: 0 4px 0 6px;
+}
+
+.map-artwork-btn {
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.map-artwork-btn:hover {
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.map-artwork-btn.on {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  color: var(--text);
 }
 
 .map-empty-state {
@@ -3591,7 +3674,7 @@ th {
   margin-top: 4px;
   margin-left: 2px;
   transform: rotate(45deg);
-  border: 1.5px solid var(--sell);
+  border: 1.5px solid var(--ext-color, var(--sell));
   background: var(--bg);
 }
 
@@ -3612,17 +3695,113 @@ th {
   color: var(--muted);
 }
 
-.legend-faction-pill {
+/* v2.28: extract type pill (rail rows + type legend) — colored by the
+   same --ext-color as the canvas pins. */
+.legend-type-pill {
   font-family: var(--mono);
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   padding: 1px 5px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--sell-border);
-  color: var(--sell);
-  background: var(--sell-soft);
+  border: 1px solid var(--ext-color, var(--sell));
+  color: var(--ext-color, var(--sell));
+  background: color-mix(in srgb, var(--ext-color, var(--sell)) 10%, transparent);
   white-space: nowrap;
+}
+
+.legend-type-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 14px 2px 11px;
+}
+
+/* v2.28: the curation's recorded requirements as quiet tags — the
+   full detail + source rides in the tooltip; category-inference
+   entries (class rules, e.g. UNTAR standing) get a dashed border so
+   they never read as per-extract published fact. */
+.legend-req-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.legend-req-tag {
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0 5px;
+  max-width: 250px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.legend-req-tag.is-inferred {
+  border-style: dashed;
+  color: var(--faint);
+}
+
+.legend-extract-note {
+  padding: 5px 14px 1px 11px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+/* v2.28: rail quest digest — Dispatch's one-line structured summary,
+   allowed to wrap inside the rail. */
+.legend-digest {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.38;
+  overflow-wrap: break-word;
+}
+
+.legend-unpinned-row .legend-digest {
+  margin-top: 3px;
+}
+
+/* v2.28: the quest's click-to-target row (replaces the per-objective
+   prose rows): the whole digest surface selects/cycles its pins. */
+.legend-target-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 9px;
+  align-items: start;
+  width: 100%;
+  padding: 7px 14px 8px 29px;
+  text-align: left;
+  border-bottom: 1px solid var(--line-soft);
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.legend-target-row:hover {
+  background: var(--surf-2);
+}
+
+.legend-target-row.is-selected {
+  background: var(--amber-soft);
+  border-left-color: var(--amber);
+}
+
+.legend-target-hint {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--faint);
+  white-space: nowrap;
+  padding-top: 2px;
+}
+
+.legend-target-row.is-selected .legend-target-hint {
+  color: var(--amber);
 }
 
 .legend-meta-foot {
