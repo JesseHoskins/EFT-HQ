@@ -348,6 +348,21 @@ fn save_raid_stack(config_path: &Path, cfg: &Config, value: Value) -> Result<(),
     save_config_value(config_path, cfg, "raid_stack", value)
 }
 
+/// maps_show_all: { "<map name>": true, ... } — the Maps view's
+/// per-map scope choice (v2.26). Absent/false = run-plan scope
+/// (Dispatch's Top 3 + stacked); true = the full map slate. Same
+/// value-typed store as raid_stack.
+fn read_maps_show_all(config_path: &Path) -> Value {
+    match read_config_value(config_path, "maps_show_all") {
+        Some(v @ Value::Object(_)) => v,
+        _ => json!({}),
+    }
+}
+
+fn save_maps_show_all(config_path: &Path, cfg: &Config, value: Value) -> Result<(), String> {
+    save_config_value(config_path, cfg, "maps_show_all", value)
+}
+
 fn read_maps_extracts_default(config_path: &Path) -> bool {
     read_maps_bool_default(config_path, "maps_extracts_default", false)
 }
@@ -397,6 +412,7 @@ fn build_settings_json(cfg: &Config, runtime: &LogsRuntime, capture: &CaptureCon
         "maps_quests_default": read_maps_quests_default(&runtime.config_path),
         "maps_bring_open": read_maps_bring_open(&runtime.config_path),
         "raid_stack": read_raid_stack(&runtime.config_path),
+        "maps_show_all": read_maps_show_all(&runtime.config_path),
         "port": cfg.port,
     })
 }
@@ -1139,6 +1155,29 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                             continue;
                         }
                     };
+                    // v2.26: maps_show_all must be an object mapping map
+                    // names to booleans (the Maps per-map scope choice).
+                    let maps_show_all_opt = match obj.get("maps_show_all") {
+                        None => None,
+                        Some(v @ Value::Object(m)) => {
+                            if m.values().all(|x| x.is_boolean()) {
+                                Some(v.clone())
+                            } else {
+                                let _ = req.respond(json_response(
+                                    400,
+                                    &json!({ "error": "maps_show_all must map map names to booleans" }),
+                                ));
+                                continue;
+                            }
+                        }
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "maps_show_all must be an object" }),
+                            ));
+                            continue;
+                        }
+                    };
                     if let Some(enabled) = autostart_opt {
                         if let Err(e) = crate::tray::set_autostart_enabled(enabled) {
                             let status = if cfg!(windows) { 500 } else { 501 };
@@ -1189,6 +1228,19 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                         let save_res = {
                             let _cfg_guard = runtime.config_lock.lock();
                             save_raid_stack(&runtime.config_path, &cfg, stack)
+                        };
+                        if let Err(e) = save_res {
+                            let _ = req.respond(json_response(
+                                500,
+                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(show_all) = maps_show_all_opt {
+                        let save_res = {
+                            let _cfg_guard = runtime.config_lock.lock();
+                            save_maps_show_all(&runtime.config_path, &cfg, show_all)
                         };
                         if let Err(e) = save_res {
                             let _ = req.respond(json_response(
@@ -1398,6 +1450,46 @@ mod tests {
             Some(false)
         );
         assert!(saved.get("items_watch_open").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v226_maps_show_all_persists_per_map() {
+        let cfg_path = temp_config_path("showall");
+        let dir = cfg_path.parent().unwrap().to_path_buf();
+        let cfg = Config {
+            logs_dir: Some(PathBuf::from(r"C:\Games\EFT\Logs")),
+            data_dir: dir.join("data"),
+            port: 47812,
+            utc_offset_minutes: Some(-300),
+        };
+
+        // Fresh state: no stored scope choices — every map defaults
+        // to run-plan scope.
+        assert_eq!(read_maps_show_all(&cfg_path), json!({}));
+
+        save_maps_show_all(&cfg_path, &cfg, json!({ "Woods": true })).unwrap();
+        assert_eq!(read_maps_show_all(&cfg_path), json!({ "Woods": true }));
+
+        // Saving the key preserves the seed fields and sibling keys.
+        let saved: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
+        assert_eq!(saved.get("port").and_then(|v| v.as_u64()), Some(47812));
+        assert_eq!(
+            saved.get("maps_show_all").and_then(|v| v.get("Woods")).and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        save_raid_stack(&cfg_path, &cfg, json!({ "Woods": ["q1"] })).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            after.get("maps_show_all").and_then(|v| v.get("Woods")).and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            after.get("raid_stack").and_then(|v| v.get("Woods")).and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(1)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

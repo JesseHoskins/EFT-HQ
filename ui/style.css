@@ -878,6 +878,24 @@ summary:focus-visible {
 .open-map-btn:hover {
   background: var(--amber-soft);
 }
+
+/* v2.26: the Dispatch → Maps handoff — filled, so it reads as the
+   primary action next to the quiet Open on Map link. */
+.setup-run-btn {
+  font-size: 12px;
+  font-weight: 700;
+  color: #14100a;
+  background: var(--amber);
+  border: 1px solid var(--amber);
+  border-radius: 999px;
+  padding: 3px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.setup-run-btn:hover {
+  filter: brightness(1.08);
+}
 .watch-list {
   display: flex;
   flex-wrap: wrap;
@@ -3341,6 +3359,32 @@ th {
 
 .legend-lev-chip.is-hl {
   color: var(--amber);
+}
+
+/* v2.26: run-plan markers in the Maps rail — Top-3 tag and the
+   per-quest +Raid toggle (sized down from the Dispatch row one). */
+.legend-plan-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border, var(--line));
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.legend-raid-toggle {
+  font-size: 10.5px;
+  padding: 2px 8px;
+}
+
+.maps-scope-note {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 5px;
+  line-height: 1.35;
 }
 
 .legend-pin-chips {

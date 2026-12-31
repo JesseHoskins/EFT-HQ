@@ -315,6 +315,12 @@ const packedItems = new Set();
 // settings (raid_stack), written back through PATCH /api/settings.
 const raidStack = new Map();
 let raidStackApplied = false;
+// v2.26: the Maps view's per-map scope choice — Map<map name, true>
+// for maps flipped to the full slate; absent = run-plan scope.
+// Seeded once from settings (maps_show_all), written back through
+// PATCH /api/settings, same discipline as raid_stack.
+const mapsShowAll = new Map();
+let mapsShowAllApplied = false;
 const pendingKeys = new Set();
 const pendingMappingKeys = new Set();
 const pendingRepTraders = new Set();
@@ -3899,10 +3905,14 @@ function renderStackableRow(q, mapName, conflictLabel) {
   </div>`;
 }
 
-function renderRaidBrief(mapEntry) {
+// v2.26: ONE split of a map's runnable quests into the Dispatch
+// brief's bands — High-Leverage Top-3, stackable/special
+// opportunistic, and the +Raid-stacked subset — shared by the
+// Dispatch brief itself and the Maps run-plan scope, so the two
+// pages can never disagree about what the plan is.
+function dispatchBriefSplit(mapEntry) {
   const runnableNoTurnIn = mapEntry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q));
   const activeRun = runnableNoTurnIn.filter((q) => !isPassiveQuest(q));
-  const passiveRun = runnableNoTurnIn.filter((q) => isPassiveQuest(q));
   const sortedActive = [...activeRun].sort(compareLeverage);
   const leverage = sortedActive.slice(0, 3);
   const leverageKeys = new Set(leverage.map((q) => q.key));
@@ -3912,6 +3922,42 @@ function renderRaidBrief(mapEntry) {
   // or a kit conflict (transit from another map, night-only, kit).
   const stackable = opportunistic.filter((q) => !questConflict(q, mapEntry.map));
   const special = opportunistic.filter((q) => questConflict(q, mapEntry.map));
+  const stackedQs = stackable.filter((q) => isStacked(mapEntry.map, q));
+  const topKeys = new Set();
+  for (const q of leverage) {
+    topKeys.add(q.key);
+    if (q.id) topKeys.add(q.id);
+  }
+  return { runnableNoTurnIn, leverage, leverageKeys, opportunistic, stackable, special, stackedQs, topKeys };
+}
+
+// v2.26: the run plan for a map — the Dispatch brief's Top-3 plus
+// the quests stacked into BRING — resolved to the quest list and
+// the key/id set the Maps pins carry (pin.quest_id matches either,
+// the mapHighLeverageQuestKeys precedent). Derived from the SAME
+// split Dispatch renders, never a second derivation.
+function mapRunPlan(mapName) {
+  const entry = computeMaps().find((m) => m.map === mapName) || null;
+  if (!entry) {
+    return { entry: null, top: [], stacked: [], quests: [], keys: new Set(), topKeys: new Set() };
+  }
+  const split = dispatchBriefSplit(entry);
+  const quests = [...split.leverage, ...split.stackedQs];
+  const keys = new Set();
+  const topKeys = new Set();
+  for (const q of split.leverage) {
+    if (q.key) { keys.add(String(q.key)); topKeys.add(String(q.key)); }
+    if (q.id) { keys.add(String(q.id)); topKeys.add(String(q.id)); }
+  }
+  for (const q of split.stackedQs) {
+    if (q.key) keys.add(String(q.key));
+    if (q.id) keys.add(String(q.id));
+  }
+  return { entry, top: split.leverage, stacked: split.stackedQs, quests, keys, topKeys };
+}
+
+function renderRaidBrief(mapEntry) {
+  const { leverage, stackable, special, stackedQs, topKeys } = dispatchBriefSplit(mapEntry);
   const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const blocked = [...softBlocked, ...hardBlocked];
@@ -3937,18 +3983,13 @@ function renderRaidBrief(mapEntry) {
         ${softBlocked.length ? `<span class="alert"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
         ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
         ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="open-map-btn" data-open-map="${esc(mapEntry.map)}" title="Open this map in the Maps view">Open on Map ↗</button>`}
+        ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="setup-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Switch to Maps with this map's run plan applied — Top 3 plus your stacked quests">Set up run →</button>`}
       </div>
     </div>
   </div>`;
 
   // v2.25B: BRING defaults to the Top 3; +Raid-stacked stackable
   // quests join the same shared derivation, their chips tagged Opt.
-  const stackedQs = stackable.filter((q) => isStacked(mapEntry.map, q));
-  const topKeys = new Set();
-  for (const q of leverage) {
-    topKeys.add(q.key);
-    if (q.id) topKeys.add(q.id);
-  }
   const packHtml = renderPackStrip(mapEntry, {
     quests: [...leverage, ...stackedQs],
     topKeys,
@@ -4013,6 +4054,13 @@ function wireDispatchEvents() {
   document.querySelectorAll("#raid-brief [data-open-map]").forEach((btn) => {
     btn.addEventListener("click", () => {
       openMapByName(btn.dataset.openMap);
+    });
+  });
+
+  // v2.26: Set up run — land on Maps with this map's plan applied.
+  document.querySelectorAll("#raid-brief [data-setup-run]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setupRun(btn.dataset.setupRun);
     });
   });
 
@@ -5093,6 +5141,45 @@ function applySettingsFromSnapshot(snap) {
       }
     }
   }
+  // v2.26: same apply-once discipline for the Maps scope choice.
+  if (!mapsShowAllApplied) {
+    mapsShowAllApplied = true;
+    const sa = snap.settings.maps_show_all;
+    if (sa && typeof sa === "object" && !Array.isArray(sa)) {
+      for (const [m, on] of Object.entries(sa)) {
+        if (on === true) mapsShowAll.set(m, true);
+      }
+    }
+  }
+}
+
+function isMapShowAll(mapName) {
+  return mapsShowAll.get(mapName) === true;
+}
+
+function setMapShowAll(mapName, on) {
+  if (on) mapsShowAll.set(mapName, true);
+  else mapsShowAll.delete(mapName);
+}
+
+async function persistMapsShowAll() {
+  try {
+    const obj = {};
+    for (const [m, on] of mapsShowAll) {
+      if (on) obj[m] = true;
+    }
+    const data = await fetchSnapshot("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ maps_show_all: obj }),
+    });
+    if (data && typeof data === "object") {
+      settingsData = { ...settingsData, ...data };
+    }
+  } catch {
+    // Best-effort like raid_stack; the in-page state still holds
+    // for this session.
+  }
 }
 
 async function persistCollapsePrefs() {
@@ -5433,16 +5520,29 @@ function currentMapData() {
   return mapDataCache.get(mapSelectedId) || null;
 }
 
+// v2.26: the Maps scope for this map's data — null when the map is
+// in show-all scope (the full slate, pre-v2.26 behavior), otherwise
+// the run plan whose key set filters pins and rail rows.
+function mapScopePlan(data) {
+  const name = String(data?.map?.name || "");
+  if (!name || isMapShowAll(name)) return null;
+  return mapRunPlan(name);
+}
+
 function visibleMapPins(data) {
   if (!data || !mapShowQuests) return [];
-  const pins = Array.isArray(data.pins) ? data.pins : [];
+  let pins = Array.isArray(data.pins) ? data.pins : [];
+  const plan = mapScopePlan(data);
+  if (plan) pins = pins.filter((p) => plan.keys.has(String(p.quest_id || "")));
   if (mapTraderFilter === "all") return pins;
   return pins.filter((p) => String(p.trader || "") === mapTraderFilter);
 }
 
 function visibleMapUnpinned(data) {
   if (!data) return [];
-  const list = Array.isArray(data.unpinned) ? data.unpinned : [];
+  let list = Array.isArray(data.unpinned) ? data.unpinned : [];
+  const plan = mapScopePlan(data);
+  if (plan) list = list.filter((u) => plan.keys.has(String(u.quest_id || "")));
   if (mapTraderFilter === "all") return list;
   return list.filter((u) => String(u.trader || "") === mapTraderFilter);
 }
@@ -6017,6 +6117,33 @@ function openMapByName(name) {
   ensureMapsLoaded();
 }
 
+// v2.26: Set up run — the Dispatch → Maps handoff. The plan itself
+// is implicit (the map's Top-3 ∪ stacked, derived from raid_stack),
+// so "applying" it means: land on Maps with that map selected AND
+// its scope set to the run plan — a map the player previously left
+// in show-all scope returns to plan scope, and the choice persists.
+function setupRun(mapName) {
+  const name = normalizeQuestMapName(String(mapName || ""));
+  if (!name) return;
+  if (isMapShowAll(name)) {
+    setMapShowAll(name, false);
+    persistMapsShowAll();
+  }
+  pendingMapName = name;
+  setView("maps");
+  ensureMapsLoaded();
+  // When the maps list is already loaded, ensureMapsLoaded skips the
+  // block that consumes pendingMapName — resolve the target here.
+  const list = Array.isArray(mapsList?.maps) ? mapsList.maps : [];
+  if (mapsListLoaded && list.length) {
+    const target = list.find((m) => m.available !== false
+      && String(m.name || "").toLowerCase() === name.toLowerCase());
+    pendingMapName = "";
+    if (target && target.id !== mapSelectedId) selectMap(target.id);
+    else renderMaps();
+  }
+}
+
 function clearMapHighlight() {
   mapHighlightQuestKeys.clear();
   mapHighlightLabel = "";
@@ -6081,13 +6208,19 @@ function renderMapsSwitcher() {
 // v2.22: the collapsed BRING strip — one line: category counts plus the
 // quest scope, from the same buildPackGroups derivation as the full
 // strip, so the summary can never disagree with what expanding shows.
-function renderMapsPackSummary(entry) {
-  const groups = buildPackGroups(entry);
+// v2.26: in run-plan scope the derivation narrows to the plan quests
+// and the scope line says so ("Run plan · N quests").
+function renderMapsPackSummary(entry, plan = null) {
+  const groups = plan
+    ? buildPackGroups(entry, { quests: plan.quests, topKeys: plan.topKeys })
+    : buildPackGroups(entry);
   const questCount = (entry?.runnable || []).length;
   const parts = groups.map((g) => `<span class="num">${g.entries.length}</span> ${esc(g.label.toLowerCase())}`);
-  const scope = questCount
-    ? `for <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(entry.map)}`
-    : "";
+  const scope = plan
+    ? `Run plan · <span class="num">${plan.quests.length}</span> ${plan.quests.length === 1 ? "quest" : "quests"}`
+    : (questCount
+      ? `for <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(entry.map)}`
+      : "");
   const summary = parts.length
     ? `${parts.join(" · ")}${scope ? ` · ${scope}` : ""}`
     : (scope ? `Nothing to bring · ${scope}` : "Nothing to bring");
@@ -6117,10 +6250,21 @@ function renderMapsPack() {
     el.innerHTML = "";
     return;
   }
+  // v2.26: run-plan scope narrows BRING to the plan (Top 3 + stacked,
+  // Opt tags on stacked-only chips, exactly as Dispatch scopes it);
+  // show-all scope keeps the whole-map strip.
+  const plan = isMapShowAll(name) ? null : mapRunPlan(name);
   if (!mapsBringOpen) {
-    el.innerHTML = renderMapsPackSummary(entry);
+    el.innerHTML = renderMapsPackSummary(entry, plan);
   } else {
-    el.innerHTML = renderPackStrip(entry, { variant: "maps" });
+    el.innerHTML = plan
+      ? renderPackStrip(entry, {
+        variant: "maps",
+        quests: plan.quests,
+        topKeys: plan.topKeys,
+        scopeLabel: `Run plan · ${plan.quests.length} ${plan.quests.length === 1 ? "quest" : "quests"}`,
+      })
+      : renderPackStrip(entry, { variant: "maps" });
     el.querySelectorAll("[data-map-pack-key]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const label = btn.dataset.mapPackKey;
@@ -6159,6 +6303,20 @@ function renderMapsFilters(data) {
   const traders = Array.isArray(data?.traders) ? data.traders : [];
   const pinCount = Array.isArray(data?.pins) ? data.pins.length : 0;
   const extractCount = Array.isArray(data?.extracts) ? data.extracts.length : 0;
+  // v2.26: the scope toggle — run plan (default) vs the full slate.
+  const scopeName = String(data?.map?.name || "");
+  const scopeShowAll = isMapShowAll(scopeName);
+  const scopePlanCount = scopeName && !scopeShowAll ? mapRunPlan(scopeName).quests.length : 0;
+  const scopeGroupHtml = scopeName ? `<div class="maps-filter-group">
+      <div class="maps-filter-label">Scope</div>
+      <div class="maps-layer-toggles">
+        <button type="button" class="maps-layer-btn${scopeShowAll ? " on" : ""}" data-map-scope-toggle aria-pressed="${scopeShowAll ? "true" : "false"}" title="Show every quest on this map instead of just the run plan">
+          <span class="maps-layer-left"><span>Show all quests</span></span>
+          <span class="maps-layer-state">${scopeShowAll ? "On" : "Off"}</span>
+        </button>
+      </div>
+      <div class="maps-scope-note">${scopeShowAll ? "Full map slate" : `Run plan · <span class="num">${scopePlanCount}</span> ${scopePlanCount === 1 ? "quest" : "quests"} — Top 3 + stacked`}</div>
+    </div>` : "";
 
   const traderChipsHtml = traders.length
     ? `<button type="button" class="maps-trader-chip all-chip${mapTraderFilter === "all" ? " on" : ""}" data-map-trader="all">All</button>` +
@@ -6181,6 +6339,7 @@ function renderMapsFilters(data) {
         </button>
       </div>
     </div>
+    ${scopeGroupHtml}
     <div class="maps-filter-group">
       <div class="maps-filter-label">Trader</div>
       <div class="maps-trader-chips">${traderChipsHtml}</div>
@@ -6208,6 +6367,17 @@ function renderMapsFilters(data) {
       mapTraderFilter = mapTraderFilter === t && t !== "all" ? "all" : t;
       mapSelectedPinKey = null;
       renderMapsContent(currentMapData());
+    });
+  });
+
+  // v2.26: scope toggle — persists per map alongside raid_stack.
+  el.querySelectorAll("[data-map-scope-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!scopeName) return;
+      setMapShowAll(scopeName, !isMapShowAll(scopeName));
+      persistMapsShowAll();
+      mapSelectedPinKey = null;
+      renderMaps();
     });
   });
 }
@@ -6468,6 +6638,23 @@ function renderMapsLegend(data) {
   // header carrying its pin numbers together — no more one row per
   // objective with the quest name repeated.
   const hlSet = mapHighLeverageQuestKeys(String(data?.map?.name || ""));
+  // v2.26: rail rows carry the run-plan control — Top-3 quests are
+  // always in the plan (a tag, no toggle); every other quest gets
+  // the same +Raid/✓Raid toggle Dispatch uses, writing the same
+  // raid_stack state. Rendered in both scopes: in plan scope it
+  // drops stacked quests, in show-all scope it adds them.
+  const legendMapName = String(data?.map?.name || "");
+  const legendPlan = legendMapName ? mapRunPlan(legendMapName) : null;
+  const planControlFor = (qid) => {
+    if (!legendPlan || !qid) return "";
+    if (legendPlan.topKeys.has(qid)) {
+      return `<span class="legend-plan-tag" title="High-Leverage Top 3 — always in the run plan">Top 3 · in plan</span>`;
+    }
+    const q = (S?.quests || []).find((x) => String(x.key) === qid || String(x.id) === qid);
+    if (!q) return "";
+    const stacked = isStacked(legendMapName, q);
+    return `<button type="button" class="raid-toggle legend-raid-toggle ${stacked ? "on" : ""}" data-map-raid-toggle="${esc(qid)}" aria-pressed="${stacked ? "true" : "false"}" title="${stacked ? "Stacked into the run plan — click to remove" : "Stack this quest into the run plan"}">${stacked ? "✓ Raid" : "+ Raid"}</button>`;
+  };
   const questBuckets = new Map();
   for (const g of pinGroups) {
     const qid = String(g.pin.quest_id || g.pin.quest_name || "");
@@ -6535,6 +6722,7 @@ function renderMapsLegend(data) {
           <span class="legend-quest-meta">
             ${levChip}
             <span class="legend-trader">${esc(qg.trader)}</span>
+            ${planControlFor(qg.qid)}
           </span>
         </div>
         <div class="legend-pin-chips">${chips}</div>
@@ -6556,7 +6744,7 @@ function renderMapsLegend(data) {
         return `<div class="legend-unpinned-row">
           <span class="legend-pin-top">
             <span class="legend-quest-name">${esc(u.quest_name || "")}</span>
-            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(u.trader || "")}</span></span>
+            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(u.trader || "")}</span>${planControlFor(String(u.quest_id || ""))}</span>
           </span>
           <span class="legend-tag-row">
             <span class="legend-reason-tag">${esc(u.reason_label || "No zone position data")}</span>
@@ -6647,6 +6835,20 @@ function renderMapsLegend(data) {
   el.querySelectorAll(".legend-extract-row").forEach((btn) => {
     btn.addEventListener("click", () => {
       selectMapExtract(btn.dataset.extractId, { scrollLegend: false, centerMap: true, toggle: false });
+    });
+  });
+  // v2.26: rail +Raid/✓Raid toggles — the same raid_stack write
+  // Dispatch's toggles perform, then a full Maps re-render so pins,
+  // rail, and BRING all reflect the new plan at once.
+  el.querySelectorAll("[data-map-raid-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const qid = btn.dataset.mapRaidToggle;
+      const q = (S?.quests || []).find((x) => String(x.key) === qid || String(x.id) === qid);
+      if (!q || !legendMapName) return;
+      setStacked(legendMapName, q, !isStacked(legendMapName, q));
+      persistRaidStack();
+      renderMaps();
     });
   });
 }
