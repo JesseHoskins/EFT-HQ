@@ -131,6 +131,8 @@ def main():
     def build_quest(qid, t, t_en, src_label):
         objectives, fir_items, required_items, quest_items = [], [], [], []
         obj_meta = []  # v2.25A: structured shadow of `objectives` for milestone collapse
+        obj_struct = []  # v2.25B: structured objectives for Dispatch digests/classification
+        marker_agg = {}  # v2.25B addendum: markerItem id -> [count_sum, all_optional]
         seen_req = set()
         seen_qi = set()
         for o in t.get("objectives", []):
@@ -141,6 +143,18 @@ def main():
             fir = bool(o.get("foundInRaid"))
             its = o.get("items") or ([o["item"]] if o.get("item") else [])
             names = [item_name(x) for x in its if item_name(x)]
+            weapon_fam = None
+            # v2.25B addendum: mark objectives carry their marker in
+            # `markerItem`, NOT in items/item — it was never extracted,
+            # so marker requirements (MS2000 etc.) could be missing from
+            # BRING entirely. Aggregate counts across the quest's mark
+            # objectives (2 trucks = 2 markers); the required_items entry
+            # is appended after the loop with kind "mark".
+            marker_id = o.get("markerItem")
+            if isinstance(marker_id, str) and marker_id:
+                agg = marker_agg.setdefault(marker_id, [0, True])
+                agg[0] += cnt
+                agg[1] = agg[1] and optional
             if its and otype != "sellItem" and len(its) <= 5:
                 for iid in its:
                     iname = item_name(iid)
@@ -200,6 +214,7 @@ def main():
                                 break
                         if len(pref) >= 2:
                             fam = " ".join(pref)
+                    weapon_fam = fam
                     if fam:
                         wkey = (uw[0], "weapon", False, optional)
                         if wkey not in seen_req:
@@ -237,6 +252,58 @@ def main():
                     "zones": sorted({z.get("id") for z in (o.get("zones") or []) if isinstance(z, dict) and z.get("id")}),
                     "optional": optional,
                 })
+                # v2.25B: the structured shadow the Dispatch digest and
+                # the mapless-quest classifier are built from. Only
+                # fields the dataset actually carries — zone display
+                # names exist for a small minority of zones, so `zones`
+                # holds names only where upstream provides one (never a
+                # slug dressed up as a name).
+                def _cond_names(lst):
+                    out = []
+                    for w in lst or []:
+                        if isinstance(w, dict) and w.get("name"):
+                            out.append(w["name"])
+                        elif isinstance(w, str):
+                            n = item_name(w)
+                            if n:
+                                out.append(n)
+                    return out
+                exit_status = [str(x) for x in (o.get("exitStatus") or [])]
+                t_from = o.get("timeFromHour") or 0
+                t_until = o.get("timeUntilHour") or 0
+                obj_struct.append({
+                    "type": otype,
+                    "items": names,
+                    "count": cnt,
+                    "fir": fir,
+                    "optional": optional,
+                    "zones": [z["name"] for z in (o.get("zones") or []) if isinstance(z, dict) and z.get("name")],
+                    "maps": [n for mid in (o.get("maps") or []) if (n := map_name(mid))],
+                    "targets": [str(x) for x in (o.get("targetNames") or []) if x],
+                    "weapon": weapon_fam,
+                    "wearing": _cond_names(o.get("wearing")),
+                    "not_wearing": _cond_names(o.get("notWearing")),
+                    "time": [t_from, t_until] if (t_from or t_until) else None,
+                    "exit": o.get("exitName") if isinstance(o.get("exitName"), str) and o.get("exitName") else None,
+                    "transit": any("marathon" in s.lower() for s in exit_status) and "ExpBonusSurvived" not in exit_status,
+                    "quest_item": (items_en.get(qitem_id) or item_name(qitem_id)) if isinstance(qitem_id, str) and qitem_id else None,
+                    "marker": item_name(marker_id) if isinstance(marker_id, str) and marker_id else None,
+                    "shot": o.get("shotType") if isinstance(o.get("shotType"), str) and o.get("shotType") else None,
+                    "body": [str(b).rsplit("/", 1)[-1] for b in (o.get("bodyParts") or []) if b],
+                })
+        # v2.25B addendum: emit the aggregated marker requirements.
+        for mid, (mcnt, m_all_opt) in marker_agg.items():
+            mname = item_name(mid)
+            if not mname:
+                continue
+            required_items.append({
+                "item": mid,
+                "name": mname,
+                "count": mcnt,
+                "fir": False,
+                "kind": "mark",
+                "optional": m_all_opt,
+            })
         keys = []
         key_items = []
         seen_keys = set()
@@ -372,6 +439,7 @@ def main():
             "kappa_required": bool(t.get("kappaRequired")),
             "lightkeeper_required": bool(t.get("lightkeeperRequired")),
             "objectives": objectives[:50],
+            "obj_struct": obj_struct[:50],
             "milestones": milestones[:50],
             "fir_items": fir_items,
             "required_items": required_items,

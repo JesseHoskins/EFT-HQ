@@ -168,7 +168,7 @@ fn digest_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-use crate::meta::{is_pair_rejected, Meta, QuestCandidate, QuestMeta, QuestRejection};
+use crate::meta::{is_pair_rejected, Meta, ObjStruct, QuestCandidate, QuestMeta, QuestRejection};
 use crate::parser::{self, Event, ParseErrorDetail, PendingRaid};
 use crate::scoring::{self, Anchors};
 use crate::timeutil;
@@ -1965,6 +1965,231 @@ pub fn map_importance(levs: &[f64]) -> f64 {
     (score * 10.0).round() / 10.0
 }
 
+/// v2.25B: one-line action digest for a quest, built ONLY from the
+/// structured objective fields fetch_meta extracted (type, item,
+/// count, FIR, zone name where upstream provides one, targets,
+/// weapon family, transit flag). Nothing is invented: a zone is named
+/// only when the dataset carries a zone name; counts come from the
+/// objective count; a find+hand-in pair for the same items collapses
+/// to the find (the hand-over is the turn-in). Required objectives
+/// first, then optional; at most two distinct actions are shown, with
+/// a `+N more` tail when the quest has more. Empty string when no
+/// objective yields a structured part — the client then falls back to
+/// shortened objective text.
+pub fn build_quest_digest(objs: &[ObjStruct]) -> String {
+    // (stem, full text, optional) — mark/plant objectives for the
+    // same item aggregate into one part with a summed count.
+    let mut parts: Vec<(String, String, bool, i64)> = Vec::new();
+    let mut push_part = |stem: String, text: String, optional: bool, count: i64, parts: &mut Vec<(String, String, bool, i64)>| {
+        if let Some(p) = parts.iter_mut().find(|p| p.0 == stem && p.2 == optional) {
+            p.3 += count;
+            p.1 = text;
+        } else {
+            parts.push((stem, text, optional, count));
+        }
+    };
+    let find_items: Vec<&ObjStruct> = objs.iter().filter(|o| o.otype == "findItem").collect();
+    for o in objs {
+        let zone = o.zones.first().cloned();
+        match o.otype.as_str() {
+            "findItem" | "giveItem" => {
+                if o.items.is_empty() {
+                    continue;
+                }
+                // A hand-in whose items are already covered by a
+                // find objective adds no new action.
+                if o.otype == "giveItem"
+                    && find_items.iter().any(|f| f.items == o.items)
+                {
+                    continue;
+                }
+                let mut text = format!("{}× {}", o.count.max(1), o.items.join(" + "));
+                if o.fir {
+                    text.push_str(" (FIR)");
+                }
+                push_part(format!("item:{}", o.items.join("|")), text, o.optional, 0, &mut parts);
+            }
+            "findQuestItem" => {
+                if let Some(qi) = &o.quest_item {
+                    let mut text = format!("Obtain {}", qi);
+                    if let Some(z) = &zone {
+                        text.push_str(&format!(" @ {}", z));
+                    }
+                    push_part(format!("qi:{}", qi), text, o.optional, 0, &mut parts);
+                }
+            }
+            "giveQuestItem" => {
+                // Alone (no findQuestItem for the same item) this is
+                // a pure hand-over — a stash action, still worth a
+                // digest line. Paired, the find part covers it.
+                if let Some(qi) = &o.quest_item {
+                    if !objs.iter().any(|x| x.otype == "findQuestItem" && x.quest_item.as_deref() == Some(qi.as_str())) {
+                        push_part(format!("qi:{}", qi), format!("Hand over {}", qi), o.optional, 0, &mut parts);
+                    }
+                }
+            }
+            "shoot" => {
+                let target = if o.targets.is_empty() {
+                    "targets".to_string()
+                } else if o.targets.iter().any(|t| t == "AnyPmc") {
+                    "PMCs".to_string()
+                } else if o.targets.iter().all(|t| t == "Any") {
+                    "any target".to_string()
+                } else {
+                    o.targets.join("/")
+                };
+                let mut text = format!("Kill {} ×{}", target, o.count.max(1));
+                if o.body.iter().any(|b| b == "Head") {
+                    text.push_str(" (headshots)");
+                }
+                if let Some(w) = &o.weapon {
+                    text.push_str(&format!(" · {}", w));
+                }
+                if let Some(z) = &zone {
+                    text.push_str(&format!(" @ {}", z));
+                }
+                push_part(format!("shoot:{}", text), text, o.optional, 0, &mut parts);
+            }
+            "visit" => {
+                if let Some(z) = &zone {
+                    push_part(format!("visit:{}", z), format!("Visit {}", z), o.optional, 0, &mut parts);
+                }
+            }
+            "mark" => {
+                if let Some(m) = &o.marker {
+                    let n = o.count.max(1);
+                    push_part(
+                        format!("mark:{}", m),
+                        format!("Mark with {}", m),
+                        o.optional,
+                        n,
+                        &mut parts,
+                    );
+                }
+            }
+            "plantItem" | "plantQuestItem" => {
+                let item = o.items.first().cloned().or_else(|| o.quest_item.clone());
+                if let Some(it) = item {
+                    let n = o.count.max(1);
+                    let mut text = format!("Plant {}", it);
+                    if let Some(z) = &zone {
+                        text.push_str(&format!(" @ {}", z));
+                    }
+                    push_part(format!("plant:{}", it), text, o.optional, n, &mut parts);
+                }
+            }
+            "extract" => {
+                if o.transit {
+                    // Destination: the quest's other extract
+                    // objective's map, when there is exactly one.
+                    let others: Vec<&str> = objs
+                        .iter()
+                        .filter(|x| x.otype == "extract" && !x.transit)
+                        .flat_map(|x| x.maps.iter().map(|s| s.as_str()))
+                        .collect::<std::collections::HashSet<&str>>()
+                        .into_iter()
+                        .collect();
+                    let dep = o.maps.first().cloned().unwrap_or_default();
+                    let text = if others.len() == 1 && !dep.is_empty() {
+                        format!("Transit {} → {}", dep, others[0])
+                    } else if !dep.is_empty() {
+                        format!("Transit from {}", dep)
+                    } else {
+                        "Transit".to_string()
+                    };
+                    push_part("extract:transit".to_string(), text, o.optional, 0, &mut parts);
+                } else if o.exit.is_some() {
+                    push_part("extract:survive".to_string(), "Survive + extract".to_string(), o.optional, 0, &mut parts);
+                } else {
+                    push_part("extract".to_string(), "Extract".to_string(), o.optional, 0, &mut parts);
+                }
+            }
+            "useItem" => {
+                if let Some(it) = o.items.first() {
+                    push_part(format!("use:{}", it), format!("Use {}", it), o.optional, 0, &mut parts);
+                }
+            }
+            "buildWeapon" => {
+                if let Some(it) = o.items.first() {
+                    push_part(format!("build:{}", it), format!("Build {}", it), o.optional, 0, &mut parts);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Render mark/plant counts into their text (aggregated above).
+    let rendered: Vec<(String, bool)> = parts
+        .into_iter()
+        .map(|(stem, text, optional, count)| {
+            let text = if count > 1 && (stem.starts_with("mark:") || stem.starts_with("plant:")) {
+                format!("{} ×{}", text, count)
+            } else {
+                text
+            };
+            (text, optional)
+        })
+        .collect();
+    let required: Vec<&String> = rendered.iter().filter(|(_, opt)| !opt).map(|(t, _)| t).collect();
+    let optional: Vec<&String> = rendered.iter().filter(|(_, opt)| *opt).map(|(t, _)| t).collect();
+    let mut shown: Vec<&String> = required.iter().take(2).cloned().collect();
+    if shown.len() < 2 {
+        shown.extend(optional.iter().take(2 - shown.len()).cloned());
+    }
+    let total = required.len() + optional.len();
+    if shown.is_empty() {
+        return String::new();
+    }
+    let mut out = shown
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if total > shown.len() {
+        out.push_str(&format!(" · +{} more", total - shown.len()));
+    }
+    out
+}
+
+/// v2.25B: classify a MAPLESS quest from its objective structure.
+/// Returns None when the quest has maps (not this classifier's job).
+/// - "ridealong": at least one objective makes progress inside a
+///   raid (find/hand over FIR items, kills, visits, marks, plants,
+///   extracts, item use) — it rides along on any map's raid.
+/// - "stash": structured objectives exist but none need a raid
+///   (non-FIR hand-ins, quest-item hand-overs, weapon builds, sales,
+///   trader/skill gates) — completable from stash/menus.
+/// - "undocumented": no structured objectives at all (seasonal
+///   quests whose objectives live only as override text, or not at
+///   all) — shown in Stash/Menu with the Undocumented tag.
+pub fn classify_mapless_quest(qm: &QuestMeta) -> Option<&'static str> {
+    let has_map = qm.map.as_ref().map(|m| !m.trim().is_empty()).unwrap_or(false) || !qm.maps.is_empty();
+    if has_map {
+        return None;
+    }
+    if qm.obj_struct.is_empty() {
+        return Some("undocumented");
+    }
+    const RAID_TYPES: &[&str] = &[
+        "shoot",
+        "visit",
+        "mark",
+        "plantItem",
+        "plantQuestItem",
+        "findQuestItem",
+        "extract",
+        "useItem",
+    ];
+    for o in &qm.obj_struct {
+        if RAID_TYPES.contains(&o.otype.as_str()) {
+            return Some("ridealong");
+        }
+        if (o.otype == "findItem" || o.otype == "giveItem") && o.fir {
+            return Some("ridealong");
+        }
+    }
+    Some("stash")
+}
+
 pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &Cursor) -> Value {
     build_snapshot_with_anchors(events, manual, meta, cursor, &Anchors::embedded_default())
 }
@@ -2401,6 +2626,22 @@ pub fn build_snapshot_full_for_build(
         if let Some(qm) = qmeta_ref {
             if !qm.objectives.is_empty() && !qm.milestones.is_empty() {
                 q.insert("milestones".into(), json!(qm.milestones));
+            }
+        }
+        // v2.25B: structured objectives + the digest derived from
+        // them, and — for quests with no map in the meta — the
+        // objective-structure classification that replaces the old
+        // Anywhere bucket (stash / ridealong / undocumented).
+        if let Some(qm) = qmeta_ref {
+            if !qm.obj_struct.is_empty() {
+                q.insert("obj_struct".into(), json!(qm.obj_struct));
+                let digest = build_quest_digest(&qm.obj_struct);
+                if !digest.is_empty() {
+                    q.insert("digest".into(), json!(digest));
+                }
+            }
+            if let Some(class) = classify_mapless_quest(qm) {
+                q.insert("quest_class".into(), json!(class));
             }
         }
         if let Some(qm) = qmeta_ref {
@@ -3549,6 +3790,7 @@ pub fn build_snapshot_full_for_build(
         let mut items_out: Vec<Value> = Vec::new();
         let mut kit_out: Vec<Value> = Vec::new();
         let mut stash_out: Vec<Value> = Vec::new();
+        let mut markers_out: Vec<Value> = Vec::new();
         let mut seen_fir: HashMap<String, usize> = HashMap::new();
         if !qm.required_items.is_empty() {
             // v2.25A: classify each required item ONCE, by what the
@@ -3577,6 +3819,7 @@ pub fn build_snapshot_full_for_build(
                 icon: Option<String>,
                 kit_count: i64,
                 plant_count: i64,
+                marker_count: i64,
                 stash_count: i64,
                 stash_fir: bool,
                 stash_kind: String, // "giveItem" wins over "buildWeapon"
@@ -3600,6 +3843,7 @@ pub fn build_snapshot_full_for_build(
                             .map(|s| s.to_string()),
                         kit_count: 0,
                         plant_count: 0,
+                        marker_count: 0,
                         stash_count: 0,
                         stash_fir: false,
                         stash_kind: String::new(),
@@ -3612,6 +3856,12 @@ pub fn build_snapshot_full_for_build(
                 match ri.kind.as_str() {
                     "weapon" => e.kit_count = e.kit_count.max(c),
                     "plantItem" => e.plant_count = e.plant_count.max(c),
+                    // v2.25B addendum: marker requirements extracted
+                    // from mark objectives' markerItem by fetch_meta.
+                    // Markers are carried INTO the raid and used on
+                    // the map — they belong in BRING, not the stash
+                    // hand-in list.
+                    "mark" => e.marker_count = e.marker_count.max(c),
                     "giveItem" => {
                         e.stash_count = e.stash_count.max(c);
                         e.stash_fir = e.stash_fir || ri.fir;
@@ -3663,6 +3913,16 @@ pub fn build_snapshot_full_for_build(
                             "icon": icon,
                         }));
                     }
+                } else if e.marker_count > 0 {
+                    // v2.25B addendum: markers (MS2000, Wi-Fi Camera,
+                    // ...) carried in and placed in raid — BRING,
+                    // with the real count from the mark objectives.
+                    markers_out.push(json!({
+                        "item": item_id,
+                        "name": e.name,
+                        "count": e.marker_count,
+                        "icon": icon,
+                    }));
                 } else if !e.stash_kind.is_empty() && !e.stash_fir {
                     stash_out.push(json!({
                         "item": item_id,
@@ -3741,6 +4001,7 @@ pub fn build_snapshot_full_for_build(
             "items": items_out,
             "kit": kit_out,
             "stash": stash_out,
+            "markers": markers_out,
             "quest_items": qitems_out,
         })
     };
@@ -4146,6 +4407,10 @@ pub fn build_snapshot_full_for_build(
                             if let Some(o) = q.as_object_mut() {
                                 o.remove("objectives");
                                 o.remove("bring");
+                                // v2.25B: structured objectives and
+                                // digests are history too.
+                                o.remove("obj_struct");
+                                o.remove("digest");
                             }
                         }
                     }
@@ -4221,6 +4486,10 @@ pub fn build_snapshot_full_for_build(
                             }
                         } else if let Some(o) = q.as_object_mut() {
                             o.remove("objectives");
+                            // v2.25B: the digest survives (it is the
+                            // fallback text source); the bulky
+                            // structured shadow goes with objectives.
+                            o.remove("obj_struct");
                         }
                     }
                 }
@@ -4239,6 +4508,7 @@ pub fn build_snapshot_full_for_build(
                         if !ts_high {
                             if let Some(o) = q.as_object_mut() {
                                 o.remove("objectives");
+                                o.remove("obj_struct");
                             }
                         }
                     }
@@ -8124,5 +8394,230 @@ mod tests {
         assert_eq!(saved["port"], 47812);
         assert_eq!(saved["utc_offset_minutes"], -300);
         assert_eq!(saved["logs_prompted"], true);
+    }
+
+    // ---------- v2.25B: classification + digest + markers ----------
+
+    fn os(otype: &str) -> ObjStruct {
+        ObjStruct { otype: otype.to_string(), count: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn v225b_classification_shapes() {
+        // Shapes mirror the owner's real mapless quests (verified
+        // against the shipped meta's obj_struct, Dec 31 2026).
+        let class = |objs: Vec<ObjStruct>| {
+            let qm = QuestMeta { obj_struct: objs, ..Default::default() };
+            classify_mapless_quest(&qm).map(|s| s.to_string())
+        };
+        let fir_find_give = |item: &str, count: i64| {
+            let mut f = os("findItem");
+            f.items = vec![item.into()];
+            f.count = count;
+            f.fir = true;
+            let mut g = os("giveItem");
+            g.items = vec![item.into()];
+            g.count = count;
+            g.fir = true;
+            vec![f, g]
+        };
+        // Ride-alongs: FIR loot obligations and pure kill quests.
+        assert_eq!(class(fir_find_give("Secure Flash drive", 1)).as_deref(), Some("ridealong")); // What's on the Flash Drive?
+        assert_eq!(class(fir_find_give("Can of beef stew (Small)", 15)).as_deref(), Some("ridealong")); // General Wares
+        assert_eq!(class(vec![os("shoot")]).as_deref(), Some("ridealong")); // Grenadier / Holiday Beyond the Means
+        let mut sew = fir_find_give("WARTECH TV-109 + TV-106 chest rig (A-TACS FG)", 2);
+        sew.extend(fir_find_give("BlackRock chest rig (Gray)", 2));
+        assert_eq!(class(sew).as_deref(), Some("ridealong")); // Sew it Good - Part 2 / Dressed to Kill shape
+        // Stash: hand-overs and builds only, nothing progresses in raid.
+        let mut handover = os("giveQuestItem");
+        handover.quest_item = Some("Quest item".into());
+        assert_eq!(class(vec![handover]).as_deref(), Some("stash")); // A Healthy Alternative
+        let mut aid = Vec::new();
+        for it in ["A", "B", "C", "D"] {
+            let mut f = os("findItem");
+            f.items = vec![it.into()];
+            aid.push(f);
+        }
+        for it in ["A", "B", "C", "D"] {
+            let mut g = os("giveItem");
+            g.items = vec![it.into()];
+            aid.push(g);
+        }
+        assert_eq!(class(aid).as_deref(), Some("stash")); // Aid Stations (non-FiR)
+        let mut build = os("buildWeapon");
+        build.items = vec!["HK MP5".into()];
+        assert_eq!(class(vec![build]).as_deref(), Some("stash")); // Gunsmith shape
+        // Undocumented: objectives exist only as text (seasonal).
+        let text_only = QuestMeta {
+            objectives: vec!["Some override text".into()],
+            ..Default::default()
+        };
+        assert_eq!(classify_mapless_quest(&text_only), Some("undocumented"));
+        // Mapped quests are not this classifier's business.
+        let mapped = QuestMeta {
+            maps: vec!["Customs".into()],
+            obj_struct: vec![os("shoot")],
+            ..Default::default()
+        };
+        assert_eq!(classify_mapless_quest(&mapped), None);
+    }
+
+    #[test]
+    fn v225b_digest_examples() {
+        // Find + hand-in of the same items collapses to the find.
+        let mut f = os("findItem");
+        f.items = vec!["Secure Flash drive".into()];
+        f.fir = true;
+        let mut g = os("giveItem");
+        g.items = vec!["Secure Flash drive".into()];
+        g.fir = true;
+        assert_eq!(build_quest_digest(&[f, g]), "1× Secure Flash drive (FIR)");
+        // Kill digest from targets + count.
+        let mut s = os("shoot");
+        s.targets = vec!["Any".into()];
+        s.count = 8;
+        assert_eq!(build_quest_digest(&[s]), "Kill any target ×8");
+        // Two mark objectives with the same marker aggregate.
+        let mut m1 = os("mark");
+        m1.marker = Some("MS2000 Marker".into());
+        let mut m2 = os("mark");
+        m2.marker = Some("MS2000 Marker".into());
+        let mut fi = os("findItem");
+        fi.items = vec!["MRE ration pack".into()];
+        fi.count = 5;
+        assert_eq!(
+            build_quest_digest(&[m1, m2, fi]),
+            "Mark with MS2000 Marker ×2 · 5× MRE ration pack"
+        );
+        // Transit reads departure → destination from the quest's
+        // other extract objective.
+        let mut t1 = os("extract");
+        t1.transit = true;
+        t1.maps = vec!["Customs".into()];
+        let mut t2 = os("extract");
+        t2.maps = vec!["Shoreline".into()];
+        t2.exit = Some("EXFIL".into());
+        assert_eq!(
+            build_quest_digest(&[t1, t2]),
+            "Transit Customs → Shoreline · Survive + extract"
+        );
+        // No structured parts -> empty (client falls back to text).
+        assert_eq!(build_quest_digest(&[os("traderLevel")]), "");
+        assert_eq!(build_quest_digest(&[]), "");
+    }
+
+    #[test]
+    fn v225b_snapshot_markers_class_digest() {
+        let dir = TestDir::new("v225b-snap");
+        let meta_json = json!({
+            "version": 3,
+            "quests": {
+                "600000000000000000000001": {
+                    "name": "Marker Op",
+                    "trader": "Peacekeeper",
+                    "map": "Shoreline",
+                    "maps": ["Shoreline"],
+                    "obj_struct": [
+                        {"type": "mark", "marker": "MS2000 Marker", "count": 1, "maps": ["Shoreline"]},
+                        {"type": "mark", "marker": "MS2000 Marker", "count": 1, "maps": ["Shoreline"]}
+                    ],
+                    "required_items": [
+                        {"item": "5991b51486f77447b112d44f", "name": "MS2000 Marker", "count": 2, "fir": false, "kind": "mark", "optional": false}
+                    ]
+                },
+                "600000000000000000000002": {
+                    "name": "Flash Op",
+                    "trader": "Skier",
+                    "obj_struct": [
+                        {"type": "findItem", "items": ["Secure Flash drive"], "count": 1, "fir": true},
+                        {"type": "giveItem", "items": ["Secure Flash drive"], "count": 1, "fir": true}
+                    ]
+                },
+                "600000000000000000000003": {
+                    "name": "Mystery Seasonal",
+                    "trader": "Skier",
+                    "objectives": ["Override text only"]
+                }
+            },
+            "items": { "5991b51486f77447b112d44f": "MS2000 Marker" }
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let mut manual = Manual::default();
+        for id in ["600000000000000000000001", "600000000000000000000002", "600000000000000000000003"] {
+            manual.quests.insert(
+                id.into(),
+                ManualQuest { state: Some("active".into()), ..Default::default() },
+            );
+        }
+        let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+        let quests = snap["quests"].as_array().unwrap();
+        let by_name = |n: &str| quests.iter().find(|q| q["name"] == n).unwrap();
+        // Addendum: the marker requirement reaches bring.markers
+        // with its real count.
+        let marker_op = by_name("Marker Op");
+        assert_eq!(marker_op["bring"]["markers"][0]["name"], "MS2000 Marker");
+        assert_eq!(marker_op["bring"]["markers"][0]["count"], 2);
+        assert_eq!(marker_op["digest"], "Mark with MS2000 Marker ×2");
+        assert!(marker_op.get("quest_class").is_none(), "mapped quest is not classified");
+        // Mapless classes ride the snapshot.
+        assert_eq!(by_name("Flash Op")["quest_class"], "ridealong");
+        assert_eq!(by_name("Flash Op")["digest"], "1× Secure Flash drive (FIR)");
+        assert_eq!(by_name("Mystery Seasonal")["quest_class"], "undocumented");
+    }
+
+    #[test]
+    fn v225b_real_data_mapless_classification() {
+        // The owner's 14 real mapless quests against the shipped
+        // data dir (regenerated meta + season overrides).
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        let meta = Meta::load(&data_dir);
+        let class_of = |id: &str| {
+            let qm = meta
+                .resolve_quest(Some(id), "")
+                .unwrap_or_else(|| panic!("quest id not resolved: {id}"));
+            classify_mapless_quest(&qm).map(|s| s.to_string())
+        };
+        // Ride-alongs (6)
+        for id in [
+            "5979ed3886f77431307dc512", // What's on the Flash Drive?
+            "596a1e6c86f7741ddc2d3206", // General Wares
+            "5c0d190cd09282029f5390d8", // Grenadier
+            "5ae4497b86f7744cf402ed00", // Sew it Good - Part 2
+            "5ae4490786f7744ca822adcc", // Dressed to Kill
+            "6b2396a07833ef20140f9f64", // Holiday Beyond the Means
+        ] {
+            assert_eq!(class_of(id).as_deref(), Some("ridealong"), "ridealong: {id}");
+        }
+        // Stash / Menu (5)
+        for id in [
+            "669fa3910c828825de06d69f", // A Healthy Alternative
+            "59c9392986f7742f6923add2", // Aid Stations
+            "5ac2428686f77412450b42bf", // Gunsmith - HK MP5
+            "5ac2426c86f774138762edfe", // Gunsmith - AKS-74U
+            "666314b0acf8442f8b0531a1", // Hell on Earth - Part 1
+        ] {
+            assert_eq!(class_of(id).as_deref(), Some("stash"), "stash: {id}");
+        }
+        // Undocumented seasonals (3)
+        for id in [
+            "6b13fa6dbe7c512e8d0f3feb", // Full Disclosure
+            "6a5e9a5e11ef8ccb6404a18b", // Easy Money - Part 1 [Season PvP]
+            "6b082d8218435408c90b9684", // Reshaping the Market
+        ] {
+            assert_eq!(class_of(id).as_deref(), Some("undocumented"), "undocumented: {id}");
+        }
+        // Humanitarian Supplies: the addendum's marker fix, end to end.
+        let hs = meta
+            .resolve_quest(Some("5a27b87686f77460de0252a8"), "")
+            .expect("Humanitarian Supplies resolves");
+        let marks: Vec<&crate::meta::RequiredItem> = hs
+            .required_items
+            .iter()
+            .filter(|r| r.kind == "mark")
+            .collect();
+        assert_eq!(marks.len(), 1, "one aggregated mark requirement");
+        assert_eq!(marks[0].name, "MS2000 Marker");
+        assert_eq!(marks[0].count, 2);
     }
 }

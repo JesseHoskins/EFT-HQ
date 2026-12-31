@@ -1288,6 +1288,172 @@ summary:focus-visible {
 .ride-chip-name { font-weight: 600; color: var(--text); }
 .ride-chip .lev-bar { width: 40px; }
 
+/* ---------- v2.25B: Account Pulse ---------- */
+.dispatch-pulse {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 7px 14px;
+  margin-bottom: 12px;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.dispatch-pulse:empty { display: none; }
+.pulse-total { color: var(--text); font-weight: 600; }
+.pulse-seg {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+  border-bottom: 1px dotted var(--faint);
+}
+.pulse-seg:hover { color: var(--amber); border-bottom-color: var(--amber); }
+.pulse-seg .num, .pulse-static .num, .pulse-total .num { color: var(--text); font-weight: 700; }
+.pulse-dot, .pulse-sep { color: var(--faint); }
+.pulse-gates { color: var(--muted); }
+.pulse-lens { color: var(--amber); }
+
+/* ---------- v2.25B: Stash / Menu rail ---------- */
+.rail-divider {
+  padding: 10px 14px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.stash-list { padding: 4px 0 8px; }
+.undoc-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #d8b26a;
+  background: rgba(158, 124, 58, 0.22);
+  border: 1px solid rgba(205, 170, 100, 0.45);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.turnin-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--amber);
+  border: 1px solid var(--amber);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+/* ---------- v2.25B: Stackable / Special rows ---------- */
+.stack-digest {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 640px;
+}
+.stack-item .opp-lev-rail {
+  width: auto;
+  flex: 0 0 auto;
+  gap: 10px;
+}
+.raid-toggle {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surf-2);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.raid-toggle:hover { border-color: var(--amber); color: var(--amber); }
+.raid-toggle.on {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #14100a;
+}
+.conflict-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surf-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.stack-item.is-special { opacity: 0.62; }
+.stack-item.is-special:hover { opacity: 0.85; }
+
+/* ---------- v2.25B: ride-along chips with digests ---------- */
+.ride-chip-digest {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+.ride-chip-conflict {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ride-chip.is-muted { opacity: 0.55; }
+
+/* ---------- v2.25B: BRING Opt tag + prep strip ---------- */
+.pack-opt-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--amber);
+  border: 1px solid var(--amber);
+  border-radius: 999px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+.prep-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 8px 14px;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+.prep-strip-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--amber);
+  white-space: nowrap;
+}
+.prep-strip-body { color: var(--muted); }
+.bring-marker { color: var(--amber); }
+
 /* v2.9.1: leverage number paired with the bar, labeled LEV */
 .lev-cell {
   display: inline-flex;

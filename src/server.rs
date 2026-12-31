@@ -293,6 +293,61 @@ fn save_maps_bool_default(
     state::atomic_write(config_path, &encoded).map_err(|e| e.to_string())
 }
 
+// v2.25B: value-typed sibling of the bool helpers above, same
+// read-modify-write + atomic_write discipline. Used by raid_stack,
+// the per-map set of opportunistic quests the player stacked into
+// BRING with the +Raid toggles.
+fn read_config_value(config_path: &Path, key: &str) -> Option<Value> {
+    let bytes = std::fs::read(config_path).ok()?;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    v.get(key).cloned()
+}
+
+fn save_config_value(
+    config_path: &Path,
+    cfg: &Config,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let mut map: Map<String, Value> = match std::fs::read(config_path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(m)) => m,
+            _ => return Err("existing config.json is not a valid JSON object".to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut m = Map::new();
+            m.insert("data_dir".to_string(), json!(cfg.data_dir.to_string_lossy()));
+            m.insert("port".to_string(), json!(cfg.port));
+            if let Some(off) = cfg.utc_offset_minutes {
+                m.insert("utc_offset_minutes".to_string(), json!(off));
+            }
+            m
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    map.insert(key.to_string(), value);
+    if let Some(parent) = config_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let encoded = serde_json::to_vec_pretty(&Value::Object(map)).map_err(|e| e.to_string())?;
+    state::atomic_write(config_path, &encoded).map_err(|e| e.to_string())
+}
+
+/// raid_stack: { "<map name>": ["<quest key>", ...], ... } — the
+/// Dispatch +Raid stacking state, persisted per map.
+fn read_raid_stack(config_path: &Path) -> Value {
+    match read_config_value(config_path, "raid_stack") {
+        Some(v @ Value::Object(_)) => v,
+        _ => json!({}),
+    }
+}
+
+fn save_raid_stack(config_path: &Path, cfg: &Config, value: Value) -> Result<(), String> {
+    save_config_value(config_path, cfg, "raid_stack", value)
+}
+
 fn read_maps_extracts_default(config_path: &Path) -> bool {
     read_maps_bool_default(config_path, "maps_extracts_default", false)
 }
@@ -341,6 +396,7 @@ fn build_settings_json(cfg: &Config, runtime: &LogsRuntime, capture: &CaptureCon
         "maps_extracts_default": read_maps_extracts_default(&runtime.config_path),
         "maps_quests_default": read_maps_quests_default(&runtime.config_path),
         "maps_bring_open": read_maps_bring_open(&runtime.config_path),
+        "raid_stack": read_raid_stack(&runtime.config_path),
         "port": cfg.port,
     })
 }
@@ -1055,6 +1111,34 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                             continue;
                         }
                     };
+                    // v2.25B: raid_stack must be an object mapping map
+                    // names to arrays of quest-key strings.
+                    let raid_stack_opt = match obj.get("raid_stack") {
+                        None => None,
+                        Some(v @ Value::Object(m)) => {
+                            let valid = m.values().all(|arr| {
+                                arr.as_array()
+                                    .map(|a| a.iter().all(|x| x.is_string()))
+                                    .unwrap_or(false)
+                            });
+                            if valid {
+                                Some(v.clone())
+                            } else {
+                                let _ = req.respond(json_response(
+                                    400,
+                                    &json!({ "error": "raid_stack must map map names to arrays of quest keys" }),
+                                ));
+                                continue;
+                            }
+                        }
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "raid_stack must be an object" }),
+                            ));
+                            continue;
+                        }
+                    };
                     if let Some(enabled) = autostart_opt {
                         if let Err(e) = crate::tray::set_autostart_enabled(enabled) {
                             let status = if cfg!(windows) { 500 } else { 501 };
@@ -1092,6 +1176,19 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                         let save_res = {
                             let _cfg_guard = runtime.config_lock.lock();
                             save_maps_bring_open(&runtime.config_path, &cfg, enabled)
+                        };
+                        if let Err(e) = save_res {
+                            let _ = req.respond(json_response(
+                                500,
+                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(stack) = raid_stack_opt {
+                        let save_res = {
+                            let _cfg_guard = runtime.config_lock.lock();
+                            save_raid_stack(&runtime.config_path, &cfg, stack)
                         };
                         if let Err(e) = save_res {
                             let _ = req.respond(json_response(

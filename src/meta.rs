@@ -161,6 +161,53 @@ pub struct TraderLevel {
     pub min_rep: f64,
 }
 
+/// v2.25B: one structured objective, as extracted by fetch_meta from
+/// the dataset's objective fields (type / items / count / zones /
+/// targets / kit conditions / transit flag). The Dispatch action
+/// digests and the mapless-quest classification are built from these
+/// fields only — never from objective prose. Fields the dataset does
+/// not carry stay empty/null (zone display names, notably, exist for
+/// only a small minority of zones).
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
+pub struct ObjStruct {
+    #[serde(default, rename = "type")]
+    pub otype: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default = "one")]
+    pub count: i64,
+    #[serde(default)]
+    pub fir: bool,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub zones: Vec<String>,
+    #[serde(default)]
+    pub maps: Vec<String>,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    #[serde(default)]
+    pub weapon: Option<String>,
+    #[serde(default)]
+    pub wearing: Vec<String>,
+    #[serde(default)]
+    pub not_wearing: Vec<String>,
+    #[serde(default)]
+    pub time: Option<Vec<i64>>,
+    #[serde(default)]
+    pub exit: Option<String>,
+    #[serde(default)]
+    pub transit: bool,
+    #[serde(default)]
+    pub quest_item: Option<String>,
+    #[serde(default)]
+    pub marker: Option<String>,
+    #[serde(default)]
+    pub shot: Option<String>,
+    #[serde(default)]
+    pub body: Vec<String>,
+}
+
 #[derive(Deserialize, Clone, Default)]
 pub struct QuestMeta {
     #[serde(default)]
@@ -189,6 +236,11 @@ pub struct QuestMeta {
     /// `objectives`.
     #[serde(default)]
     pub milestones: Vec<String>,
+    /// v2.25B: structured shadow of `objectives` (same order, same
+    /// length when present). Empty for overrides/manual quests, whose
+    /// objectives are text-only.
+    #[serde(default)]
+    pub obj_struct: Vec<ObjStruct>,
     #[serde(default)]
     pub fir_items: Vec<FirItem>,
     #[serde(default)]
@@ -804,6 +856,11 @@ fn merge_meta_and_override(m: &QuestMeta, o: &QuestMeta) -> QuestMeta {
         } else {
             o.milestones.clone()
         },
+        obj_struct: if !m.obj_struct.is_empty() {
+            m.obj_struct.clone()
+        } else {
+            o.obj_struct.clone()
+        },
         fir_items: if !m.fir_items.is_empty() {
             m.fir_items.clone()
         } else {
@@ -876,6 +933,11 @@ fn merge_user_override_over(u: &QuestMeta, base: &QuestMeta) -> QuestMeta {
             u.milestones.clone()
         } else {
             base.milestones.clone()
+        },
+        obj_struct: if !u.obj_struct.is_empty() {
+            u.obj_struct.clone()
+        } else {
+            base.obj_struct.clone()
         },
         fir_items: if !u.fir_items.is_empty() {
             u.fir_items.clone()

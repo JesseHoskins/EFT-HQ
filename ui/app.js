@@ -310,6 +310,11 @@ const mapViewState = {
 };
 const expandedOppKeys = new Set();
 const packedItems = new Set();
+// v2.25B: +Raid stacking state — Map<map name, Set<quest key>> of
+// opportunistic quests the player pulled into BRING. Seeded once from
+// settings (raid_stack), written back through PATCH /api/settings.
+const raidStack = new Map();
+let raidStackApplied = false;
 const pendingKeys = new Set();
 const pendingMappingKeys = new Set();
 const pendingRepTraders = new Set();
@@ -538,7 +543,14 @@ function isRunnableQuest(q) {
 // v2.24: quests with no map in their data (collect/kill-anywhere, hand-ins)
 // get a first-class Dispatch slate named "Anywhere" instead of the old
 // "Any / Unknown" error-bucket label.
+// v2.25B: the Anywhere slate is REPLACED by objective-structure
+// classification (see questClass): stash/menu actions get their own
+// pinned slate, any-map progress quests become ride-along chips on
+// every map's brief, and undocumented seasonals sit in Stash/Menu
+// tagged. ANYWHERE_MAP survives as the Tasks label for mapless
+// quests (questMapName) and for legacy snapshot buckets.
 const ANYWHERE_MAP = "Anywhere";
+const STASH_SLATE = "Stash / Menu";
 
 function questMapName(q) {
   return q.map || ANYWHERE_MAP;
@@ -588,6 +600,68 @@ function questRequiresNight(q) {
     }
   }
   return false;
+}
+
+// v2.25B: mapless-quest classification. The server classifies from
+// objective structure and stamps `quest_class` on the snapshot quest
+// ("stash" | "ridealong" | "undocumented"); null means the quest has
+// a map and is not classified. The fallback below only serves
+// snapshots built by older binaries, deriving the same split from
+// what those snapshots carry (FIR obligations, objective text).
+function questClass(q) {
+  const c = q?.quest_class;
+  if (c === "stash" || c === "ridealong" || c === "undocumented") return c;
+  const names = questMapNames(q).map(normalizeQuestMapName);
+  if (names.some((m) => m !== ANYWHERE_MAP)) return null;
+  const b = q?.bring && typeof q.bring === "object" ? q.bring : null;
+  const bringEmpty = !b || ["keys", "fir_items", "items", "kit", "stash", "quest_items", "markers"]
+    .every((k) => !(Array.isArray(b[k]) && b[k].length));
+  const objs = Array.isArray(q?.objectives) ? q.objectives : [];
+  if (!objs.length && bringEmpty) return "undocumented";
+  const firs = (b?.fir_items || []).length || (q?.fir_items || []).length;
+  if (firs > 0) return "ridealong";
+  if (objs.some((o) => /eliminate|kill|destroy/i.test(String(o || "")))) return "ridealong";
+  return "stash";
+}
+
+function isMaplessQuest(q) {
+  return questClass(q) !== null;
+}
+
+// v2.25B: the one-line action digest. Server-built from structured
+// objective fields only (q.digest); the fallback is the shortened
+// first objective — text is never dressed up as structure.
+function questDigest(q) {
+  if (q?.digest) return String(q.digest);
+  const first = (q?.objectives || []).find((o) => String(o || "").trim());
+  if (!first) return "";
+  const t = String(first).trim();
+  return t.length > 90 ? `${t.slice(0, 90).trimEnd()}…` : t;
+}
+
+// v2.25B: why a quest is NOT freely stackable on this map — a
+// transit that starts on another map, a night-only requirement, or
+// a kit/armor condition from its structured objectives. Returns the
+// label to print, or null when the quest stacks cleanly.
+function questConflict(q, mapName) {
+  const objs = Array.isArray(q?.obj_struct) ? q.obj_struct : [];
+  for (const o of objs) {
+    if (o?.type === "extract" && o?.transit) {
+      const dep = (o.maps || [])[0];
+      if (dep && dep !== mapName) return `Transit: ${dep} → ${mapName}`;
+    }
+  }
+  if (questRequiresNight(q)) return "Night only";
+  const kit = (q?.bring?.kit || []).map((k) => k?.name || k?.item).filter(Boolean);
+  if (kit.length) return `Kit: ${kit[0]}`;
+  const wearing = [...new Set(objs.flatMap((o) => o?.wearing || []))];
+  if (wearing.length) return `Kit: ${wearing.slice(0, 2).join(" + ")}`;
+  const notWearing = [...new Set(objs.flatMap((o) => o?.not_wearing || []))];
+  if (notWearing.length >= 5 && notWearing.every((n) => /armor|armour|carrier|rig|vest/i.test(n))) {
+    return "Kit: No armor";
+  }
+  if (notWearing.length) return `Kit: no ${notWearing[0]}`;
+  return null;
 }
 
 function questMilestone(q) {
@@ -761,6 +835,9 @@ function computeMaps() {
     if (!isLiveQuest(q)) continue;
     // Quarantined unidentified quests are excluded from all map counts/summaries.
     if (isUnidentifiedQuest(q)) continue;
+    // v2.25B: mapless quests are no longer bucketed under a slate —
+    // they surface as the Stash/Menu slate and the ride-along band.
+    if (isMaplessQuest(q)) continue;
     // v2.20B: fold Night Factory into Factory (see normalizeQuestMapName);
     // dedupe after folding so a day+night quest counts once.
     for (const m of [...new Set(questMapNames(q).map(normalizeQuestMapName))]) {
@@ -791,28 +868,25 @@ function computeMaps() {
         entry.levs.push(Number.isFinite(lev) ? lev : 0);
         entry.keyCount += (q.keys || []).length;
         entry.firCount += (q.fir_items || []).length;
-        entry.markerCount += detectMarkers(q).length;
+        // v2.25B: real marker requirements from the bring derivation
+        // when the snapshot carries them; text detection only for
+        // snapshots built before the marker extraction existed.
+        entry.markerCount += (Array.isArray(q.bring?.markers) ? q.bring.markers : detectMarkers(q)).length;
         if (matchesLens(q)) entry.milestoneCount += 1;
       }
     }
   }
   // v2.18: order by importance (max-dominant leverage of ready quests),
   // ready count as tiebreak. Row numbers are unchanged — only the order.
-  // v2.24: the Anywhere slate is pinned after the real maps — findable at
-  // a glance without ever hijacking the default top-map selection.
-  const entries = [...byMap.values()]
+  // (v2.24 pinned an Anywhere slate after the real maps; v2.25B
+  // removed the slate — mapless quests never enter these buckets.)
+  return [...byMap.values()]
     .map((e) => ({ ...e, importance: mapImportance(e.levs) }))
     .sort((a, b) => {
       if (b.importance !== a.importance) return b.importance - a.importance;
       if (b.runnable.length !== a.runnable.length) return b.runnable.length - a.runnable.length;
       return a.map.localeCompare(b.map);
     });
-  const anywhereIdx = entries.findIndex((e) => e.map === ANYWHERE_MAP);
-  if (anywhereIdx >= 0) {
-    const [anywhere] = entries.splice(anywhereIdx, 1);
-    entries.push(anywhere);
-  }
-  return entries;
 }
 
 // ---------- Item search dropdown (uses S.item_index from backend) ----------
@@ -1894,6 +1968,12 @@ function renderQuestBringLine(q) {
   const kit = b && Array.isArray(b.kit)
     ? b.kit.map((f) => ({ name: String(f?.name || f?.item || "") })).filter((f) => f.name)
     : [];
+  // v2.25B addendum: markers from the server's bring.markers (real
+  // markerItem requirements with counts); text detection only when
+  // the snapshot predates the field.
+  const markers = b && Array.isArray(b.markers)
+    ? b.markers.map((f) => ({ name: String(f?.name || f?.item || ""), count: Number(f?.count) > 0 ? Number(f.count) : 1 })).filter((f) => f.name)
+    : detectMarkers(q || {}).map((name) => ({ name, count: 1 }));
   // v2.25A: stash obligations (hand-ins, weapon builds) are NOT raid
   // bring — the derivation keeps them out of every pack bucket and
   // they surface here as one compact tag on the quest's own card.
@@ -1910,7 +1990,7 @@ function renderQuestBringLine(q) {
         ? `Build ${esc(f.name)}`
         : `${f.count}× ${esc(f.name)} hand-in${f.fir ? " (FiR)" : ""}`).join(", ")}]</span>`
     : "";
-  if (!keys.length && !firs.length && !questItems.length && !items.length && !kit.length) {
+  if (!keys.length && !firs.length && !questItems.length && !items.length && !kit.length && !markers.length) {
     return stashTag ? `<div class="quest-bring-line">${stashTag}</div>` : "";
   }
   const parts = [];
@@ -1922,6 +2002,9 @@ function renderQuestBringLine(q) {
   }
   if (kit.length) {
     parts.push(`<span class="bring-kit">Kit: ${kit.map((f) => esc(f.name)).join(", ")}</span>`);
+  }
+  if (markers.length) {
+    parts.push(`<span class="bring-marker">Markers: ${markers.map((f) => `${esc(f.name)}${f.count > 1 ? ` ×<span class="num">${f.count}</span>` : ""}`).join(", ")}</span>`);
   }
   if (firs.length) {
     parts.push(`<span class="bring-fir">FiR: ${firs.map((f) => `${esc(f.name)} ×<span class="num">${f.count}</span>`).join(", ")}</span>`);
@@ -3177,13 +3260,167 @@ function renderDispatchLogsBanner(maps) {
   el.innerHTML = "";
 }
 
+// ---------- v2.25B: Account Pulse ----------
+// One dense line atop the Dispatch right pane: the active-quest
+// split by class, the three closest trader LL gates with their gaps,
+// and lens progress. Counts respect the active lens. The Stash and
+// Blocked segments are controls, not just numbers.
+const TRADER_SHORT = {
+  Prapor: "PR", Therapist: "TH", Skier: "SK", Peacekeeper: "PK",
+  Mechanic: "ME", Ragman: "RG", Jaeger: "JA", Ref: "RF", Fence: "FE",
+};
+
+function pulsePartition() {
+  const all = (S?.quests || []).filter((q) => !isUnidentifiedQuest(q));
+  const liveAll = all.filter((q) => isLiveQuest(q) && !isBlockedQuest(q));
+  const live = lens === "all" ? liveAll : liveAll.filter((q) => matchesLens(q));
+  let stash = 0, raid = 0, anywhere = 0;
+  for (const q of live) {
+    if (isReadyToTurnIn(q)) { stash += 1; continue; }
+    const c = questClass(q);
+    if (c === "stash" || c === "undocumented") stash += 1;
+    else if (c === "ridealong") anywhere += 1;
+    else raid += 1;
+  }
+  const blockedAll = all.filter((q) => isBlockedQuest(q));
+  const blocked = lens === "all" ? blockedAll.length : blockedAll.filter((q) => matchesLens(q)).length;
+  return { total: live.length, stash, raid, anywhere, blocked };
+}
+
+function pulseGates() {
+  const rows = (S?.rep_toggles || []).filter((t) => t
+    && t.has_trader_state
+    && t.next_ll != null
+    && (t.binding_gap === "rep" || t.binding_gap === "level"));
+  const repBound = rows
+    .filter((t) => t.binding_gap === "rep")
+    .sort((a, b) => (Number(a.rep_gap) || 0) - (Number(b.rep_gap) || 0));
+  const lvlBound = rows
+    .filter((t) => t.binding_gap === "level")
+    .sort((a, b) => (Number(a.level_gap) || 0) - (Number(b.level_gap) || 0));
+  return [...repBound, ...lvlBound].slice(0, 3).map((t) => {
+    const code = TRADER_SHORT[t.trader] || t.trader;
+    const gap = t.binding_gap === "rep"
+      ? `−${Number(t.rep_gap).toFixed(2)} rep`
+      : `−${t.level_gap} lvl`;
+    return `${code} LL${t.next_ll} ${gap}`;
+  });
+}
+
+function pulseLensSegment() {
+  const targets = S?.targets || [];
+  const byId = (id) => targets.find((t) => t.id === id);
+  const fmt = (t) => `${esc(t.title || t.id)} <span class="num">${t.steps_done ?? 0}/${t.steps_total ?? 0}</span>`;
+  if (lens === "kappa") {
+    const t = byId("kappa");
+    return t ? fmt(t) : "";
+  }
+  if (lens === "lightkeeper") {
+    const t = byId("lightkeeper");
+    return t ? fmt(t) : "";
+  }
+  const both = [byId("kappa"), byId("lightkeeper")].filter(Boolean);
+  return both.map(fmt).join(" · ");
+}
+
+function renderPulse() {
+  const el = $("#dispatch-pulse");
+  if (!el) return;
+  const p = pulsePartition();
+  const gates = pulseGates();
+  const lensSeg = pulseLensSegment();
+  el.innerHTML = `<span class="pulse-total"><span class="num">${p.total}</span> active:</span>
+    <button type="button" class="pulse-seg" data-pulse-stash title="Open the Stash / Menu slate"><span class="num">${p.stash}</span> Stash/Turn-in</button><span class="pulse-dot">·</span><span class="pulse-static"><span class="num">${p.raid}</span> Raid</span><span class="pulse-dot">·</span><span class="pulse-static"><span class="num">${p.anywhere}</span> Anywhere</span><span class="pulse-dot">·</span><button type="button" class="pulse-seg" data-pulse-blocked title="Expand the blocked band"><span class="num">${p.blocked}</span> Blocked</button>${gates.length ? `<span class="pulse-sep">|</span><span class="pulse-gates">Next gates: ${gates.map(esc).join(" · ")}</span>` : ""}${lensSeg ? `<span class="pulse-sep">|</span><span class="pulse-lens">${lensSeg}</span>` : ""}`;
+  el.querySelector("[data-pulse-stash]")?.addEventListener("click", () => {
+    selectedMap = STASH_SLATE;
+    editingNoteKey = null;
+    openStateKey = null;
+    renderDispatch();
+  });
+  el.querySelector("[data-pulse-blocked]")?.addEventListener("click", () => {
+    bgOpen = true;
+    if (selectedMap === STASH_SLATE) {
+      const maps = computeMaps();
+      const withBlocked = maps.find((m) => m.blocked.length) || maps[0];
+      if (withBlocked) selectedMap = withBlocked.map;
+    }
+    renderDispatch();
+  });
+}
+
+// ---------- v2.25B: Stash / Menu slate ----------
+// Everything actionable without entering a raid: ready turn-ins,
+// stash-class quests (hand-ins, builds, menu actions), and the
+// undocumented seasonals, tagged. No BRING, no Open on Map — there
+// is no raid to pack for.
+function stashSlateQuests() {
+  const all = (S?.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && !isBlockedQuest(q));
+  const turnins = all.filter((q) => isReadyToTurnIn(q)).sort(compareOpportunistic);
+  const rest = all.filter((q) => !isReadyToTurnIn(q));
+  const stash = rest.filter((q) => questClass(q) === "stash").sort(compareOpportunistic);
+  const undoc = rest.filter((q) => questClass(q) === "undocumented").sort(compareOpportunistic);
+  return { turnins, stash, undoc, total: turnins.length + stash.length + undoc.length };
+}
+
+function renderStashRow(q, opts = {}) {
+  const isExp = expandedOppKeys.has(q.key);
+  const digest = questDigest(q);
+  const wikiUrl = safeUrl(q.wiki);
+  return `<div class="opp-item stash-item ${isExp ? "expanded" : ""}">
+    <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
+      <div class="opp-left">
+        ${q.trader ? renderTraderPortrait(q.trader) : ""}
+        <div class="opp-body">
+          <div class="opp-body-top">
+            <span class="opp-name">${esc(questDisplayName(q))}</span>
+            ${opts.undoc ? `<span class="undoc-tag">Undocumented</span>` : ""}
+            ${opts.turnin ? `<span class="turnin-tag">Ready to hand in</span>` : ""}
+            ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
+          </div>
+          ${digest ? `<div class="stack-digest">${esc(digest)}</div>` : ""}
+        </div>
+      </div>
+      ${renderCompactStatePicker(q)}
+    </div>
+    ${isExp ? oppDetailHtml(q) : ""}
+  </div>`;
+}
+
+function renderStashBrief() {
+  const { turnins, stash, undoc, total } = stashSlateQuests();
+  const headHtml = `<div class="panel stage-head stage-head-neutral">
+    <div class="stage-head-content">
+      <div class="stage-title">
+        <h1>Stash / Menu</h1>
+      </div>
+      <div class="stage-stats">
+        <span><span class="num">${total}</span> ${total === 1 ? "action" : "actions"} · no raid needed</span>
+        ${turnins.length ? `<span class="alert"><span class="num">${turnins.length}</span> ready to hand in</span>` : ""}
+        ${undoc.length ? `<span class="muted"><span class="num">${undoc.length}</span> undocumented</span>` : ""}
+      </div>
+    </div>
+  </div>`;
+  const section = (label, rows, opts) => rows.length
+    ? `<div class="panel band">
+        <div class="band-head"><span>${esc(label)} (<span class="num">${rows.length}</span>)</span></div>
+        <div class="stash-list">${rows.map((q) => renderStashRow(q, opts)).join("")}</div>
+      </div>`
+    : "";
+  const body = total
+    ? `${section("Turn-ins ready", turnins, { turnin: true })}${section("Stash actions", stash, {})}${section("Undocumented", undoc, { undoc: true })}`
+    : `<div class="panel empty-msg">Nothing waiting on the stash or menus right now.</div>`;
+  return `${headHtml}${body}${renderUnidentifiedSection("dispatch")}`;
+}
+
 function renderDispatch() {
   const maps = computeMaps();
   const mapListEl = $("#map-list");
   const briefEl = $("#raid-brief");
   renderDispatchLogsBanner(maps);
+  renderPulse();
+  const slate = stashSlateQuests();
 
-  if (!maps.length) {
+  if (!maps.length && slate.total === 0) {
     if (!logsFound() && !hasParsedLogData()) {
       mapListEl.innerHTML = `<div class="empty-msg">No Escape from Tarkov logs found.</div>`;
       briefEl.innerHTML = renderNoLogsCard({ includeFeedback: true });
@@ -3196,11 +3433,27 @@ function renderDispatch() {
   }
 
   // Always select the top-ranked map on load (or if current selection disappears).
-  if (!selectedMap || !maps.some((m) => m.map === selectedMap)) {
-    selectedMap = maps[0].map;
+  // v2.25B: the Stash / Menu slate is a valid selection alongside maps.
+  if (!selectedMap || (selectedMap !== STASH_SLATE && !maps.some((m) => m.map === selectedMap))) {
+    selectedMap = maps.length ? maps[0].map : STASH_SLATE;
   }
 
-  mapListEl.innerHTML = maps.map((m) => {
+  // v2.25B: pinned Stash / Menu item above the MAPS divider.
+  const stashRowHtml = `<button type="button" class="map-row stash-row ${selectedMap === STASH_SLATE ? "on" : ""}" data-map="${esc(STASH_SLATE)}">
+      <span class="map-thumb map-thumb-neutral" aria-hidden="true"></span>
+      <div class="map-row-body">
+        <div class="map-line1">
+          <span class="map-name">Stash / Menu</span>
+          <span class="map-counts"><span class="map-ready"><span class="num">${slate.total}</span> no-raid</span></span>
+        </div>
+        <div class="map-line2">
+          <span class="map-frict">${slate.turnins.length ? `<span class="frict-alert"><span class="num">${slate.turnins.length}</span> ready to hand in</span>` : `<span class="faint">hand-ins · builds · menus</span>`}</span>
+        </div>
+      </div>
+    </button>
+    <div class="rail-divider">Maps</div>`;
+
+  mapListEl.innerHTML = stashRowHtml + maps.map((m) => {
     const isOn = m.map === selectedMap;
     const ago = fmtAgo(m.last_raid_utc);
     const art = MAP_ART[m.map];
@@ -3243,8 +3496,12 @@ function renderDispatch() {
     </button>`;
   }).join("");
 
-  const cur = maps.find((m) => m.map === selectedMap) || maps[0];
-  briefEl.innerHTML = renderRaidBrief(cur);
+  if (selectedMap === STASH_SLATE) {
+    briefEl.innerHTML = renderStashBrief();
+  } else {
+    const cur = maps.find((m) => m.map === selectedMap) || maps[0];
+    briefEl.innerHTML = renderRaidBrief(cur);
+  }
   wireDispatchEvents();
 }
 
@@ -3254,7 +3511,11 @@ function renderDispatch() {
 // Groups: keys / items (non-FiR required: toolsets, plant & use items) /
 // kit (required weapons) / markers. Every entry carries the quests that
 // need it: attribution is part of the data, not an afterthought.
-function buildPackGroups(mapEntry) {
+// v2.25B: opts.quests narrows the derivation to an explicit quest set
+// (Dispatch: Top 3 + stacked) — Maps passes no opts and keeps the
+// whole-map scope. opts.topKeys marks entries whose contributors are
+// all outside the Top 3 with `opt: true` (rendered with an Opt tag).
+function buildPackGroups(mapEntry, opts = {}) {
   const buckets = { keys: new Map(), items: new Map(), kit: new Map(), markers: new Map() };
   const icons = S?.item_icons || {};
   const add = (bucket, name, icon, count, q) => {
@@ -3272,7 +3533,8 @@ function buildPackGroups(mapEntry) {
     if (q?.key && !e.questKeys.includes(q.key)) e.questKeys.push(q.key);
     if (q?.id && !e.questKeys.includes(q.id)) e.questKeys.push(q.id);
   };
-  for (const q of mapEntry?.runnable || []) {
+  const quests = Array.isArray(opts.quests) ? opts.quests : (mapEntry?.runnable || []);
+  for (const q of quests) {
     const b = q.bring && typeof q.bring === "object" ? q.bring : null;
     const bringKeys = b && Array.isArray(b.keys) ? b.keys : [];
     if (bringKeys.length) {
@@ -3284,7 +3546,22 @@ function buildPackGroups(mapEntry) {
       for (const it of b.items || []) add(buckets.items, it?.name || it?.item, it?.icon, it?.count, q);
       for (const kt of b.kit || []) add(buckets.kit, kt?.name || kt?.item, kt?.icon, 1, q);
     }
-    for (const mk of detectMarkers(q)) add(buckets.markers, mk, icons[mk], 1, q);
+    // v2.25B addendum: markers come from the server's bring.markers
+    // (real markerItem requirements with counts) whenever the
+    // snapshot carries the field; the text-pattern detection remains
+    // only as a fallback for older snapshots.
+    if (b && Array.isArray(b.markers)) {
+      for (const mk of b.markers) add(buckets.markers, mk?.name || mk?.item, mk?.icon, mk?.count, q);
+    } else {
+      for (const mk of detectMarkers(q)) add(buckets.markers, mk, icons[mk], 1, q);
+    }
+  }
+  if (opts.topKeys) {
+    for (const bucket of Object.values(buckets)) {
+      for (const e of bucket.values()) {
+        e.opt = e.questKeys.length > 0 && !e.questKeys.some((k) => opts.topKeys.has(k));
+      }
+    }
   }
   const order = [
     ["keys", "Keys"],
@@ -3310,16 +3587,20 @@ function packQuestsLabel(e) {
 
 // opts.variant "maps": chips are display-only except keys, which toggle
 // pin highlighting for the quests that need them.
+// v2.25B: opts.scopeLabel (Dispatch) states the BRING scope honestly —
+// "Top 3" or "Top 3 + N stacked" — instead of the whole-map count.
 function renderPackStrip(mapEntry, opts = {}) {
-  const groups = buildPackGroups(mapEntry);
+  const groups = buildPackGroups(mapEntry, opts);
   const isMaps = opts.variant === "maps";
   const total = groups.reduce((n, g) => n + g.entries.length, 0);
   const questCount = (mapEntry?.runnable || []).length;
-  const scope = questCount
-    ? (mapEntry.map === ANYWHERE_MAP
-      ? `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} not tied to a map`
-      : `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(mapEntry.map)}`)
-    : "";
+  const scope = opts.scopeLabel
+    ? `${esc(opts.scopeLabel)} on ${esc(mapEntry.map)}`
+    : (questCount
+      ? (mapEntry.map === ANYWHERE_MAP
+        ? `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} not tied to a map`
+        : `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(mapEntry.map)}`)
+      : "");
   const groupHtml = groups.map((g) => {
     const kindCls = g.kind === "keys" ? "key" : g.kind === "markers" ? "marker" : g.kind;
     const chips = g.entries.map((e) => {
@@ -3337,9 +3618,10 @@ function renderPackStrip(mapEntry, opts = {}) {
       }
       const pid = `${mapEntry.map}|${kindCls}|${e.name}`;
       const checked = packedItems.has(pid);
+      const optTag = e.opt ? `<span class="pack-opt-tag" title="From a stacked opportunistic quest, not the Top 3">Opt</span>` : "";
       return `<label class="pack-chip kind-${kindCls} ${checked ? "checked" : ""}">
         <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
-        ${icon}<span>${esc(e.name)}</span>${qty}${quests}
+        ${icon}<span>${esc(e.name)}</span>${qty}${optTag}${quests}
       </label>`;
     }).join("");
     return `<div class="pack-row">
@@ -3456,60 +3738,6 @@ function oppDetailHtml(q) {
       </div>`;
 }
 
-function renderOpportunisticRow(q) {
-  const isMs = matchesLens(q);
-  const isPassive = isPassiveQuest(q);
-  const isExp = expandedOppKeys.has(q.key);
-  const objs = q.objectives || [];
-  const shortObj = q.why || objs[0] || "";
-  const u = unlockWeight(q);
-  const keys = q.keys || [];
-  const markers = detectMarkers(q);
-  const firs = q.fir_items || [];
-  const displayName = questDisplayName(q);
-  const wikiUrl = safeUrl(q.wiki);
-  const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
-
-  const metaItems = [];
-  if (isPassive) metaItems.push(`<span class="passive-tag">Passive</span>`);
-  if (q.time_gated === true) metaItems.push(`<span class="timer-tag">starts a timer</span>`);
-  if (hasLeverageScore(q) && q.leverage === 0) {
-    const reason = q.is_seasonal ? "Seasonal hand-in" : "No leverage path yet";
-    metaItems.push(`<span class="opp-reason-tag">${esc(reason)}</span>`);
-  }
-  if (isMs) metaItems.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
-  if (questRequiresNight(q)) metaItems.push(`<span class="night-tag" title="Objectives require nighttime">Night only</span>`);
-  if (u > 0) metaItems.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
-  if (keys.length) metaItems.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
-  if (markers.length) metaItems.push(`<span class="flag-alert"><span class="num">${markers.length}</span> ${markers.length === 1 ? "marker" : "markers"}</span>`);
-  if (firs.length) metaItems.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
-  if (q.note) metaItems.push(`<span class="flag-muted">Note</span>`);
-
-  const traderDot = q.trader ? renderTraderPortrait(q.trader) : "";
-
-  // v2.20B: Quick Wins show the LEV number only — the progress bar
-  // under it carried no extra information (bar length == the number).
-  const levBar = hasLeverageScore(q) && q.leverage > 0
-    ? `<span class="lev-cell lev-num-only" title="Leverage score"><span class="lev-cell-top"><span class="lev-cell-label">LEV</span><span class="lev-num num">${esc(fmtLeverage(q))}</span></span></span>`
-    : "";
-  return `<div class="opp-item ${isMs ? "is-milestone" : ""} ${isPassive ? "is-passive" : ""} ${isExp ? "expanded" : ""}">
-    <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
-      <div class="opp-left">
-        ${traderDot}
-        <div class="opp-body">
-          <div class="opp-body-top">
-            <span class="opp-name">${esc(displayName)}</span>
-            <span class="opp-obj">${shortObj ? esc(shortObj) : ""}</span>
-          </div>
-          ${metaItems.length ? `<div class="opp-meta">${metaItems.join("")}</div>` : ""}
-        </div>
-      </div>
-      <div class="opp-lev-rail">${levBar}</div>
-    </div>
-    ${isExp ? oppDetailHtml(q) : ""}
-  </div>`;
-}
-
 function renderLevBar(q, compact) {
   const pct = Math.max(4, Math.min(100, Math.round(Number(q.leverage) || 0)));
   const bar = `<span class="lev-bar"><span class="lev-bar-fill" style="width:${pct}%"></span></span>`;
@@ -3517,16 +3745,6 @@ function renderLevBar(q, compact) {
     return `<span class="lev-chip" title="Leverage ${esc(fmtLeverage(q))}">${bar}<span class="lev-num num">${esc(fmtLeverage(q))}</span></span>`;
   }
   return `<span class="lev-cell" title="Leverage score"><span class="lev-cell-top"><span class="lev-cell-label">LEV</span><span class="lev-num num">${esc(fmtLeverage(q))}</span></span>${bar}</span>`;
-}
-
-function renderRideAlongChip(q) {
-  const isExp = expandedOppKeys.has(q.key);
-  const bar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q, true) : "";
-  return `<div class="ride-chip ${isExp ? "expanded" : ""} ${matchesLens(q) ? "is-milestone" : ""}" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
-    ${renderTraderDot(q.trader)}
-    <span class="ride-chip-name">${esc(questDisplayName(q))}</span>
-    ${bar}
-  </div>`;
 }
 
 function renderBackgroundRow(q) {
@@ -3545,6 +3763,142 @@ function renderBackgroundRow(q) {
   </div>`;
 }
 
+// ---------- v2.25B: +Raid stacking, prep strip, ride-along band ----------
+function isStacked(mapName, q) {
+  const set = raidStack.get(mapName);
+  return !!set && set.has(q.key);
+}
+
+function setStacked(mapName, q, on) {
+  let set = raidStack.get(mapName);
+  if (!set) {
+    set = new Set();
+    raidStack.set(mapName, set);
+  }
+  if (on) set.add(q.key);
+  else set.delete(q.key);
+  if (!set.size) raidStack.delete(mapName);
+}
+
+async function persistRaidStack() {
+  try {
+    const obj = {};
+    for (const [m, set] of raidStack) obj[m] = [...set];
+    const data = await fetchSnapshot("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raid_stack: obj }),
+    });
+    if (data && typeof data === "object") {
+      settingsData = { ...settingsData, ...data };
+    }
+  } catch {
+    // Best-effort like the other Dispatch prefs; the in-page state
+    // still holds for this session.
+  }
+}
+
+// NEXT-STEP PREP: one line under BRING — the FIR items and keys the
+// 1-hop follow-ups of this map's quests will need, from the same
+// coming_up derivation Items uses. Strictly 1 hop (distance === 1
+// from an active quest that is a direct follow-up of one of this
+// map's quests). Renders nothing when there is nothing to prep.
+function renderPrepStrip(mapEntry) {
+  const nextNames = new Set();
+  for (const q of mapEntry?.runnable || []) {
+    if (q.next_name) nextNames.add(String(q.next_name));
+  }
+  if (!nextNames.size) return "";
+  const entries = (S?.coming_up || []).filter((e) => e && e.distance === 1 && nextNames.has(String(e.quest || "")));
+  const firs = entries.filter((e) => e.kind === "item" && e.fir).slice(0, 3);
+  const keys = entries.filter((e) => e.kind === "key").slice(0, 2);
+  if (!firs.length && !keys.length) return "";
+  const parts = [];
+  if (firs.length) {
+    parts.push(`Keep while looting: ${firs.map((e) => `<span class="num">${Number(e.count) > 0 ? Number(e.count) : 1}</span>× ${esc(e.name)} (next: ${esc(e.quest)})`).join(" · ")}`);
+  }
+  if (keys.length) {
+    parts.push(keys.map((e) => `Hold ${esc(e.name)}`).join(" · "));
+  }
+  return `<div class="prep-strip"><span class="prep-strip-label">Prep · 1-hop</span><span class="prep-strip-body">${parts.join(" · ")}</span></div>`;
+}
+
+// Any-map ride-alongs: the mapless quests whose objectives progress
+// inside any raid. The same set rides on every map's brief.
+function globalRideAlongs() {
+  return (S?.quests || [])
+    .filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && !isBlockedQuest(q) && !isReadyToTurnIn(q) && questClass(q) === "ridealong")
+    .sort(compareOpportunistic);
+}
+
+function renderRideAlongBand(mapEntry) {
+  const rides = globalRideAlongs();
+  if (!rides.length) return "";
+  const plain = rides.filter((q) => !questConflict(q, mapEntry.map));
+  const muted = rides.filter((q) => questConflict(q, mapEntry.map));
+  const chip = (q, isMuted) => {
+    const isExp = expandedOppKeys.has(q.key);
+    const digest = questDigest(q);
+    const conflict = isMuted ? questConflict(q, mapEntry.map) : null;
+    const bar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q, true) : "";
+    return `<div class="ride-chip ${isExp ? "expanded" : ""} ${isMuted ? "is-muted" : ""} ${matchesLens(q) ? "is-milestone" : ""}" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
+      ${renderTraderDot(q.trader)}
+      <span class="ride-chip-name">${esc(questDisplayName(q))}</span>
+      ${digest ? `<span class="ride-chip-digest">${esc(digest)}</span>` : ""}
+      ${conflict ? `<span class="ride-chip-conflict">${esc(conflict)}</span>` : ""}
+      ${bar}
+    </div>`;
+  };
+  const expanded = rides.filter((q) => expandedOppKeys.has(q.key));
+  return `<div class="panel band ride-band">
+    <div class="band-head">
+      <span>Any-map ride-alongs (<span class="num">${rides.length}</span>)</span>
+      <span class="band-sub">Progress on any raid — not tied to ${esc(mapEntry.map)}</span>
+    </div>
+    <div class="opp-chips">${plain.map((q) => chip(q, false)).join("")}${muted.map((q) => chip(q, true)).join("")}</div>
+    ${expanded.map((q) => `<div class="opp-item expanded">${oppDetailHtml(q)}</div>`).join("")}
+  </div>`;
+}
+
+// v2.25B: the Opportunistic row, split by kind. Stackable rows are
+// two lines — name + LEV, then the structured action digest — with a
+// +Raid toggle that feeds BRING. Special rows (conflictLabel set)
+// are muted and carry the conflict instead of a toggle.
+function renderStackableRow(q, mapName, conflictLabel) {
+  const isMs = matchesLens(q);
+  const isExp = expandedOppKeys.has(q.key);
+  const digest = questDigest(q) || (q.why ? String(q.why) : "");
+  const stacked = !conflictLabel && isStacked(mapName, q);
+  const levHtml = hasLeverageScore(q)
+    ? `<span class="lev-cell lev-num-only" title="Leverage score"><span class="lev-cell-top"><span class="lev-cell-label">LEV</span><span class="lev-num num">${esc(fmtLeverage(q))}</span></span></span>`
+    : "";
+  const metaItems = [];
+  if (isPassiveQuest(q)) metaItems.push(`<span class="passive-tag">Passive</span>`);
+  if (q.time_gated === true) metaItems.push(`<span class="timer-tag">starts a timer</span>`);
+  if (isMs) metaItems.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
+  const u = unlockWeight(q);
+  if (u > 0) metaItems.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
+  const action = conflictLabel
+    ? `<span class="conflict-tag">${esc(conflictLabel)}</span>`
+    : `<button type="button" class="raid-toggle ${stacked ? "on" : ""}" data-raid-toggle="${esc(q.key)}" aria-pressed="${stacked ? "true" : "false"}" title="${stacked ? "Stacked into BRING for this map — click to remove" : "Stack this quest into BRING for this map"}">${stacked ? "✓ Raid" : "+ Raid"}</button>`;
+  return `<div class="opp-item stack-item ${conflictLabel ? "is-special" : ""} ${isMs ? "is-milestone" : ""} ${isExp ? "expanded" : ""}">
+    <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
+      <div class="opp-left">
+        ${q.trader ? renderTraderPortrait(q.trader) : ""}
+        <div class="opp-body">
+          <div class="opp-body-top">
+            <span class="opp-name">${esc(questDisplayName(q))}</span>
+          </div>
+          ${digest ? `<div class="stack-digest">${esc(digest)}</div>` : ""}
+          ${metaItems.length ? `<div class="opp-meta">${metaItems.join("")}</div>` : ""}
+        </div>
+      </div>
+      <div class="opp-lev-rail">${levHtml}${action}</div>
+    </div>
+    ${isExp ? oppDetailHtml(q) : ""}
+  </div>`;
+}
+
 function renderRaidBrief(mapEntry) {
   const runnableNoTurnIn = mapEntry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q));
   const activeRun = runnableNoTurnIn.filter((q) => !isPassiveQuest(q));
@@ -3553,6 +3907,11 @@ function renderRaidBrief(mapEntry) {
   const leverage = sortedActive.slice(0, 3);
   const leverageKeys = new Set(leverage.map((q) => q.key));
   const opportunistic = runnableNoTurnIn.filter((q) => !leverageKeys.has(q.key)).sort(compareOpportunistic);
+  // v2.25B: Opportunistic splits by stackability — quests that can
+  // ride this raid freely vs quests with a special entry condition
+  // or a kit conflict (transit from another map, night-only, kit).
+  const stackable = opportunistic.filter((q) => !questConflict(q, mapEntry.map));
+  const special = opportunistic.filter((q) => questConflict(q, mapEntry.map));
   const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const blocked = [...softBlocked, ...hardBlocked];
@@ -3582,33 +3941,43 @@ function renderRaidBrief(mapEntry) {
     </div>
   </div>`;
 
-  const packHtml = renderPackStrip(mapEntry);
+  // v2.25B: BRING defaults to the Top 3; +Raid-stacked stackable
+  // quests join the same shared derivation, their chips tagged Opt.
+  const stackedQs = stackable.filter((q) => isStacked(mapEntry.map, q));
+  const topKeys = new Set();
+  for (const q of leverage) {
+    topKeys.add(q.key);
+    if (q.id) topKeys.add(q.id);
+  }
+  const packHtml = renderPackStrip(mapEntry, {
+    quests: [...leverage, ...stackedQs],
+    topKeys,
+    scopeLabel: stackedQs.length ? `Top 3 + ${stackedQs.length} stacked` : "Top 3",
+  });
+  const prepHtml = renderPrepStrip(mapEntry);
 
   const hlHtml = `<div class="panel band hl-band">
     <div class="band-head">
       <span>High-leverage targets (<span class="num">${leverage.length}</span>)</span>
       <span class="band-sub">Top 3 · ranked by Leverage, then unlocks</span>
     </div>
-    ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage ${mapEntry.map === ANYWHERE_MAP ? "in the Anywhere slate" : "on this map"}.</div>`}
+    ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
 
-  const rideAlongs = opportunistic.filter((q) => isPassiveQuest(q));
-  const quickWinsAll = opportunistic.filter((q) => !isPassiveQuest(q));
-  const quickWins = quickWinsAll.filter((q) => !(hasLeverageScore(q) && q.leverage > 0 && q.leverage < 15));
-  const droppedCount = quickWinsAll.length - quickWins.length;
-  const oppShown = rideAlongs.length + quickWins.length;
-  const oppSub = `Click to expand${droppedCount ? ` · <span class="num">${droppedCount}</span> lower-value in Tasks` : ""}`;
-  const rideExpanded = rideAlongs.filter((q) => expandedOppKeys.has(q.key));
-  const rideHtml = rideAlongs.length ? `<div class="opp-group-label">Ride-alongs · progress on any raid</div>
-    <div class="opp-chips">${rideAlongs.map(renderRideAlongChip).join("")}</div>
-    ${rideExpanded.map((q) => `<div class="opp-item expanded">${oppDetailHtml(q)}</div>`).join("")}` : "";
-  const quickHtml = quickWins.length ? `${rideAlongs.length ? `<div class="opp-group-label">Quick wins</div>` : ""}${quickWins.map(renderOpportunisticRow).join("")}` : "";
+  // v2.25B: the old per-map ride-along chips (passive quests of THIS
+  // map) are replaced by the global any-map ride-along band, and
+  // Quick Wins by the Stackable / Special split.
+  const rideBandHtml = renderRideAlongBand(mapEntry);
+  const oppShown = stackable.length + special.length;
   const oppHtml = `<div class="panel band">
     <div class="band-head">
       <span>Opportunistic (<span class="num">${oppShown}</span>)</span>
-      <span class="band-sub">${oppSub}</span>
+      <span class="band-sub">+ Raid stacks a quest into BRING · click a row to expand</span>
     </div>
-    ${oppShown ? `${rideHtml}${quickHtml}` : `<div class="empty-msg">Nothing opportunistic ${mapEntry.map === ANYWHERE_MAP ? "in the Anywhere slate" : "on this map"}.</div>`}
+    ${oppShown ? `
+      ${stackable.length ? `<div class="opp-group-label">Stackable</div>${stackable.map((q) => renderStackableRow(q, mapEntry.map, null)).join("")}` : ""}
+      ${special.length ? `<div class="opp-group-label">Special entry / kit conflict</div>${special.map((q) => renderStackableRow(q, mapEntry.map, questConflict(q, mapEntry.map))).join("")}` : ""}
+    ` : `<div class="empty-msg">Nothing opportunistic on this map.</div>`}
   </div>`;
 
   const bgSummary = [];
@@ -3628,7 +3997,7 @@ function renderRaidBrief(mapEntry) {
       : `<div class="empty-msg">Nothing blocked</div>`) : ""}
   </div>`;
 
-  return `${headHtml}${packHtml}${hlHtml}${oppHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
+  return `${headHtml}${packHtml}${prepHtml}${hlHtml}${rideBandHtml}${oppHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
 }
 
 function wireDispatchEvents() {
@@ -3675,9 +4044,25 @@ function wireDispatchEvents() {
   document.querySelectorAll("#raid-brief [data-opp-toggle]").forEach((row) => {
     row.addEventListener("click", (e) => {
       if (e.target.closest(".state-picker")) return;
+      if (e.target.closest("[data-raid-toggle]")) return;
+      if (e.target.closest("a")) return;
       const key = row.dataset.oppToggle;
       if (expandedOppKeys.has(key)) expandedOppKeys.delete(key);
       else expandedOppKeys.add(key);
+      renderDispatch();
+    });
+  });
+
+  // v2.25B: +Raid toggles — stack/unstack a quest into this map's
+  // BRING scope and persist per map via the settings store.
+  document.querySelectorAll("#raid-brief [data-raid-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.raidToggle;
+      const q = (S?.quests || []).find((x) => x.key === key);
+      if (!q || selectedMap === STASH_SLATE) return;
+      setStacked(selectedMap, q, !isStacked(selectedMap, q));
+      persistRaidStack();
       renderDispatch();
     });
   });
@@ -4694,6 +5079,18 @@ function applySettingsFromSnapshot(snap) {
     collapsePrefsApplied = true;
     if (typeof snap.settings.maps_bring_open === "boolean") {
       mapsBringOpen = snap.settings.maps_bring_open;
+    }
+  }
+  // v2.25B: same apply-once discipline for the +Raid stacking state.
+  if (!raidStackApplied) {
+    raidStackApplied = true;
+    const rs = snap.settings.raid_stack;
+    if (rs && typeof rs === "object" && !Array.isArray(rs)) {
+      for (const [m, arr] of Object.entries(rs)) {
+        if (Array.isArray(arr)) {
+          raidStack.set(m, new Set(arr.filter((x) => typeof x === "string")));
+        }
+      }
     }
   }
 }
