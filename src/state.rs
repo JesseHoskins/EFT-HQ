@@ -4162,6 +4162,7 @@ pub fn compute_loot_rankings(
 
     let mut trader_rows: Vec<(i64, i64, Value)> = Vec::new();
     let mut flea_rows: Vec<(i64, i64, Value)> = Vec::new();
+    let mut unified_rows: Vec<(i64, i64, Value)> = Vec::new();
     let mut group_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
 
     for (id, mk) in meta.all_item_market() {
@@ -4180,9 +4181,16 @@ pub fn compute_loot_rankings(
         let w = mk.w.max(1);
         let h = mk.h.max(1);
 
+        // v2.19: per-item parts for the unified loot table — one row per
+        // item carrying BOTH prices, so the page never has to merge two
+        // leaderboards client-side.
+        let mut u_trader: Option<(i64, i64, &str)> = None; // (pps, price, trader)
+        let mut u_flea: Option<(i64, i64)> = None; // (pps, price)
+
         if mk.tp > 0 {
             if let Some(trader) = mk.t.as_deref() {
                 let pps = if mk.tps > 0 { mk.tps } else { (mk.tp + slots / 2) / slots };
+                u_trader = Some((pps, mk.tp, trader));
                 let why = if mk.tr > 0.0 {
                     format!("Best trader payout ({:.0}% pay rate)", mk.tr * 100.0)
                 } else {
@@ -4211,6 +4219,7 @@ pub fn compute_loot_rankings(
 
         if !mk.nf && mk.fp > 0 {
             let pps = if mk.fps > 0 { mk.fps } else { (mk.fp + slots / 2) / slots };
+            u_flea = Some((pps, mk.fp));
             let trader_price = (mk.tp > 0).then_some(mk.tp);
             let flea_vs_trader = trader_price.map(|tp| mk.fp - tp);
             let why = match (flea_vs_trader, mk.fo) {
@@ -4251,6 +4260,32 @@ pub fn compute_loot_rankings(
                 }),
             ));
         }
+
+        if u_trader.is_some() || u_flea.is_some() {
+            let best_pps = u_trader.map(|(p, _, _)| p).unwrap_or(0).max(u_flea.map(|(p, _)| p).unwrap_or(0));
+            let best_price = u_trader.map(|(_, p, _)| p).unwrap_or(0).max(u_flea.map(|(_, p)| p).unwrap_or(0));
+            unified_rows.push((
+                best_pps,
+                best_price,
+                json!({
+                    "item": id,
+                    "name": name,
+                    "icon": icon,
+                    "group": item_group,
+                    "slots": slots,
+                    "width": w,
+                    "height": h,
+                    "trader_price": u_trader.map(|(_, p, _)| p),
+                    "trader_pps": u_trader.map(|(p, _, _)| p),
+                    "sell_to": u_trader.map(|(_, _, t)| t),
+                    "flea_price": u_flea.map(|(_, p)| p),
+                    "flea_pps": u_flea.map(|(p, _)| p),
+                    "offers": (mk.fo > 0).then_some(mk.fo),
+                    "flea_vs_trader": u_flea.and_then(|(_, fp)| u_trader.map(|(_, tp, _)| fp - tp)),
+                    "currency": "RUB",
+                }),
+            ));
+        }
     }
 
     trader_rows.sort_by(|a, b| {
@@ -4268,9 +4303,18 @@ pub fn compute_loot_rankings(
         })
     });
 
+    unified_rows.sort_by(|a, b| {
+        b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| {
+            let na = a.2.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let nb = b.2.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            na.cmp(nb)
+        })
+    });
+
     let cap = limit.max(1);
     let best_trader: Vec<Value> = trader_rows.into_iter().take(cap).map(|(_, _, v)| v).collect();
     let best_flea: Vec<Value> = flea_rows.into_iter().take(cap).map(|(_, _, v)| v).collect();
+    let unified: Vec<Value> = unified_rows.into_iter().take(cap).map(|(_, _, v)| v).collect();
 
     let group_label = if active_groups.is_empty() {
         "all".to_string()
@@ -4290,6 +4334,7 @@ pub fn compute_loot_rankings(
         "group_counts": group_counts,
         "best_trader": best_trader,
         "best_flea": best_flea,
+        "unified": unified,
     })
 }
 
@@ -4374,6 +4419,7 @@ fn eval_target_gates(
     trader_ll: Option<i64>,
     manual: &Manual,
     player_level: i64,
+    meta: &Meta,
 ) -> Vec<Value> {
     let mut gates: Vec<Value> = Vec::new();
     if let Some(lg) = level_gate {
@@ -4398,10 +4444,11 @@ fn eval_target_gates(
         }
     }
     for (tr, need) in merged_ll {
-        let cur = manual
-            .trader_state
-            .get(&tr)
-            .and_then(|t| t.ll)
+        // v2.19: ONE standings derivation, shared with the NEED REP bar
+        // (scoring::current_trader_ll). The old exact-key badge read
+        // could report 0/absent here while the bar reported the level
+        // met — the Ref divergence.
+        let cur = scoring::current_trader_ll(&tr, &manual.trader_state, player_level, meta)
             .unwrap_or(0);
         gates.push(json!({
             "kind": "trader_ll",
@@ -4413,9 +4460,7 @@ fn eval_target_gates(
         }));
     }
     if let Some(fg) = fence_rep_gate {
-        let cur = manual
-            .trader_state
-            .get("Fence")
+        let cur = scoring::trader_state_lookup(&manual.trader_state, "Fence")
             .and_then(|t| t.rep)
             .unwrap_or(0.0);
         gates.push(json!({
@@ -4840,6 +4885,7 @@ pub fn compute_targets(
                     pdef.trader_ll,
                     manual,
                     player_level,
+                    meta,
                 );
                 let gates_met = gates
                     .iter()
@@ -4942,7 +4988,7 @@ pub fn compute_targets(
                         };
                         let (total, done_count, route_exp) = eval_step_progress(&steps);
                         let min_lvl = tu_meta.and_then(|q| q.min_level).filter(|&l| l > 0);
-                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, trader, tll, manual, player_level);
+                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, trader, tll, manual, player_level, meta);
                         let gates_met = gates
                             .iter()
                             .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
@@ -5043,7 +5089,7 @@ pub fn compute_targets(
                         };
                         let (total, done_count, route_exp) = eval_step_progress(&steps);
                         let min_lvl = tu_meta.and_then(|q| q.min_level).filter(|&l| l > 0);
-                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, trader, tll, manual, player_level);
+                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, trader, tll, manual, player_level, meta);
                         let gates_met = gates
                             .iter()
                             .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
@@ -5097,7 +5143,7 @@ pub fn compute_targets(
                         };
                         let (total, done_count, route_exp) = eval_step_progress(&steps);
                         let min_lvl = tu_meta.and_then(|q| q.min_level).filter(|&l| l > 0);
-                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, None, None, manual, player_level);
+                        let gates = eval_target_gates(min_lvl, &HashMap::new(), None, None, None, manual, player_level, meta);
                         let gates_met = gates
                             .iter()
                             .all(|g| g.get("met").and_then(|v| v.as_bool()).unwrap_or(false));
@@ -5157,6 +5203,7 @@ pub fn compute_targets(
                             None,
                             manual,
                             player_level,
+                            meta,
                         );
                         let gates_met = gates
                             .iter()
@@ -5195,14 +5242,18 @@ pub fn compute_targets(
                 }
             }
 
-            // v2.18: present routes in the owner's order — trader barter
-            // first, then trader purchases (direct purchase before the
-            // quest-unlocked one), then quest-unlock barters, then direct
-            // quest rewards; any other kind (crafts, other curated kinds)
-            // keeps its relative order after those. Vec::sort_by_key is
-            // stable, so ties keep emission order. The primary path (card
-            // summary) follows the first presented route.
-            fn path_rank(p: &Value) -> (u8, u8) {
+            // v2.19: routes are ranked by LIVE PROXIMITY first — ready
+            // now, then a route with a quest in progress, then gates-met
+            // routes, then gate-blocked routes (smallest gate gap
+            // first). Within a proximity class, fewer steps remaining
+            // wins; the owner's route-kind preference (v2.18: trader
+            // barter, trader purchase [direct before quest-unlocked],
+            // quest-unlock barter, direct quest reward, craft) is the
+            // final tiebreak. The primary path (overview card summary)
+            // follows the first presented route, so a card always shows
+            // its CLOSEST route's status, never an irrelevant first
+            // path's gate.
+            fn path_kind_rank(p: &Value) -> (u8, u8) {
                 let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("");
                 let has_steps = p
                     .get("steps")
@@ -5217,7 +5268,84 @@ pub fn compute_targets(
                     _ => (4, 0),
                 }
             }
-            path_values.sort_by_key(|p| path_rank(p));
+            for p in path_values.iter_mut() {
+                let total = p.get("steps_total").and_then(|v| v.as_i64()).unwrap_or(0);
+                let done = p.get("steps_done").and_then(|v| v.as_i64()).unwrap_or(0);
+                let remaining = (total - done).max(0);
+                let gates_met = p
+                    .get("gates_met")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let has_active = p
+                    .get("steps")
+                    .and_then(|v| v.as_array())
+                    .map(|steps| {
+                        steps.iter().any(|st| {
+                            matches!(
+                                st.get("state").and_then(|v| v.as_str()),
+                                Some("active") | Some("turnin")
+                            )
+                        })
+                    })
+                    .unwrap_or(false);
+                // Largest single unmet-gate gap, in level units (a rep
+                // gap counts x10: 0.25 rep is roughly a level's worth
+                // of questing). Only used to order blocked routes.
+                let gate_gap = p
+                    .get("gates")
+                    .and_then(|v| v.as_array())
+                    .map(|gs| {
+                        gs.iter()
+                            .filter(|g| {
+                                !g.get("met").and_then(|v| v.as_bool()).unwrap_or(false)
+                            })
+                            .map(|g| {
+                                let req = g.get("required").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let cur = g.get("current").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let raw = (req - cur).max(0.0);
+                                if g.get("kind").and_then(|v| v.as_str()) == Some("rep") {
+                                    raw * 10.0
+                                } else {
+                                    raw
+                                }
+                            })
+                            .fold(0.0f64, f64::max)
+                    })
+                    .unwrap_or(0.0);
+                let status = p.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                let (prox, prox_label) = if status == "available" {
+                    (0u8, "ready")
+                } else if has_active {
+                    (1u8, "active")
+                } else if gates_met {
+                    (2u8, "gates_met")
+                } else {
+                    (3u8, "blocked")
+                };
+                if let Some(o) = p.as_object_mut() {
+                    o.insert("proximity".into(), json!(prox_label));
+                    o.insert("proximity_rank".into(), json!(prox));
+                    o.insert("steps_remaining".into(), json!(remaining));
+                    o.insert("gate_gap".into(), json!((gate_gap * 100.0).round() / 100.0));
+                }
+            }
+            path_values.sort_by(|a, b| {
+                let key = |p: &Value| {
+                    let prox = p.get("proximity_rank").and_then(|v| v.as_i64()).unwrap_or(3);
+                    let primary = if prox == 3 {
+                        p.get("gate_gap").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                    } else {
+                        p.get("steps_remaining").and_then(|v| v.as_i64()).unwrap_or(0) as f64
+                    };
+                    (prox, primary)
+                };
+                let (pa, ka) = (key(a), path_kind_rank(a));
+                let (pb, kb) = (key(b), path_kind_rank(b));
+                pa.0
+                    .cmp(&pb.0)
+                    .then_with(|| pa.1.partial_cmp(&pb.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| ka.cmp(&kb))
+            });
 
             let primary = path_values.first();
             let p_gates = primary
@@ -5341,6 +5469,7 @@ pub fn compute_targets(
             None,
             manual,
             player_level,
+            meta,
         );
         let gates_met = gates
             .iter()
@@ -6373,14 +6502,125 @@ mod tests {
         assert!(rpaths.iter().any(|x| x["kind"] == "quest_barter" && x["trader"] == "Mechanic"));
         assert!(rpaths.iter().any(|x| x["kind"] == "barter" && x["trader"] == "Ref"));
         assert!(rpaths.iter().any(|x| x["kind"] == "quest_reward" && x["trader"] == "Prapor"));
-        // v2.18: routes present in the owner's order — trader barter,
-        // trader purchase, quest-unlock barter, direct quest reward.
+        // v2.19: routes present by LIVE PROXIMITY (the owner's kind
+        // order is only the tiebreak). The Mechanic LL2 purchase is
+        // available right now (Mechanic LL2 held, no steps) -> ready
+        // class first. The quest-unlock barter and the quest reward are
+        // both gates-met with 1 step left -> kind order breaks the tie
+        // (quest_barter before quest_reward). The Ref barter is
+        // gate-blocked (no Ref standing) -> last.
         let kinds: Vec<&str> = rpaths.iter().map(|x| x["kind"].as_str().unwrap()).collect();
         assert_eq!(
             kinds,
-            vec!["barter", "trader_purchase", "quest_barter", "quest_reward"],
-            "route presentation order"
+            vec!["trader_purchase", "quest_barter", "quest_reward", "barter"],
+            "route proximity order"
         );
+        assert_eq!(rpaths[0]["proximity"], "ready");
+        assert_eq!(rpaths[3]["proximity"], "blocked");
+        assert_eq!(reg["achieved"], true, "an available route achieves the target");
+        // v2.19 fractional-count regression: the dataset's GP coin
+        // requirement (157.68) must surface as a whole-item count.
+        let ref_barter = rpaths.iter().find(|x| x["kind"] == "barter").unwrap();
+        let gp = ref_barter["requires_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "GP coin")
+            .unwrap();
+        assert_eq!(gp["count"], 158, "fractional barter counts ceil to whole items");
+    }
+
+    #[test]
+    fn v219_ref_gate_and_rep_bar_share_one_derivation() {
+        // The Ref divergence: Jesse's hub showed the NEED REP bar
+        // claiming Ref LL2 requirements "met" while the Ammo Case route
+        // gate blocked on Ref LL2. Two derivations disagreed — the bar
+        // treated Ref's never-captured rep (unknown) as not-unmet, and
+        // the gates read only the captured badge via an exact-key
+        // lookup. Both now share scoring::current_trader_ll, and "met"
+        // requires a KNOWN rep at/above the threshold.
+        let dir = TestDir::new("v219-ref");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({ "daily_templates": [], "quests": {}, "traders": {}, "targets": [] }).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({ "traders": {}, "items": {}, "quests": {} }).to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let mut ll_gates = HashMap::new();
+        ll_gates.insert("Ref".to_string(), 2);
+
+        // Case A: badge LL1 captured, rep never captured, level 24.
+        // Gate reads the badge (current 1, unmet); the bar must not
+        // claim the requirements are met.
+        let mut manual = Manual::default();
+        manual.trader_state.insert(
+            "Ref".to_string(),
+            TraderState { ll: Some(1), rep: None, captured_utc: None },
+        );
+        let gates = eval_target_gates(None, &ll_gates, None, None, None, &manual, 24, &meta);
+        let g = gates.iter().find(|g| g["kind"] == "trader_ll").unwrap();
+        assert_eq!(g["current"], 1);
+        assert_eq!(g["met"], false);
+        let toggles = scoring::compute_rep_toggles_with_state(
+            24,
+            &BTreeMap::new(),
+            &manual.trader_state,
+            &meta,
+            &Anchors::embedded_default(),
+        );
+        let ref_toggle = toggles.iter().find(|t| t.trader == "Ref").unwrap();
+        assert_eq!(ref_toggle.current_ll, Some(1));
+        assert_ne!(
+            ref_toggle.binding_gap.as_deref(),
+            Some("met"),
+            "unknown rep must never read as requirements met"
+        );
+
+        // Case B: rep captured at 0.30 (>= LL2's 0.25) at level 24 ->
+        // the shared derivation raises the effective LL to 2 even
+        // though the badge still says 1, and the gate is met.
+        manual.trader_state.get_mut("Ref").unwrap().rep = Some(0.30);
+        let gates = eval_target_gates(None, &ll_gates, None, None, None, &manual, 24, &meta);
+        let g = gates.iter().find(|g| g["kind"] == "trader_ll").unwrap();
+        assert_eq!(g["current"], 2);
+        assert_eq!(g["met"], true);
+    }
+
+    #[test]
+    fn v219_loot_unified_rows_merge_trader_and_flea() {
+        let dir = TestDir::new("v219-loot-unified");
+        let meta_json = json!({
+            "version": 3,
+            "items": { "b1": "Bolts", "f1": "Fuel tank" },
+            "item_market": {
+                "b1": {"w": 1, "h": 1, "s": 1, "g": "barter", "t": "Therapist", "tp": 30000, "tps": 30000, "fp": 45000, "fps": 45000, "fo": 22},
+                "f1": {"w": 2, "h": 2, "s": 4, "g": "fuel", "t": "Jaeger", "tp": 60000, "tps": 15000, "fp": 160000, "fps": 40000, "fo": 8}
+            },
+            "flea_meta": {"source": "regular", "min_level": 15, "enabled": true}
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let loot = compute_loot_rankings(&meta, &[], 20, 10, None, &[]);
+        let unified = loot["unified"].as_array().unwrap();
+        assert_eq!(unified.len(), 2);
+        let bolts = unified.iter().find(|r| r["name"] == "Bolts").unwrap();
+        assert_eq!(bolts["trader_price"], 30000);
+        assert_eq!(bolts["trader_pps"], 30000);
+        assert_eq!(bolts["sell_to"], "Therapist");
+        assert_eq!(bolts["flea_price"], 45000);
+        assert_eq!(bolts["flea_pps"], 45000);
+        assert_eq!(bolts["offers"], 22);
+        assert_eq!(bolts["flea_vs_trader"], 15000);
+        // Ranked by best per-slot across both markets: Bolts 45k > Fuel 40k.
+        assert_eq!(unified[0]["name"], "Bolts");
+        // Legacy leaderboards remain for other consumers.
+        assert_eq!(loot["best_trader"].as_array().unwrap().len(), 2);
+        assert_eq!(loot["best_flea"].as_array().unwrap().len(), 2);
     }
 
     #[test]

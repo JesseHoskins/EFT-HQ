@@ -209,8 +209,34 @@ pub struct QuestMeta {
     pub note: Option<String>,
 }
 
-fn one_f64() -> f64 {
-    1.0
+fn one_i64() -> i64 {
+    1
+}
+
+/// Item counts are integers. The upstream dataset expresses some
+/// currency-denominated barter requirements (Ref's GP coin barters) as
+/// fractions — a RUB cost divided by the coin's price — which rendered
+/// in the UI as "GP coin x157.68" (v2.19 bug). Normalize at this
+/// ingestion boundary: any fractional count is rounded UP, because a
+/// player must hand over whole items and must never be shown a
+/// requirement smaller than the real one.
+fn ceil_count<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(i)
+            } else if let Some(f) = n.as_f64() {
+                Ok(f.ceil() as i64)
+            } else {
+                Ok(1)
+            }
+        }
+        _ => Ok(1),
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Default, Debug)]
@@ -218,8 +244,8 @@ pub struct BarterReq {
     pub item: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default = "one_f64")]
-    pub count: f64,
+    #[serde(default = "one_i64", deserialize_with = "ceil_count")]
+    pub count: i64,
 }
 
 #[derive(Deserialize, Clone, Default)]

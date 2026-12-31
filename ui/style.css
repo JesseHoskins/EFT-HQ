@@ -4815,6 +4815,62 @@ th {
 }
 .flea-toggle-btn:hover { border-color: var(--amber); color: var(--text); }
 
+/* v2.19: Items unified table + economy switch + Needed Now source tags */
+.items-panel .loot-filter-bar { margin: 2px 0 10px; }
+.eco-switch {
+  margin-left: auto;
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.eco-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+.eco-switch button.on {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+}
+.loot-verdict {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.loot-verdict.is-keep { color: var(--green, #7bc47f); border-color: rgba(123, 196, 127, 0.45); }
+.loot-verdict.is-hold { color: var(--amber); border-color: var(--amber-border); }
+.loot-verdict.is-sell { color: var(--muted); }
+.loot-delta-up { color: var(--green, #7bc47f); }
+.loot-est { color: var(--faint); }
+.watch-fir {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.watch-src {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.watch-src.is-quest { color: var(--amber); border-color: var(--amber-border); }
+
 /* v2.11: captured daily objectives */
 .daily-objectives {
   padding: 3px 0 7px 22px;
@@ -5026,6 +5082,102 @@ th {
 }
 
 /* v2.13: Targets page */
+/* v2.19: Targets bands, master-detail, stepper */
+.target-band { margin-bottom: 18px; }
+.target-band-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 2px 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.target-card.is-achieved { opacity: 0.55; }
+.target-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.target-detail-head h2 { margin: 0; font-size: 16px; }
+.target-detail-best { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.target-md {
+  display: grid;
+  grid-template-columns: minmax(210px, 280px) 1fr;
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 760px) {
+  .target-md { grid-template-columns: 1fr; }
+}
+.target-routes { display: grid; gap: 6px; }
+.route-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  background: var(--surf-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--text);
+}
+.route-row:hover { border-color: var(--amber-border); }
+.route-row.is-selected { border-color: var(--amber); background: rgba(255, 255, 255, 0.05); }
+.route-row-main { font-size: 13px; font-weight: 600; }
+.route-row-dist {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.route-dist-ready { color: var(--sell); font-weight: 600; }
+.route-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  background: var(--surf-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.route-sum-progress { color: var(--text); font-weight: 600; }
+.route-sum-gates { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.route-sum-maps { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.route-map-pill {
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  color: var(--muted);
+}
+.step-done-block { margin-bottom: 6px; }
+.step-done-toggle {
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 2px;
+}
+.step-done-toggle:hover { color: var(--text); }
+.target-steps.is-compact .target-step { padding-top: 4px; padding-bottom: 4px; }
+.target-step.is-line { cursor: pointer; align-items: center; }
+.step-line-name { flex: 1 1 auto; font-size: 13px; }
+.step-line-map { color: var(--faint); font-size: 11.5px; }
+.step-nodocs { color: var(--faint); font-size: 11.5px; font-style: italic; margin-top: 2px; }
+.step-name[data-step-toggle] { cursor: pointer; }
+
 .target-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));

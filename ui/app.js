@@ -128,9 +128,15 @@ let dailiesOpen = false;
 let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
 let editingHideoutStation = null;
-let itemsSearchQuery = "";
 let lootGroups = new Set(); // empty = All
 let lootViewMode = "table"; // per-session: "table" | "grid"
+// v2.19 Items: economy mode is a view over ONE unified table. ecoView
+// "traders" forces the traders-only view even if the market is open;
+// anything else follows the snapshot's flea_open state (manual override
+// or a real flea event). showPreFleaEst adds the muted pre-flea
+// estimate column in traders-only mode; off by default.
+let ecoView = null;
+let showPreFleaEst = false;
 const comingUpGroupOpen = new Set(); // per-session expanded Coming Up group keys
 const COMING_UP_GROUPS = [
   ["key", "Keys", "Future quest keys"],
@@ -139,6 +145,11 @@ const COMING_UP_GROUPS = [
   ["later", "Later", "4+ quest steps away or unscheduled"],
 ];
 let targetSel = null;
+// v2.19 Targets master-detail: selected route per target (defaults to
+// the server's closest route) and stepper expansion state (downstream
+// steps expanded on click; the completed block's toggle).
+let targetRouteSel = {};
+let targetStepsOpen = new Set();
 let lootNameQuery = "";
 const LOOT_GROUP_LABELS = [
   ["all", "All"], ["key", "Keys"], ["barter", "Barter"], ["fuel", "Fuel"],
@@ -190,14 +201,16 @@ function filterLootRowsByName(rows) {
   return rows.filter((r) => String(r?.name || r?.item || "").toLowerCase().includes(q));
 }
 
+function effectiveFlea(loot) {
+  return !!(loot && loot.flea_open) && ecoView !== "traders";
+}
+
 function updateLootLists() {
   const loot = S?.loot && typeof S.loot === "object" ? S.loot : null;
-  const traderWrap = $("#loot-trader-content");
-  const fleaWrap = $("#loot-flea-content");
-  const traderRows = filterLootRowsByName(loot?.best_trader);
-  const fleaRows = filterLootRowsByName(loot?.best_flea);
-  if (traderWrap) traderWrap.innerHTML = renderLootListHtml(traderRows, false);
-  if (fleaWrap) fleaWrap.innerHTML = renderLootListHtml(fleaRows, true);
+  const wrap = $("#loot-unified-content");
+  if (!wrap) return;
+  const rows = filterLootRowsByName(loot?.unified);
+  wrap.innerHTML = renderUnifiedLootHtml(rows, effectiveFlea(loot));
 }
 let tasksCompletedOpen = false;
 const tasksGroupOpen = new Map([
@@ -1328,6 +1341,14 @@ function render() {
 function renderRepToggleBar() {
   const el = $("#rep-toggle-bar");
   if (!el) return;
+  // v2.19: the NEED REP bar is a control only on Dispatch and Tasks
+  // (it re-ranks rep quests there). Everywhere else it was decoration
+  // eating vertical space, so it renders only on those two views.
+  if (activeView !== "dispatch" && activeView !== "tasks") {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
   const toggles = Array.isArray(S?.rep_toggles) ? S.rep_toggles : [];
   if (!toggles.length) {
     el.classList.add("hidden");
@@ -1512,7 +1533,14 @@ function renderGlobalWatchFor() {
   el.innerHTML = "";
 }
 
+// v2.19: Needed Now is the Items page's top section and every entry
+// carries a source tag — active quest (FiR), hideout next level, or a
+// target's closest-route barter — so the player sees WHY an item is
+// kept, not just that it is. FIR badges appear only where found-in-raid
+// is actually required (quest FiR items; hideout and barter needs do
+// not require FiR).
 function computeNeededNowItems() {
+  const out = [];
   const firMap = new Map();
   for (const q of S?.quests || []) {
     if (q.state !== "active" || isUnidentifiedQuest(q)) continue;
@@ -1530,7 +1558,52 @@ function computeNeededNowItems() {
       entry.quests.add(qname);
     }
   }
-  return [...firMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+  for (const e of firMap.values()) {
+    out.push({
+      name: e.name,
+      count: e.count,
+      icon: e.icon,
+      source: "quest",
+      fir: true,
+      detail: [...e.quests].sort().join(", "),
+    });
+  }
+  if (Array.isArray(S?.item_index)) {
+    for (const raw of S.item_index) {
+      const it = parseItemIndexEntry(raw);
+      if (!it || !it.hideoutNeeds.length) continue;
+      out.push({
+        name: it.name,
+        count: it.hideoutNeeds.reduce((a, h) => a + h.count, 0),
+        icon: it.icon,
+        source: "hideout",
+        fir: false,
+        detail: it.hideoutNeeds
+          .map((h) => `${h.station}${h.next_level != null ? ` Lv.${h.next_level}` : ""}`)
+          .join(", "),
+      });
+    }
+  }
+  for (const t of S?.targets || []) {
+    const paths = Array.isArray(t.paths) ? t.paths : [];
+    const p = paths[0]; // server ranks paths by proximity: [0] is closest
+    if (!p || p.status === "available") continue;
+    for (const r of p.requires_items || []) {
+      const nm = r.name || r.item;
+      if (!nm) continue;
+      out.push({
+        name: nm,
+        count: Number(r.count) > 0 ? Math.ceil(Number(r.count)) : 1,
+        icon: (S.item_icons && (S.item_icons[r.name] || S.item_icons[r.item])) || "",
+        source: "target",
+        fir: false,
+        detail: t.title || "",
+      });
+    }
+  }
+  const order = { quest: 0, hideout: 1, target: 2 };
+  return out.sort((a, b) =>
+    ((order[a.source] ?? 3) - (order[b.source] ?? 3)) || a.name.localeCompare(b.name));
 }
 
 function fmtLootPrice(price, currency) {
@@ -1577,78 +1650,92 @@ function renderQuestBringLine(q) {
   return `<div class="quest-bring-line"><span class="quest-bring-label">Bring</span>${parts.join("")}</div>`;
 }
 
-function renderItemsCheckResultsHtml(query) {
-  const q = String(query || "").trim();
-  if (!q) {
-    return `<div class="empty-msg" style="padding:8px 0 0">Type an item name to check active quests, hideout next level, future quests, or safe to sell.</div>`;
+// ---------- v2.19 unified loot table ----------
+// One row per item (server-merged trader + flea prices in loot.unified).
+// The verdict joins the row against the item index: KEEP = needed now
+// (active quest / hideout next level / target barter), HOLD = needed by
+// a future quest, SELL = no known need.
+function lootNeedsMap() {
+  const map = new Map();
+  if (!Array.isArray(S?.item_index)) return map;
+  for (const raw of S.item_index) {
+    const it = parseItemIndexEntry(raw);
+    if (it) map.set(it.id, it);
   }
-  const matches = searchItemIndex(q);
-  if (!matches.length) {
-    return `<div class="items-check-results"><div class="item-result-empty">No matching item</div></div>`;
-  }
-  return `<div class="items-check-results">${matches.map((item) => {
-    const { activeNeeds, hideoutNeeds, futureNeeds } = splitItemQuestNeeds(item);
-    const lines = [];
-    if (activeNeeds.length > 0) {
-      lines.push(`<span class="item-result-verdict keep">${esc(`KEEP FOR QUEST — ${activeNeeds.map((n) => `${n.count} for ${n.quest}`).join(", ")}`)}</span>`);
-    }
-    if (hideoutNeeds.length > 0) {
-      for (const h of hideoutNeeds) {
-        lines.push(`<span class="item-result-verdict hideout">${esc(`KEEP FOR HIDEOUT — ${formatHideoutNeedLine(h)}`)}</span>`);
-      }
-    }
-    if (futureNeeds.length > 0) {
-      const fText = futureNeeds.map((n) => {
-        const d = n.distance != null ? (n.distance <= 1 ? " (next)" : ` (+${n.distance})`) : "";
-        return `${n.quest}${n.count > 1 ? ` ×${n.count}` : ""}${d}`;
-      }).join(", ");
-      lines.push(`<span class="item-result-verdict future">${esc(`KEEP FOR FUTURE — ${fText}`)}</span>`);
-    }
-    if (!activeNeeds.length && !hideoutNeeds.length && !futureNeeds.length) {
-      lines.push(`<span class="item-result-verdict sell">SAFE TO SELL</span>`);
-    }
-    return `<div class="items-check-row-item">
-      ${renderItemResultIcon(item.icon)}
-      <span class="items-check-name">${esc(item.name)}</span>
-      <span class="items-check-verdicts">${lines.join("")}</span>
-    </div>`;
-  }).join("")}</div>`;
+  return map;
 }
 
-function renderLootTableHtml(rows, isFlea) {
+function lootVerdictFor(row, needsMap) {
+  const it = needsMap.get(row?.item);
+  if (!it) return { cls: "sell", label: "SELL" };
+  const { activeNeeds, hideoutNeeds, futureNeeds } = splitItemQuestNeeds(it);
+  if (activeNeeds.length || hideoutNeeds.length) return { cls: "keep", label: "KEEP" };
+  if (futureNeeds.length) return { cls: "hold", label: "HOLD" };
+  return { cls: "sell", label: "SELL" };
+}
+
+function unifiedBestPps(r, fleaOn) {
+  const t = r?.trader_pps != null ? Number(r.trader_pps) : null;
+  const f = fleaOn && r?.flea_pps != null ? Number(r.flea_pps) : null;
+  return Math.max(t ?? 0, f ?? 0);
+}
+
+function sortUnifiedRows(rows, fleaOn) {
+  return [...rows].sort((a, b) => {
+    const pa = unifiedBestPps(a, fleaOn);
+    const pb = unifiedBestPps(b, fleaOn);
+    if (pb !== pa) return pb - pa;
+    const ta = Math.max(Number(a?.trader_price) || 0, fleaOn ? (Number(a?.flea_price) || 0) : 0);
+    const tb = Math.max(Number(b?.trader_price) || 0, fleaOn ? (Number(b?.flea_price) || 0) : 0);
+    if (tb !== ta) return tb - ta;
+    return String(a?.name || "").localeCompare(String(b?.name || ""));
+  });
+}
+
+function renderUnifiedTableHtml(rows, fleaOn) {
   if (!Array.isArray(rows) || !rows.length) {
-    return `<div class="empty-msg" style="padding:8px 0">No loot ranking entries match the current filter.</div>`;
+    return `<div class="empty-msg" style="padding:8px 0">No loot entries match the current filter.</div>`;
   }
-  const headThird = isFlea ? "Where to sell" : "Trader";
-  const bodyHtml = rows.map((r) => {
+  const needsMap = lootNeedsMap();
+  const showEst = !fleaOn && showPreFleaEst;
+  const sorted = sortUnifiedRows(rows, fleaOn);
+  const bodyHtml = sorted.map((r) => {
     const name = String(r?.name || r?.item || "");
     const slots = Number(r?.slots) > 0 ? Number(r.slots) : 1;
-    const pps = fmtLootPrice(r?.price_per_slot, r?.currency);
-    const total = fmtLootPrice(r?.price, r?.currency);
-    const sellTo = String(r?.sell_to || (isFlea ? "Flea Market" : "—"));
+    const verdict = lootVerdictFor(r, needsMap);
+    const tPps = r?.trader_pps != null ? Number(r.trader_pps) : null;
+    const fPps = r?.flea_pps != null ? Number(r.flea_pps) : null;
+    const fleaWins = fleaOn && fPps != null && (tPps == null || fPps > tPps);
+    const bestPps = fleaWins ? fPps : tPps;
+    const bestTotal = fleaWins ? r?.flea_price : r?.trader_price;
+    const buyer = fleaWins ? "Flea Market" : (r?.sell_to || "—");
+    const delta = fleaOn && tPps != null && fPps != null ? fPps - tPps : null;
     const offersNum = r?.offers != null && Number(r.offers) > 0 ? Number(r.offers) : null;
-    const offersCell = isFlea
-      ? `<td class="num-col num loot-offers"${offersNum === 1 ? ` title="Single listing — may be illiquid"` : ""}>${offersNum != null ? offersNum : "—"}</td>`
-      : "";
     return `<tr>
       <td><span class="loot-item-cell">${renderItemIcon(r?.icon)}<span class="loot-item-name">${esc(name)}</span></span></td>
+      <td><span class="loot-verdict is-${verdict.cls}">${verdict.label}</span></td>
       <td class="num-col num faint">${slots}</td>
-      <td class="num-col num loot-pps" title="Total ${esc(total)}">${esc(pps)}</td>
-      <td>${esc(sellTo)}</td>
-      ${offersCell}
+      <td class="num-col num loot-pps" title="Total ${esc(fmtLootPrice(bestTotal, r?.currency))}">${bestPps != null ? esc(fmtLootPrice(bestPps, r?.currency)) : "—"}</td>
+      <td class="num-col num">${bestTotal != null ? esc(fmtLootPrice(bestTotal, r?.currency)) : "—"}</td>
+      <td>${esc(buyer)}</td>
+      ${fleaOn ? `<td class="num-col num">${fPps != null ? esc(fmtLootPrice(fPps, r?.currency)) : "—"}</td>
+      <td class="num-col num ${delta != null && delta > 0 ? "loot-delta-up" : "faint"}">${delta != null ? `${delta > 0 ? "+" : ""}${esc(fmtLootPrice(delta, r?.currency))}` : "—"}</td>
+      <td class="num-col num loot-offers"${offersNum === 1 ? ` title="Single listing — may be illiquid"` : ""}>${offersNum != null ? offersNum : "—"}</td>` : ""}
+      ${showEst ? `<td class="num-col num loot-est">${fPps != null ? esc(fmtLootPrice(fPps, r?.currency)) : "—"}</td>` : ""}
     </tr>`;
   }).join("");
   return `<div class="loot-table-wrap"><table class="loot-table">
-    <thead><tr><th>Item</th><th class="num-col">Slots</th><th class="num-col">Per slot</th><th>${esc(headThird)}</th>${isFlea ? `<th class="num-col">Offers</th>` : ""}</tr></thead>
+    <thead><tr><th>Item</th><th>Verdict</th><th class="num-col">Slots</th><th class="num-col">Per slot</th><th class="num-col">Total</th><th>${fleaOn ? "Best buyer" : "Trader"}</th>${fleaOn ? `<th class="num-col">Flea /slot</th><th class="num-col">Net Δ</th><th class="num-col">Offers</th>` : ""}${showEst ? `<th class="num-col">Pre-flea est.</th>` : ""}</tr></thead>
     <tbody>${bodyHtml}</tbody>
   </table></div>`;
 }
 
-function renderLootGridHtml(rows, isFlea) {
+function renderUnifiedGridHtml(rows, fleaOn) {
   if (!Array.isArray(rows) || !rows.length) {
-    return `<div class="empty-msg" style="padding:8px 0">No loot ranking entries match the current filter.</div>`;
+    return `<div class="empty-msg" style="padding:8px 0">No loot entries match the current filter.</div>`;
   }
-  const sorted = [...rows].sort((a, b) => (Number(b?.price_per_slot) || 0) - (Number(a?.price_per_slot) || 0));
+  const needsMap = lootNeedsMap();
+  const sorted = sortUnifiedRows(rows, fleaOn);
   const n = sorted.length;
   let tiers;
   if (n === 1) {
@@ -1668,24 +1755,27 @@ function renderLootGridHtml(rows, isFlea) {
     const cardsHtml = list.map((r) => {
       const name = String(r?.name || r?.item || "");
       const slots = Number(r?.slots) > 0 ? Number(r.slots) : 1;
-      const pps = fmtLootPrice(r?.price_per_slot, r?.currency);
-      const total = fmtLootPrice(r?.price, r?.currency);
-      const metaRight = isFlea
-        ? (r?.offers != null && Number(r.offers) > 0 ? `${Number(r.offers)} offers` : "—")
-        : String(r?.sell_to || "—");
+      const verdict = lootVerdictFor(r, needsMap);
+      const tPps = r?.trader_pps != null ? Number(r.trader_pps) : null;
+      const fPps = r?.flea_pps != null ? Number(r.flea_pps) : null;
+      const fleaWins = fleaOn && fPps != null && (tPps == null || fPps > tPps);
+      const bestPps = fleaWins ? fPps : tPps;
+      const bestTotal = fleaWins ? r?.flea_price : r?.trader_price;
+      const buyer = fleaWins ? "Flea" : (r?.sell_to || "—");
       const safeIcon = safeUrl(r?.icon);
       const iconHtml = safeIcon
         ? `<img class="item-icon loot-card-icon" src="${esc(safeIcon)}" alt="" loading="lazy" decoding="async">`
         : `<span class="loot-card-icon-ph" aria-hidden="true"></span>`;
-      return `<div class="loot-card is-${key}" title="${esc(name)} · Total ${esc(total)}">
+      return `<div class="loot-card is-${key}" title="${esc(name)} · Total ${esc(fmtLootPrice(bestTotal, r?.currency))}">
         <div class="loot-card-head">
           ${iconHtml}
           <div class="loot-card-name">${esc(name)}</div>
+          <span class="loot-verdict is-${verdict.cls}">${verdict.label}</span>
         </div>
-        <div class="loot-card-pps num">${esc(pps)}<span class="loot-card-unit">/slot</span></div>
+        <div class="loot-card-pps num">${bestPps != null ? esc(fmtLootPrice(bestPps, r?.currency)) : "—"}<span class="loot-card-unit">/slot</span></div>
         <div class="loot-card-meta">
           <span class="loot-card-slots num">${slots}s</span>
-          <span class="loot-card-right">${esc(metaRight)}</span>
+          <span class="loot-card-right">${esc(buyer)}</span>
         </div>
       </div>`;
     }).join("");
@@ -1696,63 +1786,211 @@ function renderLootGridHtml(rows, isFlea) {
   }).join("")}</div>`;
 }
 
-function renderLootListHtml(rows, isFlea) {
+function renderUnifiedLootHtml(rows, fleaOn) {
   return lootViewMode === "grid"
-    ? renderLootGridHtml(rows, isFlea)
-    : renderLootTableHtml(rows, isFlea);
+    ? renderUnifiedGridHtml(rows, fleaOn)
+    : renderUnifiedTableHtml(rows, fleaOn);
 }
 
 function targetGateChip(g) {
-  const cur = typeof g.current === "number" && !Number.isInteger(g.current)
-    ? g.current.toFixed(2).replace(/0$/, "")
-    : g.current;
-  return `<span class="gate-chip${g.met ? " met" : ""}">${esc(g.label)} · ${esc(String(cur))}/${esc(String(g.required))}</span>`;
+  // v2.19: one readable convention everywhere — a gate is either met
+  // (check) or states its gap in plain words. The old "Label · cur/req"
+  // fraction ("Mechanic LL1 · 2/1") read inverted next to the
+  // done/total step counts and is gone.
+  if (g.met) {
+    return `<span class="gate-chip met">✓ ${esc(g.label)}</span>`;
+  }
+  const req = Number(g.required);
+  const cur = Number(g.current);
+  let gap = "";
+  if (Number.isFinite(req) && Number.isFinite(cur)) {
+    const raw = req - cur;
+    gap = g.kind === "rep"
+      ? ` · ${raw.toFixed(2).replace(/\.?0+$/, "")} to go`
+      : ` · ${Math.max(1, Math.round(raw))} to go`;
+  }
+  return `<span class="gate-chip">${esc(g.label)}${esc(gap)}</span>`;
 }
 
 function fmtReqCount(n) {
+  // Counts are integers (normalized at the data source since v2.19);
+  // ceil defensively so a stray fraction never renders as "x157.68".
   const num = Number(n);
   if (!Number.isFinite(num)) return String(n ?? 1);
-  return Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.?0+$/, "");
+  return String(Math.max(1, Math.ceil(num)));
 }
 
-function renderTargetStepsHtml(steps) {
-  return `<ol class="target-steps">${steps.map((st, i) => {
-    const meta = [];
-    if (st.trader) meta.push(esc(st.trader));
-    if (Array.isArray(st.maps) && st.maps.length) meta.push(esc(st.maps.join(", ")));
-    if (st.min_level) meta.push(`Lvl ${st.min_level}`);
-    if (st.exp) meta.push(`${Number(st.exp).toLocaleString()} EXP`);
-    const state = String(st.state || "");
-    const pct = typeof st.pct === "number" && Number.isFinite(st.pct) ? Math.round(st.pct) : null;
-    const badges = [
-      st.either ? `<span class="step-badge">Either</span>` : "",
-      st.optional ? `<span class="step-badge">Branch</span>` : "",
-      st.missing ? `<span class="step-badge">Not in dataset</span>` : "",
-      state === "completed" ? `<span class="step-state done">Done</span>`
-        : state === "active" ? `<span class="step-state active">Active${pct != null && pct > 0 ? ` · ${pct}%` : ""}</span>`
-        : state === "turnin" ? `<span class="step-state active">Turn in</span>`
-        : state === "failed" ? `<span class="step-state failed">Failed</span>`
-        : state === "available" ? `<span class="step-state avail">Available</span>`
-        : state === "not_started" && st.blocked ? `<span class="step-state locked">Locked</span>`
-        : state === "not_started" ? `<span class="step-state todo">Not started</span>` : "",
-    ].join("");
-    const wiki = safeUrl(st.wiki);
-    const wikiHtml = wiki
-      ? `<a class="step-wiki" href="${esc(wiki)}" target="_blank" rel="noopener" title="Open this quest on the Escape from Tarkov wiki">Wiki ↗</a>`
-      : "";
-    const objs = Array.isArray(st.objectives)
-      ? st.objectives.filter((o) => typeof o === "string" && o)
-      : [];
-    const objsHtml = objs.length
-      ? `<ul class="step-objectives">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>`
-      : "";
-    return `<li class="target-step${state === "completed" ? " is-done" : ""}">
-      <span class="step-idx num">${i + 1}</span>
-      <span class="step-main"><span class="step-name">${esc(st.name)}</span>
-      ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}${objsHtml}</span>
-      <span class="step-badges">${badges}${wikiHtml}</span>
-    </li>`;
-  }).join("")}</ol>`;
+// ---------- v2.19 Targets stepper ----------
+// One route renders as: a slim collapsed "N completed" block, the
+// frontier (first <=3 unfinished steps, fully expanded with objectives
+// and wiki), then dense one-line downstream rows that expand on click.
+function targetStepMetaParts(st) {
+  const meta = [];
+  if (st.trader) meta.push(esc(st.trader));
+  if (Array.isArray(st.maps) && st.maps.length) meta.push(esc(st.maps.join(", ")));
+  if (st.min_level) meta.push(`Lvl ${st.min_level}`);
+  if (st.exp) meta.push(`${Number(st.exp).toLocaleString()} EXP`);
+  return meta;
+}
+
+function targetStepBadgesHtml(st) {
+  const state = String(st.state || "");
+  const pct = typeof st.pct === "number" && Number.isFinite(st.pct) ? Math.round(st.pct) : null;
+  const badges = [
+    st.either ? `<span class="step-badge">Either</span>` : "",
+    st.optional ? `<span class="step-badge">Branch</span>` : "",
+    st.missing ? `<span class="step-badge">Not in dataset</span>` : "",
+    state === "completed" ? `<span class="step-state done">Done</span>`
+      : state === "active" ? `<span class="step-state active">Active${pct != null && pct > 0 ? ` · ${pct}%` : ""}</span>`
+      : state === "turnin" ? `<span class="step-state active">Turn in</span>`
+      : state === "failed" ? `<span class="step-state failed">Failed</span>`
+      : state === "available" ? `<span class="step-state avail">Available</span>`
+      : state === "not_started" && st.blocked ? `<span class="step-state locked">Locked</span>`
+      : state === "not_started" ? `<span class="step-state todo">Not started</span>` : "",
+  ].join("");
+  const wiki = safeUrl(st.wiki);
+  const wikiHtml = wiki
+    ? `<a class="step-wiki" href="${esc(wiki)}" target="_blank" rel="noopener" title="Open this quest on the Escape from Tarkov wiki">Wiki ↗</a>`
+    : "";
+  return `${badges}${wikiHtml}`;
+}
+
+function renderTargetStepFullHtml(st, i, toggleKey) {
+  const state = String(st.state || "");
+  const meta = targetStepMetaParts(st);
+  const objs = Array.isArray(st.objectives)
+    ? st.objectives.filter((o) => typeof o === "string" && o)
+    : [];
+  const objsHtml = objs.length
+    ? `<ul class="step-objectives">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>`
+    : (st.objectives_documented === false
+      ? `<div class="step-nodocs">Objectives not documented yet.</div>`
+      : "");
+  const nameAttrs = toggleKey ? ` data-step-toggle="${esc(toggleKey)}" role="button" tabindex="0" title="Collapse"` : "";
+  return `<li class="target-step${state === "completed" ? " is-done" : ""}">
+    <span class="step-idx num">${i + 1}</span>
+    <span class="step-main"><span class="step-name"${nameAttrs}>${esc(st.name)}</span>
+    ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}${objsHtml}</span>
+    <span class="step-badges">${targetStepBadgesHtml(st)}</span>
+  </li>`;
+}
+
+function renderTargetStepLineHtml(st, i, toggleKey) {
+  const state = String(st.state || "");
+  const maps = Array.isArray(st.maps) && st.maps.length ? st.maps.join(", ") : "";
+  const attrs = toggleKey ? ` data-step-toggle="${esc(toggleKey)}" role="button" tabindex="0" title="Expand step"` : "";
+  return `<li class="target-step is-line${state === "completed" ? " is-done" : ""}"${attrs}>
+    <span class="step-idx num">${i + 1}</span>
+    <span class="step-line-name">${toggleKey ? "▸ " : ""}${esc(st.name)}</span>
+    ${maps ? `<span class="step-line-map">${esc(maps)}</span>` : ""}
+    <span class="step-badges">${targetStepBadgesHtml(st)}</span>
+  </li>`;
+}
+
+function renderStepperHtml(steps, routeKey) {
+  if (!Array.isArray(steps) || !steps.length) return "";
+  const indexed = steps.map((st, i) => [st, i]);
+  const doneSteps = indexed.filter(([st]) => st.state === "completed");
+  const openSteps = indexed.filter(([st]) => st.state !== "completed");
+  const frontier = openSteps.slice(0, 3);
+  const downstream = openSteps.slice(3);
+  let html = "";
+  if (doneSteps.length) {
+    const doneKey = `${routeKey}|done`;
+    const open = targetStepsOpen.has(doneKey);
+    html += `<div class="step-done-block">
+      <button type="button" class="step-done-toggle" data-done-toggle="${esc(doneKey)}">${open ? "▾" : "▸"} <span class="num">${doneSteps.length}</span> completed</button>
+      ${open ? `<ol class="target-steps is-compact">${doneSteps.map(([st, i]) => renderTargetStepLineHtml(st, i, null)).join("")}</ol>` : ""}
+    </div>`;
+  }
+  if (frontier.length) {
+    html += `<ol class="target-steps">${frontier.map(([st, i]) => renderTargetStepFullHtml(st, i, null)).join("")}</ol>`;
+  }
+  if (downstream.length) {
+    html += `<ol class="target-steps is-compact">${downstream.map(([st, i]) => {
+      const key = `${routeKey}|${i}`;
+      return targetStepsOpen.has(key)
+        ? renderTargetStepFullHtml(st, i, key)
+        : renderTargetStepLineHtml(st, i, key);
+    }).join("")}</ol>`;
+  }
+  return html;
+}
+
+function renderRouteSummaryHtml(route) {
+  const steps = Array.isArray(route.steps) ? route.steps : [];
+  const done = Number(route.steps_done) || 0;
+  const total = Number(route.steps_total) || steps.length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const xpLeft = steps
+    .filter((s) => s.state !== "completed")
+    .reduce((a, s) => a + (Number(s.exp) || 0), 0);
+  const gates = Array.isArray(route.gates) ? route.gates : [];
+  const unmet = gates.filter((g) => !g.met);
+  const mapCounts = new Map();
+  for (const s of steps) {
+    for (const m of (Array.isArray(s.maps) ? s.maps : [])) {
+      mapCounts.set(m, (mapCounts.get(m) || 0) + 1);
+    }
+  }
+  const pills = [...mapCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([m, n]) => `<span class="route-map-pill">${esc(m)} ×<span class="num">${n}</span></span>`)
+    .join("");
+  return `<div class="route-summary">
+    <span class="route-sum-progress"><span class="num">${done}/${total}</span> steps · <span class="num">${pct}%</span></span>
+    ${xpLeft ? `<span class="route-sum-xp">≈<span class="num">${xpLeft.toLocaleString()}</span> XP left</span>` : ""}
+    ${unmet.length
+      ? `<span class="route-sum-gates">${unmet.map(targetGateChip).join("")}</span>`
+      : gates.length
+        ? `<span class="route-sum-gates"><span class="gate-chip met">✓ All gates met</span></span>`
+        : ""}
+    ${pills ? `<span class="route-sum-maps">${pills}</span>` : ""}
+  </div>`;
+}
+
+// Crisp distance line for a route: how far away it is, in the player's
+// terms — ready now, steps left, or the exact unmet gates.
+function routeDistanceHtml(p) {
+  const remaining = Number(p.steps_remaining);
+  const parts = [];
+  if (p.proximity === "ready") {
+    parts.push(`<span class="route-dist-ready">Ready now</span>`);
+  } else {
+    if (Number.isFinite(remaining) && remaining > 0) {
+      parts.push(`<span class="num">${remaining}</span> step${remaining === 1 ? "" : "s"} left`);
+    }
+    if (p.proximity === "active") parts.push("in progress");
+  }
+  const unmet = (Array.isArray(p.gates) ? p.gates : []).filter((g) => !g.met);
+  if (unmet.length) {
+    parts.push(unmet.slice(0, 2).map(targetGateChip).join(""));
+  }
+  return parts.join(" · ");
+}
+
+// v2.19 overview ordering: closest first. Achieved targets sink to the
+// end of their band; the rest rank by their closest route's proximity
+// class, then steps remaining.
+function targetOverviewRank(t) {
+  if (t.achieved) return 9;
+  const paths = Array.isArray(t.paths) ? t.paths : [];
+  if (paths.length) {
+    const r = Number(paths[0].proximity_rank);
+    return Number.isFinite(r) ? r : 3;
+  }
+  const steps = Array.isArray(t.steps) ? t.steps : [];
+  if (steps.some((s) => s.state === "active" || s.state === "turnin")) return 1;
+  return t.gates_met ? 2 : 3;
+}
+
+function targetOverviewRemaining(t) {
+  const paths = Array.isArray(t.paths) ? t.paths : [];
+  if (paths.length) {
+    const r = Number(paths[0].steps_remaining);
+    if (Number.isFinite(r)) return r;
+  }
+  return Math.max(0, (Number(t.steps_total) || 0) - (Number(t.steps_done) || 0));
 }
 
 function renderTargets() {
@@ -1766,7 +2004,15 @@ function renderTargets() {
   const sel = targetSel ? targets.find((t) => t.id === targetSel) : null;
   if (!sel) {
     targetSel = null;
-    root.innerHTML = `<div class="target-grid">${targets.map((t) => {
+    const byProximity = (a, b) =>
+      (targetOverviewRank(a) - targetOverviewRank(b))
+      || (targetOverviewRemaining(a) - targetOverviewRemaining(b))
+      || String(a.title || "").localeCompare(String(b.title || ""));
+    const bands = [
+      ["Cases", targets.filter((t) => t.item_id)],
+      ["Endgame & Story", targets.filter((t) => !t.item_id)],
+    ].filter(([, list]) => list.length > 0);
+    const cardHtml = (t) => {
       const total = Number(t.steps_total) || 0;
       const done = Number(t.steps_done) || 0;
       const pct = total ? Math.round((done / total) * 100) : 0;
@@ -1776,25 +2022,34 @@ function renderTargets() {
       const pathCount = hasPaths ? t.paths.length : (Number(t.paths_count) || 0);
       const pStatus = String(t.primary_status || "");
       const pSummary = String(t.primary_status_summary || "");
-      const gateLine = hasPaths && pSummary
-        ? `<span class="${pStatus === "available" ? "target-gates-ok" : "target-gates-open"}">${esc(pSummary)}</span>`
-        : !gates.length
-          ? `<span class="faint">No gates</span>`
-          : unmet === 0
-            ? `<span class="target-gates-ok">All gates met</span>`
-            : `<span class="target-gates-open">${unmet} gate${unmet === 1 ? "" : "s"} open</span>`;
+      // Achieved cards stay quiet: progress only, no gate warnings.
+      const gateLine = t.achieved
+        ? ""
+        : hasPaths && pSummary
+          ? `<span class="${pStatus === "available" ? "target-gates-ok" : "target-gates-open"}">${esc(pSummary)}</span>`
+          : !gates.length
+            ? `<span class="faint">No gates</span>`
+            : unmet === 0
+              ? `<span class="target-gates-ok">All gates met</span>`
+              : `<span class="target-gates-open">${unmet} gate${unmet === 1 ? "" : "s"} open</span>`;
+      const remaining = targetOverviewRemaining(t);
       const metaPrefix = hasPaths
-        ? `<span class="num">${pathCount}</span> path${pathCount === 1 ? "" : "s"} · `
+        ? `<span class="num">${pathCount}</span> path${pathCount === 1 ? "" : "s"}${!t.achieved && remaining > 0 ? ` · <span class="num">${remaining}</span> steps left on closest route` : ""} · `
         : total > 0
           ? `<span class="num">${done}/${total}</span> steps · `
           : "";
-      return `<button type="button" class="target-card" data-target="${esc(t.id)}">
+      return `<button type="button" class="target-card${t.achieved ? " is-achieved" : ""}" data-target="${esc(t.id)}">
         <span class="target-card-title">${t.icon ? renderItemIcon(t.icon) : ""}<span>${esc(t.title)}</span>${t.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</span>
         ${t.subtitle ? `<span class="target-card-sub">${esc(t.subtitle)}</span>` : ""}
         ${total > 0 ? `<span class="target-progress"><span class="target-progress-fill" style="width:${pct}%"></span></span>` : ""}
         <span class="target-card-meta">${metaPrefix}${gateLine}</span>
       </button>`;
-    }).join("")}</div>`;
+    };
+    root.innerHTML = bands.map(([label, list]) => `
+      <div class="target-band">
+        <div class="target-band-head"><span>${esc(label)}</span><span class="num">${list.length}</span></div>
+        <div class="target-grid">${[...list].sort(byProximity).map(cardHtml).join("")}</div>
+      </div>`).join("");
     root.querySelectorAll("[data-target]").forEach((b) => {
       b.addEventListener("click", () => {
         targetSel = b.dataset.target;
@@ -1806,93 +2061,67 @@ function renderTargets() {
 
   const paths = Array.isArray(sel.paths) ? sel.paths : [];
   if (paths.length > 0) {
-    const pathsHtml = paths.map((p, idx) => {
-      const pGates = Array.isArray(p.gates) ? p.gates : [];
-      const pSteps = Array.isArray(p.steps) ? p.steps : [];
-      const pReqs = Array.isArray(p.requires_items) ? p.requires_items : [];
-      const pStatus = String(p.status || "in_progress");
-      const pSummary = String(p.status_summary || "");
-      const pExp = Number(p.route_exp) || 0;
-      const statusCls = pStatus === "available" ? "is-available" : (pStatus === "blocked" ? "is-blocked" : "is-progress");
-      const reqsHtml = pReqs.length
-        ? `<div class="target-path-reqs"><span class="faint">Requires:</span> ${pReqs.map((r) => `<span class="target-req-chip">${esc(r.name || r.item)} <span class="num">×${esc(fmtReqCount(r.count))}</span></span>`).join("")}</div>`
-        : "";
-      let stepsBlock = "";
-      if (pSteps.length > 0) {
-        const metaLine = `<div class="target-route-meta">
-          <span><span class="num">${Number(p.steps_done) || 0}/${Number(p.steps_total) || 0}</span> steps done</span>
-          ${pExp ? `<span>Remaining route yields <span class="num">~${pExp.toLocaleString()}</span> EXP</span>` : ""}
-        </div>`;
-        if (idx === 0 || pSteps.length <= 6) {
-          stepsBlock = metaLine + renderTargetStepsHtml(pSteps);
-        } else {
-          stepsBlock = `<details class="target-path-details">
-            <summary><span class="num">${Number(p.steps_done) || 0}/${Number(p.steps_total) || 0}</span> prerequisite steps${pExp ? ` · ~${pExp.toLocaleString()} EXP remaining` : ""}</summary>
-            ${renderTargetStepsHtml(pSteps)}
-          </details>`;
-        }
-      }
-      return `<section class="target-path">
-        <div class="target-path-head">
-          <span class="target-path-kind">${esc(p.label || p.kind)}</span>
-          ${p.curated ? `<span class="step-badge" title="Curated pattern applied from owner-confirmed UNTAR Ammo Case gate">Curated pattern</span>` : ""}
-          ${p.price_label ? `<span class="target-path-price num">${esc(p.price_label)}</span>` : ""}
-          <span class="target-path-status ${statusCls}">${esc(pSummary)}</span>
-        </div>
-        ${p.subtitle ? `<div class="target-path-sub">${esc(p.subtitle)}</div>` : ""}
-        ${pGates.length ? `<div class="target-gates">${pGates.map(targetGateChip).join("")}</div>` : ""}
-        ${reqsHtml}
-        ${stepsBlock}
-        ${p.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
-        ${p.note ? `<div class="target-note">${esc(p.note)}</div>` : ""}
-      </section>`;
+    // v2.19 master-detail: the left picker lists routes ranked by live
+    // proximity (server order); the right pane shows the SELECTED
+    // route's stepper. Default selection is the closest route.
+    const selPath = paths.find((p) => p.id === targetRouteSel[sel.id]) || paths[0];
+    const pickerHtml = paths.map((p) => {
+      const isSel = p.id === selPath.id;
+      return `<button type="button" class="route-row${isSel ? " is-selected" : ""}" data-route="${esc(p.id)}" title="${esc(p.status_summary || "")}">
+        <span class="route-row-main">${esc(p.label || p.kind)}${p.price_label ? ` · <span class="num">${esc(p.price_label)}</span>` : ""}${p.curated ? ` <span class="step-badge" title="Curated pattern applied from owner-confirmed UNTAR Ammo Case gate">Curated</span>` : ""}</span>
+        <span class="route-row-dist">${routeDistanceHtml(p)}</span>
+      </button>`;
     }).join("");
+    const pReqs = Array.isArray(selPath.requires_items) ? selPath.requires_items : [];
+    const reqsHtml = pReqs.length
+      ? `<div class="target-path-reqs"><span class="faint">Requires:</span> ${pReqs.map((r) => `<span class="target-req-chip">${esc(r.name || r.item)} <span class="num">×${esc(fmtReqCount(r.count))}</span></span>`).join("")}</div>`
+      : "";
+    const best = paths[0];
     root.innerHTML = `<div class="panel target-detail">
-      <div class="items-panel-head">
+      <div class="target-detail-head">
         <button type="button" class="loot-chip" id="target-back">← All targets</button>
         ${sel.icon ? renderItemIcon(sel.icon) : ""}
-        <h2>${esc(sel.title)}</h2>
-        ${sel.achieved ? `<span class="target-done-badge">Achieved</span>` : ""}
+        <div class="target-detail-title">
+          <h2>${esc(sel.title)}${sel.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</h2>
+          <div class="target-detail-best">Closest: ${esc(best.label || best.kind)}${best.price_label ? ` · ${esc(best.price_label)}` : ""} — ${routeDistanceHtml(best)}</div>
+        </div>
       </div>
-      ${sel.subtitle ? `<div class="items-panel-sub">${esc(sel.subtitle)}</div>` : ""}
       ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
-      <div class="target-route-meta">
-        <span><span class="num">${paths.length}</span> acquisition path${paths.length === 1 ? "" : "s"}</span>
-        <span class="faint">Each path shows its own quest and trader loyalty gates. Dispatch is unaffected.</span>
+      <div class="target-md">
+        <div class="target-routes">${pickerHtml}</div>
+        <div class="target-route-detail">
+          ${renderRouteSummaryHtml(selPath)}
+          ${selPath.subtitle ? `<div class="target-path-sub">${esc(selPath.subtitle)}</div>` : ""}
+          ${reqsHtml}
+          ${renderStepperHtml(selPath.steps, `${sel.id}|${selPath.id}`)}
+          ${selPath.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
+          ${selPath.note ? `<div class="target-note">${esc(selPath.note)}</div>` : ""}
+        </div>
       </div>
-      <div class="target-paths">${pathsHtml}</div>
     </div>`;
-    const back = root.querySelector("#target-back");
-    if (back) {
-      back.addEventListener("click", () => {
-        targetSel = null;
-        render();
-      });
-    }
+    bindTargetDetailEvents(root, sel);
     return;
   }
 
-  const gates = Array.isArray(sel.gates) ? sel.gates : [];
   const steps = Array.isArray(sel.steps) ? sel.steps : [];
-  const routeExp = Number(sel.route_exp) || 0;
   root.innerHTML = `<div class="panel target-detail">
-    <div class="items-panel-head">
+    <div class="target-detail-head">
       <button type="button" class="loot-chip" id="target-back">← All targets</button>
       ${sel.icon ? renderItemIcon(sel.icon) : ""}
-      <h2>${esc(sel.title)}</h2>
-      ${sel.achieved ? `<span class="target-done-badge">Achieved</span>` : ""}
+      <div class="target-detail-title">
+        <h2>${esc(sel.title)}${sel.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</h2>
+        ${sel.subtitle ? `<div class="target-detail-best">${esc(sel.subtitle)}</div>` : ""}
+      </div>
     </div>
-    ${sel.subtitle ? `<div class="items-panel-sub">${esc(sel.subtitle)}</div>` : ""}
-    ${gates.length ? `<div class="target-gates">${gates.map(targetGateChip).join("")}</div>` : ""}
-    <div class="target-route-meta">
-      <span><span class="num">${Number(sel.steps_done) || 0}/${Number(sel.steps_total) || 0}</span> steps done</span>
-      ${routeExp ? `<span>Remaining route yields <span class="num">~${routeExp.toLocaleString()}</span> EXP</span>` : ""}
-      <span class="faint">Strict order — fastest route, not leverage order. Dispatch is unaffected.</span>
-    </div>
-    ${renderTargetStepsHtml(steps)}
+    ${renderRouteSummaryHtml(sel)}
+    ${renderStepperHtml(steps, sel.id)}
     ${sel.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
     ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
   </div>`;
+  bindTargetDetailEvents(root, sel);
+}
+
+function bindTargetDetailEvents(root, sel) {
   const back = root.querySelector("#target-back");
   if (back) {
     back.addEventListener("click", () => {
@@ -1900,6 +2129,24 @@ function renderTargets() {
       render();
     });
   }
+  root.querySelectorAll("[data-route]").forEach((b) => {
+    b.addEventListener("click", () => {
+      targetRouteSel[sel.id] = b.dataset.route;
+      render();
+    });
+  });
+  const toggle = (key) => {
+    if (!key) return;
+    if (targetStepsOpen.has(key)) targetStepsOpen.delete(key);
+    else targetStepsOpen.add(key);
+    render();
+  };
+  root.querySelectorAll("[data-step-toggle]").forEach((el) => {
+    el.addEventListener("click", () => toggle(el.dataset.stepToggle));
+  });
+  root.querySelectorAll("[data-done-toggle]").forEach((el) => {
+    el.addEventListener("click", () => toggle(el.dataset.doneToggle));
+  });
 }
 
 function classifyComingUp(c) {
@@ -2028,28 +2275,33 @@ function bindComingUpEvents(container, comingUpRaw) {
 function renderItems() {
   const root = $("#items-body");
   if (!root || !S) return;
+  // v2.19 layout: Needed Now first (promoted, source-tagged), Coming Up
+  // as an expandable drawer under it, then ONE unified loot table. The
+  // old in-page Check Item panel is gone — the navbar input is the only
+  // item check (its verdict renders in the top bar).
   const neededNow = computeNeededNowItems();
+  const srcLabels = { quest: "Quest", hideout: "Hideout", target: "Target" };
   const neededHtml = neededNow.length
     ? `<div class="watch-strip-items">${neededNow.map((w) => {
-        const qnames = [...w.quests].sort().join(", ");
-        return `<span class="watch-chip" title="${esc(qnames)}">
+        return `<span class="watch-chip" title="${esc(w.detail || "")}">
           ${renderItemIcon(w.icon)}
           <span class="watch-name">${esc(w.name)}</span>
           <span class="watch-qty num">×${w.count}</span>
-          <span class="watch-quests">${esc(qnames)}</span>
+          ${w.fir ? `<span class="watch-fir">FIR</span>` : ""}
+          <span class="watch-src is-${esc(w.source)}">${esc(srcLabels[w.source] || w.source)}</span>
+          ${w.detail ? `<span class="watch-quests">${esc(w.detail)}</span>` : ""}
         </span>`;
       }).join("")}</div>`
-    : `<div class="empty-msg" style="padding:4px 0">No active found-in-raid items right now.</div>`;
+    : `<div class="empty-msg" style="padding:4px 0">Nothing needed right now — no active quest FiR items, hideout next-level items, or target barter items.</div>`;
 
   const comingUpRaw = Array.isArray(S?.coming_up) ? S.coming_up : [];
 
   const loot = S?.loot && typeof S.loot === "object" ? S.loot : null;
-  const fleaOpen = !!(loot && loot.flea_open);
+  const fleaOn = effectiveFlea(loot);
   const fleaLabel = (loot && typeof loot.flea_label === "string" && loot.flea_label.trim())
     ? loot.flea_label.trim()
-    : (fleaOpen ? "LIVE MARKET DATA" : "PRE-OPENING MARKET DATA");
-  const traderRows = filterLootRowsByName(loot?.best_trader);
-  const fleaRows = filterLootRowsByName(loot?.best_flea);
+    : (loot?.flea_open ? "LIVE MARKET DATA" : "PRE-OPENING MARKET DATA");
+  const unifiedRows = filterLootRowsByName(loot?.unified);
   const groupCounts = (loot && typeof loot.group_counts === "object" && loot.group_counts) || {};
   const groupTotal = Object.values(groupCounts).reduce((a, b) => a + (Number(b) || 0), 0);
   const chipsHtml = LOOT_GROUP_LABELS.map(([code, label]) => {
@@ -2058,20 +2310,13 @@ function renderItems() {
     const isOn = code === "all" ? lootGroups.size === 0 : lootGroups.has(code);
     return `<button type="button" class="loot-chip${isOn ? " on" : ""}" data-loot-group="${code}" aria-pressed="${isOn ? "true" : "false"}">${esc(label)}${count}</button>`;
   }).join("");
+  const overrideChip = loot?.flea_override === true
+    ? `<button type="button" class="flea-toggle-btn" data-flea-override="auto" title="You marked the flea market open. Click to return to automatic detection.">Marked open · Auto</button>`
+    : loot?.flea_override === false
+      ? `<button type="button" class="flea-toggle-btn" data-flea-override="auto" title="You marked the flea market closed. Click to return to automatic detection.">Marked closed · Auto</button>`
+      : "";
 
   root.innerHTML = `<div class="items-stack">
-    <div class="panel items-panel">
-      <div class="items-panel-head">
-        <h2>Check Item</h2>
-        <span class="items-panel-sub">Active quest &gt; Hideout next level &gt; Future quest &gt; Sell</span>
-      </div>
-      <div class="items-check-row">
-        <input id="items-check-input" class="items-check-input" type="search" autocomplete="off" spellcheck="false"
-          value="${esc(itemsSearchQuery)}" placeholder="Search item (found-in-raid keep or sell)…">
-      </div>
-      <div id="items-check-results-wrap">${renderItemsCheckResultsHtml(itemsSearchQuery)}</div>
-    </div>
-
     <div class="panel items-panel">
       <div class="items-panel-head">
         <h2>Watch For</h2>
@@ -2089,38 +2334,29 @@ function renderItems() {
       </div>
     </div>
 
-    <div class="loot-filter-bar">
-      <div class="loot-chips" role="group" aria-label="Loot categories">${chipsHtml}</div>
-      <div class="loot-bar-right">
-        <div class="loot-view-toggle" role="group" aria-label="Loot view mode">
-          <button type="button" class="${lootViewMode === "table" ? "on" : ""}" data-loot-view="table" aria-pressed="${lootViewMode === "table" ? "true" : "false"}">Table</button>
-          <button type="button" class="${lootViewMode === "grid" ? "on" : ""}" data-loot-view="grid" aria-pressed="${lootViewMode === "grid" ? "true" : "false"}">Grid</button>
+    <div class="panel items-panel">
+      <div class="items-panel-head">
+        <h2>Loot — keep or sell</h2>
+        <span class="loot-flea-badge${loot?.flea_open ? " is-live" : ""}" title="${esc(loot?.flea_reason || "")}">${esc(fleaLabel)}</span>
+        ${overrideChip}
+        <div class="eco-switch" role="group" aria-label="Economy mode">
+          <button type="button" class="${!fleaOn ? "on" : ""}" data-eco="traders" aria-pressed="${!fleaOn ? "true" : "false"}">Traders Only</button>
+          <button type="button" class="${fleaOn ? "on" : ""}" data-eco="both" aria-pressed="${fleaOn ? "true" : "false"}" title="${loot?.flea_open ? "Show flea columns inline" : "The hub only auto-opens flea on a real flea sale in your logs. Click to mark the market open."}">Traders + Flea</button>
         </div>
-        <input id="loot-name-input" class="items-check-input loot-name-input" type="search" autocomplete="off" spellcheck="false"
-          value="${esc(lootNameQuery)}" placeholder="Filter loot by name (e.g. tape, bolts)…">
       </div>
-    </div>
-
-    <div class="items-loot-grid">
-      <div class="panel items-panel">
-        <div class="items-panel-head">
-          <h2>Best to sell to traders</h2>
-          <span class="items-panel-sub">Ranked by price per slot</span>
+      <div class="loot-filter-bar">
+        <div class="loot-chips" role="group" aria-label="Loot categories">${chipsHtml}</div>
+        <div class="loot-bar-right">
+          ${!fleaOn ? `<button type="button" class="loot-chip${showPreFleaEst ? " on" : ""}" data-est-toggle aria-pressed="${showPreFleaEst ? "true" : "false"}" title="Show a muted pre-opening flea estimate column. Off by default; never displaces live trader value.">Pre-flea est.</button>` : ""}
+          <div class="loot-view-toggle" role="group" aria-label="Loot view mode">
+            <button type="button" class="${lootViewMode === "table" ? "on" : ""}" data-loot-view="table" aria-pressed="${lootViewMode === "table" ? "true" : "false"}">Table</button>
+            <button type="button" class="${lootViewMode === "grid" ? "on" : ""}" data-loot-view="grid" aria-pressed="${lootViewMode === "grid" ? "true" : "false"}">Grid</button>
+          </div>
+          <input id="loot-name-input" class="items-check-input loot-name-input" type="search" autocomplete="off" spellcheck="false"
+            value="${esc(lootNameQuery)}" placeholder="Filter loot by name (e.g. tape, bolts)…">
         </div>
-        <div id="loot-trader-content">${renderLootListHtml(traderRows, false)}</div>
       </div>
-      <div class="panel items-panel">
-        <div class="items-panel-head">
-          <h2>Best flea pickups</h2>
-          <span class="loot-flea-badge${fleaOpen ? " is-live" : ""}" title="${esc(loot?.flea_reason || "")}">${esc(fleaLabel)}</span>
-          ${loot?.flea_override === true
-            ? `<button type="button" class="flea-toggle-btn" data-flea-override="auto" title="You marked the flea market open. Click to return to automatic detection.">Marked open · Auto</button>`
-            : loot?.flea_override === false
-              ? `<button type="button" class="flea-toggle-btn" data-flea-override="auto" title="You marked the flea market closed. Click to return to automatic detection.">Marked closed · Auto</button>`
-              : `<button type="button" class="flea-toggle-btn" data-flea-override="open" title="The hub only auto-opens this on a real flea sale in your logs. If the market has opened in game, mark it here.">Mark flea open</button>`}
-        </div>
-        <div id="loot-flea-content">${renderLootListHtml(fleaRows, true)}</div>
-      </div>
+      <div id="loot-unified-content">${renderUnifiedLootHtml(unifiedRows, fleaOn)}</div>
     </div>
   </div>`;
 
@@ -2131,6 +2367,27 @@ function renderItems() {
   root.querySelectorAll("[data-loot-view]").forEach((btn) => {
     btn.addEventListener("click", () => setLootViewMode(btn.dataset.lootView));
   });
+  root.querySelectorAll("[data-eco]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.eco === "traders") {
+        ecoView = "traders";
+        render();
+      } else if (loot?.flea_open) {
+        ecoView = "both";
+        render();
+      } else {
+        // Marking the market open is the existing manual override.
+        patchFleaOverride(true);
+      }
+    });
+  });
+  const estBtn = root.querySelector("[data-est-toggle]");
+  if (estBtn) {
+    estBtn.addEventListener("click", () => {
+      showPreFleaEst = !showPreFleaEst;
+      render();
+    });
+  }
   const lootNameInp = root.querySelector("#loot-name-input");
   if (lootNameInp) {
     lootNameInp.addEventListener("input", () => {
@@ -2141,15 +2398,7 @@ function renderItems() {
   const fleaBtn = root.querySelector("[data-flea-override]");
   if (fleaBtn) {
     fleaBtn.addEventListener("click", () => {
-      patchFleaOverride(fleaBtn.dataset.fleaOverride === "open" ? true : null);
-    });
-  }
-  const inp = $("#items-check-input");
-  const outWrap = $("#items-check-results-wrap");
-  if (inp && outWrap) {
-    inp.addEventListener("input", () => {
-      itemsSearchQuery = inp.value;
-      outWrap.innerHTML = renderItemsCheckResultsHtml(itemsSearchQuery);
+      patchFleaOverride(null);
     });
   }
 }

@@ -467,6 +467,55 @@ fn trader_levels_for(trader: &str, meta: &Meta) -> Vec<TraderLevel> {
         .collect()
 }
 
+/// Case-insensitive `trader_state` lookup — the single access path for
+/// standings. Target route gates previously did an exact-key `get`, so a
+/// differently-cased stored key read as 0/absent there while the NEED REP
+/// bar (which used this fallback) saw the real value.
+pub fn trader_state_lookup<'a>(
+    trader_state: &'a BTreeMap<String, TraderState>,
+    trader: &str,
+) -> Option<&'a TraderState> {
+    trader_state.get(trader).or_else(|| {
+        trader_state
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(trader))
+            .map(|(_, v)| v)
+    })
+}
+
+/// THE loyalty-level derivation, shared by the NEED REP bar
+/// (`compute_rep_toggles_with_state`) and target route gates
+/// (`state::eval_target_gates`) so the two can never disagree about
+/// whether a trader level is met (v2.19 Ref divergence fix).
+///
+/// Returns `None` when the hub has no standings row for the trader at
+/// all. Otherwise the effective LL is the captured badge value, raised
+/// by whatever the dataset thresholds prove: in game, LL is a pure
+/// function of (player level, rep), so when rep is known, the highest
+/// threshold the player satisfies is a floor the (possibly stale) badge
+/// can only lag behind. When rep is unknown, only the badge counts —
+/// an unknown rep must never "prove" a level.
+pub fn current_trader_ll(
+    trader: &str,
+    trader_state: &BTreeMap<String, TraderState>,
+    player_level: i64,
+    meta: &Meta,
+) -> Option<i64> {
+    let ts = trader_state_lookup(trader_state, trader)?;
+    let mut ll = ts.ll.unwrap_or(0);
+    if ts.ll.is_some() || ts.rep.is_some() {
+        ll = ll.max(1);
+    }
+    if let Some(rep) = ts.rep {
+        for t in trader_levels_for(trader, meta) {
+            if player_level >= t.min_level && rep >= t.min_rep - 1e-9 {
+                ll = ll.max(t.level);
+            }
+        }
+    }
+    Some(ll)
+}
+
 pub fn compute_rep_toggles(
     player_level: i64,
     manual_need_rep: &BTreeMap<String, bool>,
@@ -504,13 +553,8 @@ pub fn compute_rep_toggles_with_state(
             .always_on_traders
             .iter()
             .any(|t| t.eq_ignore_ascii_case(&trader));
-        let ts = trader_state.get(&trader).or_else(|| {
-            trader_state
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(&trader))
-                .map(|(_, v)| v)
-        });
-        let current_ll = ts.and_then(|s| s.ll);
+        let ts = trader_state_lookup(trader_state, &trader);
+        let current_ll = current_trader_ll(&trader, trader_state, player_level, meta);
         let current_rep = ts.and_then(|s| s.rep);
         let next_ll_target = current_ll.and_then(|ll| lvls.iter().find(|l| l.level == ll + 1));
 
@@ -520,12 +564,20 @@ pub fn compute_rep_toggles_with_state(
                 let rg = current_rep.map(|r| round2(t.min_rep - r));
                 let rep_unmet = rg.map(|g| g > 1e-9).unwrap_or(false);
                 let lvl_unmet = lg > 0;
+                // "met" is a claim the player HAS the next level's
+                // requirements — it requires a KNOWN rep at/above the
+                // threshold. An unknown rep (Ref's rep is never
+                // captured) must not read as met: that is exactly how
+                // the bar used to announce "Ref LL2 · met" while route
+                // gates correctly blocked on Ref LL2 (v2.19 fix).
                 let bg = if rep_unmet {
                     Some("rep".to_string())
                 } else if lvl_unmet {
                     Some("level".to_string())
-                } else {
+                } else if rg.is_some() {
                     Some("met".to_string())
+                } else {
+                    None
                 };
                 let level_hit = lg <= anchors.rep.auto_within_levels;
                 let rep_hit = rg

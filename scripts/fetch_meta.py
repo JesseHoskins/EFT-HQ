@@ -17,6 +17,18 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 OUT = os.path.join(os.path.dirname(__file__), "..", "data", "tarkov-meta.json")
 
 
+def int_count(v):
+    """Item counts are integers. The upstream dataset expresses some
+    currency-denominated barter requirements (Ref's GP coin barters) as
+    fractions — a RUB cost divided by the coin's price — which rendered
+    in the app as "GP coin x157.68". Round UP: a player hands over whole
+    items, and a requirement must never be understated."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return 1
+    import math
+    return max(1, int(math.ceil(v)))
+
+
 def fetch(name, required=True, base=BASE):
     req = urllib.request.Request(f"{base}/{name}", headers=UA)
     try:
@@ -201,7 +213,7 @@ def main():
             item_rewards.append({
                 "item": iid,
                 "name": item_name(iid),
-                "count": ir.get("count") or 1,
+                "count": int_count(ir.get("count")),
             })
         offer_unlocks = []
         for ou in fr.get("offerUnlock") or []:
@@ -292,13 +304,13 @@ def main():
         pid = prod.get("item")
         if not pid or pid not in items:
             continue
-        reqs = [{"item": r["item"], "name": item_name(r["item"]), "count": r.get("count") or 1}
+        reqs = [{"item": r["item"], "name": item_name(r["item"]), "count": int_count(r.get("count"))}
                 for r in c.get("requiredItems", [])
                 if r.get("item") in items and not (r.get("attributes") or {}).get("tool")]
         tu = c.get("taskUnlock")
         craft_entry = {"station": station_name.get(c.get("station"), c.get("station")),
                        "level": c.get("level"), "product": pid,
-                       "product_name": item_name(pid), "product_count": prod.get("count") or 1,
+                       "product_name": item_name(pid), "product_count": int_count(prod.get("count")),
                        "requires": reqs}
         if tu:
             craft_entry["task_unlock"] = tu
@@ -320,11 +332,10 @@ def main():
             rid = r.get("item")
             if not rid or rid not in items:
                 continue
-            cnt = r.get("count")
             reqs.append({
                 "item": rid,
                 "name": item_name(rid) or rid,
-                "count": cnt if isinstance(cnt, (int, float)) else 1,
+                "count": int_count(r.get("count")),
             })
         tu = b.get("taskUnlock")
         b_entry = {
