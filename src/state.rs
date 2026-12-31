@@ -2395,6 +2395,14 @@ pub fn build_snapshot_full_for_build(
         if !effective_objectives.is_empty() {
             q.insert("objectives".into(), json!(effective_objectives));
         }
+        // v2.25A: collapsed milestone lines ride along when the meta
+        // objectives were the effective ones (milestones are derived
+        // from them); manual-only quests keep plain objectives.
+        if let Some(qm) = qmeta_ref {
+            if !qm.objectives.is_empty() && !qm.milestones.is_empty() {
+                q.insert("milestones".into(), json!(qm.milestones));
+            }
+        }
         if let Some(qm) = qmeta_ref {
             if let Some(w) = &qm.wiki {
                 q.insert("wiki".into(), json!(w));
@@ -3540,55 +3548,154 @@ pub fn build_snapshot_full_for_build(
         let mut fir_out: Vec<Value> = Vec::new();
         let mut items_out: Vec<Value> = Vec::new();
         let mut kit_out: Vec<Value> = Vec::new();
+        let mut stash_out: Vec<Value> = Vec::new();
         let mut seen_fir: HashMap<String, usize> = HashMap::new();
-        let mut seen_it: HashMap<String, usize> = HashMap::new();
-        let mut seen_kit: HashSet<String> = HashSet::new();
         if !qm.required_items.is_empty() {
+            // v2.25A: classify each required item ONCE, by what the
+            // player actually does with it. The same item can appear
+            // under several objective types (find + hand over, find +
+            // plant) and the bucket must reflect the real action:
+            //   weapon               -> kit (carried in as your gun)
+            //   plantItem            -> brought in and used in the raid
+            //                           (KEYS when the item is a key by type)
+            //   giveItem/buildWeapon -> stash actions (hand over /
+            //                           assemble) — never raid bring;
+            //                           they surface on the quest card
+            //                           as the [Stash: ...] tag instead.
+            //                           EXCEPTION: a FiR hand-in stays on
+            //                           the FiR list — the obligation
+            //                           that matters in raid is FINDING
+            //                           it; the hand-over is the turn-in.
+            //   key by item type     -> KEYS (real category data via
+            //                           meta.is_key_item, never name matching)
+            //   found-in-raid        -> the FiR loot list
+            //   anything else        -> items
+            // A plantItem entry outranks a giveItem entry for the same
+            // item (Sanitary Standards: you DO carry it in to plant).
+            struct ReqAgg {
+                name: String,
+                icon: Option<String>,
+                kit_count: i64,
+                plant_count: i64,
+                stash_count: i64,
+                stash_fir: bool,
+                stash_kind: String, // "giveItem" wins over "buildWeapon"
+                fir_count: i64,
+                other_count: i64,
+                other_kind: String,
+            }
+            let mut order: Vec<String> = Vec::new();
+            let mut agg: HashMap<String, ReqAgg> = HashMap::new();
             for ri in &qm.required_items {
                 if CURRENCY_IDS.contains(&ri.item.as_str()) {
                     continue;
                 }
-                let icon = meta.item_icon(&ri.item).or_else(|| meta.item_icon_by_name(&ri.name));
-                if ri.kind == "weapon" {
-                    // v2.20B: required weapons (shoot objectives' usingWeapon,
-                    // extracted by fetch_meta) are KIT, not pack items.
-                    if seen_kit.insert(ri.item.clone()) {
-                        kit_out.push(json!({
-                            "item": ri.item,
-                            "name": ri.name,
-                            "count": ri.count.max(1),
-                            "icon": icon,
-                        }));
+                let e = agg.entry(ri.item.clone()).or_insert_with(|| {
+                    order.push(ri.item.clone());
+                    ReqAgg {
+                        name: ri.name.clone(),
+                        icon: meta
+                            .item_icon(&ri.item)
+                            .or_else(|| meta.item_icon_by_name(&ri.name))
+                            .map(|s| s.to_string()),
+                        kit_count: 0,
+                        plant_count: 0,
+                        stash_count: 0,
+                        stash_fir: false,
+                        stash_kind: String::new(),
+                        fir_count: 0,
+                        other_count: 0,
+                        other_kind: String::new(),
                     }
-                    continue;
+                });
+                let c = ri.count.max(1);
+                match ri.kind.as_str() {
+                    "weapon" => e.kit_count = e.kit_count.max(c),
+                    "plantItem" => e.plant_count = e.plant_count.max(c),
+                    "giveItem" => {
+                        e.stash_count = e.stash_count.max(c);
+                        e.stash_fir = e.stash_fir || ri.fir;
+                        e.stash_kind = "giveItem".to_string();
+                    }
+                    "buildWeapon" => {
+                        if e.stash_kind != "giveItem" {
+                            e.stash_count = e.stash_count.max(c);
+                            e.stash_fir = e.stash_fir || ri.fir;
+                            e.stash_kind = "buildWeapon".to_string();
+                        }
+                    }
+                    _ => {
+                        if ri.fir {
+                            e.fir_count = e.fir_count.max(c);
+                        } else {
+                            e.other_count = e.other_count.max(c);
+                            if e.other_kind.is_empty() {
+                                e.other_kind = if ri.kind.is_empty() { "item".to_string() } else { ri.kind.clone() };
+                            }
+                        }
+                    }
                 }
-                if ri.fir {
-                    if let Some(&idx) = seen_fir.get(&ri.item) {
-                        let cur = fir_out[idx].get("count").and_then(|v| v.as_i64()).unwrap_or(1);
-                        if ri.count > cur {
-                            fir_out[idx]["count"] = json!(ri.count);
+            }
+            for item_id in &order {
+                let e = &agg[item_id];
+                let icon = e.icon.clone();
+                if e.kit_count > 0 {
+                    // v2.20B: required weapons (shoot objectives'
+                    // usingWeapon, extracted by fetch_meta) are KIT.
+                    kit_out.push(json!({
+                        "item": item_id,
+                        "name": e.name,
+                        "count": e.kit_count,
+                        "icon": icon,
+                    }));
+                } else if e.plant_count > 0 {
+                    if meta.is_key_item(item_id) {
+                        if seen_k.insert(item_id.clone()) {
+                            keys_out.push(json!({ "item": item_id, "name": e.name, "icon": icon }));
                         }
                     } else {
-                        seen_fir.insert(ri.item.clone(), fir_out.len());
-                        fir_out.push(json!({
-                            "item": ri.item,
-                            "name": ri.name,
-                            "count": ri.count.max(1),
+                        items_out.push(json!({
+                            "item": item_id,
+                            "name": e.name,
+                            "count": e.plant_count,
+                            "kind": "plantItem",
+                            "fir": false,
                             "icon": icon,
                         }));
                     }
-                } else if let Some(&idx) = seen_it.get(&ri.item) {
-                    let cur = items_out[idx].get("count").and_then(|v| v.as_i64()).unwrap_or(1);
-                    if ri.count > cur {
-                        items_out[idx]["count"] = json!(ri.count);
+                } else if !e.stash_kind.is_empty() && !e.stash_fir {
+                    stash_out.push(json!({
+                        "item": item_id,
+                        "name": e.name,
+                        "count": e.stash_count.max(1),
+                        "kind": e.stash_kind,
+                        "fir": false,
+                        "icon": icon,
+                    }));
+                } else if e.fir_count > 0 || e.stash_fir {
+                    // FiR obligation (a find-in-raid entry, or a hand-in
+                    // that itself requires found-in-raid copies).
+                    let count = if e.stash_fir {
+                        e.fir_count.max(e.stash_count)
+                    } else {
+                        e.fir_count
+                    };
+                    fir_out.push(json!({
+                        "item": item_id,
+                        "name": e.name,
+                        "count": count.max(1),
+                        "icon": icon,
+                    }));
+                } else if meta.is_key_item(item_id) {
+                    if seen_k.insert(item_id.clone()) {
+                        keys_out.push(json!({ "item": item_id, "name": e.name, "icon": icon }));
                     }
-                } else {
-                    seen_it.insert(ri.item.clone(), items_out.len());
+                } else if e.other_count > 0 {
                     items_out.push(json!({
-                        "item": ri.item,
-                        "name": ri.name,
-                        "count": ri.count.max(1),
-                        "kind": if ri.kind.is_empty() { "item" } else { ri.kind.as_str() },
+                        "item": item_id,
+                        "name": e.name,
+                        "count": e.other_count,
+                        "kind": e.other_kind,
                         "fir": false,
                         "icon": icon,
                     }));
@@ -3633,6 +3740,7 @@ pub fn build_snapshot_full_for_build(
             "fir_items": fir_out,
             "items": items_out,
             "kit": kit_out,
+            "stash": stash_out,
             "quest_items": qitems_out,
         })
     };

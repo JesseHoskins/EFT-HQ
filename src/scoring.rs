@@ -941,23 +941,37 @@ pub fn compute_leverage(
             // reward actually covers the remaining gap to the next LL. When the
             // gap is known but larger than the reward, say how far the reward
             // cuts it instead. (rep_gap was computed but never read before.)
+            // v2.25A: state the concrete delta and the gap it moves —
+            // "+0.05 Jaeger rep · LL2 gap 0.20 → 0.15" — computed from
+            // the same single-source standings as the NEED REP bar.
+            // "Crosses" stays a factual claim, made only when the
+            // reward actually covers the remaining gap (v2.10 rule).
             let why = if d == 0 && toggle.need_rep {
                 match toggle.rep_gap {
                     Some(gap) if rr.standing + 1e-9 >= gap => {
-                        format!("Crosses {} LL{} threshold", toggle.trader, toggle.next_ll)
+                        format!(
+                            "+{:.2} {} rep · crosses LL{} threshold",
+                            rr.standing, toggle.trader, toggle.next_ll
+                        )
                     }
                     Some(gap) => {
                         let remaining = round2(gap - rr.standing);
                         if remaining > 0.0 {
                             format!(
-                                "Cuts the {} LL{} rep gap to {:.2}",
-                                toggle.trader, toggle.next_ll, remaining
+                                "+{:.2} {} rep · LL{} gap {:.2} → {:.2}",
+                                rr.standing, toggle.trader, toggle.next_ll, gap, remaining
                             )
                         } else {
-                            format!("Crosses {} LL{} threshold", toggle.trader, toggle.next_ll)
+                            format!(
+                                "+{:.2} {} rep · crosses LL{} threshold",
+                                rr.standing, toggle.trader, toggle.next_ll
+                            )
                         }
                     }
-                    None => format!("Near {} LL{} threshold", toggle.trader, toggle.next_ll),
+                    None => format!(
+                        "+{:.2} {} rep · near LL{} threshold",
+                        rr.standing, toggle.trader, toggle.next_ll
+                    ),
                 }
             } else {
                 format!("Near {} LL{} threshold", toggle.trader, toggle.next_ll)
@@ -1032,23 +1046,62 @@ pub fn compute_leverage(
 
     let (base_lev, leverage_anchor, why) = if let Some(best) = pulls.first() {
         let rest: f64 = pulls.iter().skip(1).map(|p| p.pull).sum();
+        // v2.25A: one line — strongest factor first, the next material
+        // factor appended compactly. A large unlock count must not
+        // hide under a target-proximity line.
+        let mut why = best.why.clone();
+        if unlocks_count >= 4 {
+            why = format!("{} · +{} unlocks", why, unlocks_count);
+        } else if let Some(second) = pulls.get(1) {
+            if second.pull >= 0.5 * best.pull && second.why != why {
+                why = format!("{} · {}", why, second.why);
+            }
+        }
         (
             best.pull + anchors.model.secondary_weight * rest,
             Some(best.label.clone()),
-            best.why.clone(),
+            why,
         )
     } else if unlocks_count > 0 {
-        (
-            0.0,
-            None,
-            format!(
-                "Opens {} quest{} (no nearby breakpoint)",
+        // v2.25A: name the actual next quests from the forward graph
+        // instead of the dead "(no nearby breakpoint)" string.
+        let mut child_names: Vec<String> = adj
+            .get(quest_key)
+            .map(|kids| {
+                kids.iter()
+                    .filter(|k| !completed_keys.contains(*k))
+                    .filter_map(|k| resolve_node_meta(k, meta))
+                    .map(|qm| qm.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        child_names.sort();
+        child_names.dedup();
+        let mut why = match child_names.len() {
+            0 => format!(
+                "Opens {} quest{}",
                 unlocks_count,
                 if unlocks_count == 1 { "" } else { "s" }
             ),
-        )
+            1 => format!("Unlocks {}", child_names[0]),
+            2 => format!("Unlocks {}, {}", child_names[0], child_names[1]),
+            n => format!(
+                "Unlocks {}, {} +{} more",
+                child_names[0],
+                child_names[1],
+                n - 2
+            ),
+        };
+        if child_names.len() > 0 && unlocks_count > child_names.len() {
+            why = format!("{} · +{} downstream", why, unlocks_count);
+        }
+        (0.0, None, why)
     } else {
-        (0.0, None, "No nearby breakpoint".to_string())
+        // Nothing concrete to say: an empty why renders no line at
+        // all (the client falls back to its chain builder, likewise
+        // empty here) instead of a dead placeholder string.
+        (0.0, None, String::new())
     };
 
     let time_gated = anchors.is_time_gated(quest_key, quest_slug);

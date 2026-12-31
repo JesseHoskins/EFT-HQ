@@ -130,6 +130,7 @@ def main():
 
     def build_quest(qid, t, t_en, src_label):
         objectives, fir_items, required_items, quest_items = [], [], [], []
+        obj_meta = []  # v2.25A: structured shadow of `objectives` for milestone collapse
         seen_req = set()
         seen_qi = set()
         for o in t.get("objectives", []):
@@ -229,6 +230,13 @@ def main():
                     cut = line[:240].rsplit(" ", 1)[0]
                     line = (cut if cut else line[:240]) + "…"
                 objectives.append(line)
+                obj_meta.append({
+                    "type": otype,
+                    "items": list(its),
+                    "quest_item": qitem_id if isinstance(qitem_id, str) and qitem_id else None,
+                    "zones": sorted({z.get("id") for z in (o.get("zones") or []) if isinstance(z, dict) and z.get("id")}),
+                    "optional": optional,
+                })
         keys = []
         key_items = []
         seen_keys = set()
@@ -290,6 +298,69 @@ def main():
             n = map_name(t["map"])
             if n:
                 quest_maps = [n]
+        # v2.25A: milestone collapse for the High-Leverage card. Chained
+        # sub-steps on the same target become ONE line (findQuestItem +
+        # giveQuestItem on the same quest item; visit/mark/plant
+        # objectives sharing one zone). Hand-in chains (a giveItem
+        # objective, plus the findItem objective for the same item) drop
+        # out of the list entirely — the card surfaces those through the
+        # bring derivation's [Stash: ...] tag instead. Built ONLY from
+        # structured objective fields (type / items / questItem /
+        # zones), never from prose matching, and only kept when it
+        # actually shortens the list. `objectives` stays complete for
+        # every other surface.
+        milestones = []
+        if len(obj_meta) == len(objectives) and len(objectives) > 1:
+            give_item_ids = {iid for s in obj_meta if s["type"] == "giveItem" for iid in s["items"]}
+            consumed = set()
+            chain_line = {}
+            qi_chains = {}
+            for i, s in enumerate(obj_meta):
+                if s["optional"] or not s["quest_item"]:
+                    continue
+                if s["type"] in ("findQuestItem", "giveQuestItem"):
+                    qi_chains.setdefault(s["quest_item"], []).append(i)
+            for idxs in qi_chains.values():
+                types = {obj_meta[i]["type"] for i in idxs}
+                if len(idxs) >= 2 and "findQuestItem" in types and "giveQuestItem" in types:
+                    give_i = next(i for i in idxs if obj_meta[i]["type"] == "giveQuestItem")
+                    rest = objectives[give_i]
+                    if rest.startswith("Hand over "):
+                        rest = rest[len("Hand over "):]
+                    chain_line[idxs[0]] = "Obtain and hand over " + rest
+                    consumed.update(idxs)
+            zone_groups = {}
+            for i, s in enumerate(obj_meta):
+                if i in consumed:
+                    continue
+                if s["type"] in ("visit", "mark", "plantItem", "plantQuestItem") and len(s["zones"]) == 1:
+                    zone_groups.setdefault(s["zones"][0], []).append(i)
+            prio = {"mark": 0, "plantItem": 1, "plantQuestItem": 1, "visit": 2}
+            for idxs in zone_groups.values():
+                # Collapse only when a REQUIRED step anchors the group:
+                # upstream flags the paired "Locate ..." visit as
+                # optional (Humanitarian Supplies' truck visits), but
+                # it is the same trip as the required mark — while a
+                # group of purely optional steps stays untouched.
+                if len(idxs) < 2 or all(obj_meta[i]["optional"] for i in idxs):
+                    continue
+                best = min(idxs, key=lambda i: prio.get(obj_meta[i]["type"], 3))
+                chain_line[idxs[0]] = objectives[best]
+                consumed.update(idxs)
+            for i, s in enumerate(obj_meta):
+                if i in consumed:
+                    continue
+                if s["type"] == "giveItem":
+                    consumed.add(i)
+                elif s["type"] == "findItem" and any(iid in give_item_ids for iid in s["items"]):
+                    consumed.add(i)
+            for i, line in enumerate(objectives):
+                if i in chain_line:
+                    milestones.append(chain_line[i])
+                elif i not in consumed:
+                    milestones.append(line)
+            if len(milestones) >= len(objectives):
+                milestones = []
         return {
             "name": t_en.get(t.get("name"), t.get("normalizedName") or qid),
             "trader": trader_name(t.get("trader")),
@@ -301,6 +372,7 @@ def main():
             "kappa_required": bool(t.get("kappaRequired")),
             "lightkeeper_required": bool(t.get("lightkeeperRequired")),
             "objectives": objectives[:50],
+            "milestones": milestones[:50],
             "fir_items": fir_items,
             "required_items": required_items,
             "quest_items": quest_items,
@@ -669,6 +741,18 @@ def main():
                 entry["fc"] = flea_chg
         item_market[iid] = entry
 
+    # v2.25A: every item whose category ancestry includes the Key
+    # category, independent of price — the bring derivation routes
+    # these to the KEYS bucket by real item type, not by name.
+    key_item_ids = []
+    for iid, it in items.items():
+        all_cats = set()
+        for cid in (it.get("categories") or []):
+            all_cats.update(cat_ancestors.get(cid, {cid}))
+        if any(cat_norm.get(cid, "") == "key" for cid in all_cats):
+            key_item_ids.append(iid)
+    key_item_ids.sort()
+
     effective_min_level = int(
         (regular_flea_cfg.get("minPlayerLevel") if prices_source == "regular" else None)
         or flea_cfg.get("minPlayerLevel")
@@ -688,6 +772,7 @@ def main():
     meta = {"version": 3,
             "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "quests": quests,
+            "key_item_ids": key_item_ids,
             "items": {iid: item_name(iid) for iid in items},
             "item_icons": item_icons,
             "item_market": item_market,

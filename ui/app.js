@@ -1894,7 +1894,25 @@ function renderQuestBringLine(q) {
   const kit = b && Array.isArray(b.kit)
     ? b.kit.map((f) => ({ name: String(f?.name || f?.item || "") })).filter((f) => f.name)
     : [];
-  if (!keys.length && !firs.length && !questItems.length && !items.length && !kit.length) return "";
+  // v2.25A: stash obligations (hand-ins, weapon builds) are NOT raid
+  // bring — the derivation keeps them out of every pack bucket and
+  // they surface here as one compact tag on the quest's own card.
+  const stash = b && Array.isArray(b.stash)
+    ? b.stash.map((f) => ({
+        name: String(f?.name || f?.item || ""),
+        count: Number(f?.count) > 0 ? Number(f.count) : 1,
+        fir: !!f?.fir,
+        kind: String(f?.kind || "giveItem"),
+      })).filter((f) => f.name)
+    : [];
+  const stashTag = stash.length
+    ? `<span class="bring-stash">[Stash: ${stash.map((f) => f.kind === "buildWeapon"
+        ? `Build ${esc(f.name)}`
+        : `${f.count}× ${esc(f.name)} hand-in${f.fir ? " (FiR)" : ""}`).join(", ")}]</span>`
+    : "";
+  if (!keys.length && !firs.length && !questItems.length && !items.length && !kit.length) {
+    return stashTag ? `<div class="quest-bring-line">${stashTag}</div>` : "";
+  }
   const parts = [];
   if (keys.length) {
     parts.push(`<span class="bring-key">Keys: ${keys.map(esc).join(", ")}</span>`);
@@ -1911,6 +1929,7 @@ function renderQuestBringLine(q) {
   if (questItems.length) {
     parts.push(`<span class="bring-fir">Quest item: ${questItems.map((f) => `${esc(f.name)}${f.count > 1 ? ` ×<span class="num">${f.count}</span>` : ""}`).join(", ")}</span>`);
   }
+  if (stashTag) parts.push(stashTag);
   return `<div class="quest-bring-line"><span class="quest-bring-label">Bring</span>${parts.join("")}</div>`;
 }
 
@@ -3212,6 +3231,7 @@ function renderDispatch() {
           <span class="map-name">${esc(m.map)}</span>
           <span class="map-counts">
             <span class="map-ready"><span class="num">${m.runnable.length}</span> ready</span>
+            <span class="map-score" title="Map ranking score — max-dominant leverage of ready quests (v2.18); this number orders the rail"><span class="map-score-label">LEV</span><span class="num">${esc(Number(m.importance || 0).toFixed(1))}</span></span>
             ${unlkHtml}
           </span>
         </div>
@@ -3343,7 +3363,10 @@ function renderHighLeverageRow(q) {
   const isMs = matchesLens(q);
   const msType = questMilestone(q);
   const wikiUrl = safeUrl(q.wiki);
-  const objs = q.objectives || [];
+  // v2.25A: the High-Leverage card renders collapsed milestone lines
+  // when the meta supplied them; the full objective list stays on
+  // the Opportunistic detail and Tasks surfaces.
+  const objs = (Array.isArray(q.milestones) && q.milestones.length) ? q.milestones : (q.objectives || []);
   const keys = q.keys || [];
   const markers = detectMarkers(q);
   const firs = q.fir_items || [];
@@ -3363,11 +3386,11 @@ function renderHighLeverageRow(q) {
   const levBadge = hasLev
     ? `<span class="hl-leverage" title="Leverage score"><span class="hl-lev-label">LEV</span><span class="hl-lev-val num">${esc(fmtLeverage(q))}</span></span>`
     : (isUnmappedSeasonal(q) ? `<span class="unmapped-tag">Unmapped seasonal</span>` : "");
-  const unlocksMeta = u > 0 && !/Opens \d+ quest/i.test(whyText)
+  // v2.25A: no separate unlocks chip when the why-line already carries
+  // the count (named-unlock fallback or the appended "· +N unlocks").
+  const unlocksMeta = u > 0 && !/Opens \d+ quest/i.test(whyText) && !/^Unlocks /.test(whyText) && !/· \+\d+ unlocks/.test(whyText)
     ? `<span class="hl-unlocks-meta">unlocks <span class="num">+${u}</span> ${u === 1 ? "quest" : "quests"}</span>`
     : "";
-  const tieNote = levTieNotes.get(q.key);
-  const tieTag = tieNote ? `<span class="tie-tag" title="Another quest on this map has the same LEV — the engine ranks ties by unlocks, then name">${esc(tieNote)}</span>` : "";
   const nightTag = questRequiresNight(q) ? `<span class="night-tag" title="Objectives require nighttime">Night only</span>` : "";
 
   const noteHtml = isEditing
@@ -3393,7 +3416,6 @@ function renderHighLeverageRow(q) {
             ${nightTag}
             ${q.pct != null ? `<span class="hl-pct num">${esc(q.pct)}%</span>` : ""}
             ${unlocksMeta}
-            ${tieTag}
             ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
           </div>
           ${q.trader ? `<div class="hl-trader-name">${esc(q.trader)}</div>` : ""}
@@ -3458,8 +3480,6 @@ function renderOpportunisticRow(q) {
   if (isMs) metaItems.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
   if (questRequiresNight(q)) metaItems.push(`<span class="night-tag" title="Objectives require nighttime">Night only</span>`);
   if (u > 0) metaItems.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
-  const tieNote = levTieNotes.get(q.key);
-  if (tieNote) metaItems.push(`<span class="tie-tag" title="Another quest on this map has the same LEV — the engine ranks ties by unlocks, then name">${esc(tieNote)}</span>`);
   if (keys.length) metaItems.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
   if (markers.length) metaItems.push(`<span class="flag-alert"><span class="num">${markers.length}</span> ${markers.length === 1 ? "marker" : "markers"}</span>`);
   if (firs.length) metaItems.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
@@ -3525,10 +3545,6 @@ function renderBackgroundRow(q) {
   </div>`;
 }
 
-// v2.20B: LEV tie notes for the current brief, keyed by quest key —
-// filled by renderRaidBrief, read by the row renderers.
-let levTieNotes = new Map();
-
 function renderRaidBrief(mapEntry) {
   const runnableNoTurnIn = mapEntry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q));
   const activeRun = runnableNoTurnIn.filter((q) => !isPassiveQuest(q));
@@ -3537,28 +3553,6 @@ function renderRaidBrief(mapEntry) {
   const leverage = sortedActive.slice(0, 3);
   const leverageKeys = new Set(leverage.map((q) => q.key));
   const opportunistic = runnableNoTurnIn.filter((q) => !leverageKeys.has(q.key)).sort(compareOpportunistic);
-  // v2.20B: identical LEV scores made the Top-3 cutoff look arbitrary.
-  // The engine's real order is LEV, then unlocks, then name — when a
-  // displayed quest ties on LEV with another displayed quest, surface
-  // the tiebreak factor that actually ranked it.
-  levTieNotes = new Map();
-  {
-    const byLev = new Map();
-    for (const q of [...leverage, ...opportunistic]) {
-      if (!hasLeverageScore(q)) continue;
-      if (!byLev.has(q.leverage)) byLev.set(q.leverage, []);
-      byLev.get(q.leverage).push(q);
-    }
-    for (const group of byLev.values()) {
-      if (group.length < 2) continue;
-      const unlocksDiffer = new Set(group.map((q) => unlockWeight(q))).size > 1;
-      for (const q of group) {
-        levTieNotes.set(q.key, unlocksDiffer
-          ? `LEV tie · ranked by +${unlockWeight(q)} unlocks`
-          : "LEV tie · ranked A–Z");
-      }
-    }
-  }
   const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const blocked = [...softBlocked, ...hardBlocked];

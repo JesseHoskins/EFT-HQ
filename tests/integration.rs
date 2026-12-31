@@ -1770,7 +1770,7 @@ fn v13_archetype_ordering_rep_on_and_rep_off() {
     let why_of = |qs: &[Value], nm: &str| -> String {
         qs.iter().find(|q| q["name"] == nm).unwrap()["why"].as_str().unwrap().to_string()
     };
-    assert_eq!(why_of(qs_on, "Trader Rep Mover"), "Crosses Jaeger LL2 threshold");
+    assert_eq!(why_of(qs_on, "Trader Rep Mover"), "+0.05 Jaeger rep · crosses LL2 threshold");
     assert_eq!(why_of(qs_on, "Direct Ammo Unlock"), "Directly unlocks 5.56 M855A1");
     assert_eq!(why_of(qs_on, "Seasonal Case Lv15 Chain"), "1 quest from UNTAR Ammo Case");
     assert_eq!(why_of(qs_on, "Seasonal Case Lv20 Chain"), "1 quest from UNTAR Medicine Case");
@@ -1800,7 +1800,7 @@ fn v13_archetype_ordering_rep_on_and_rep_off() {
     );
     let snap_gap = build_snapshot_with_anchors(&[], &manual_gap, &meta, &Cursor::default(), &anchors);
     let qs_gap = snap_gap["quests"].as_array().unwrap();
-    assert_eq!(why_of(qs_gap, "Trader Rep Mover"), "Cuts the Jaeger LL2 rep gap to 0.15");
+    assert_eq!(why_of(qs_gap, "Trader Rep Mover"), "+0.05 Jaeger rep · LL2 gap 0.20 → 0.15");
 }
 
 #[test]
@@ -1926,7 +1926,7 @@ fn v13_time_gated_unmapped_seasonal_and_blocked_split() {
 
     // no anchor fallback text
     let fan = qs.iter().find(|q| q["name"] == "No Anchor Fan").unwrap();
-    assert_eq!(fan["why"], "Opens 1 quest (no nearby breakpoint)");
+    assert_eq!(fan["why"], "Unlocks Plain Child");
     assert_eq!(fan["unlocks"], 1);
 
     // unmapped seasonal excluded from leverage ranking (null, sorted after ranked active quests)
@@ -3782,4 +3782,156 @@ fn v216_serve_rebuilds_stale_snapshot_on_startup() {
     assert_eq!(snap3["fresh_keep"], true, "current-build snapshot must not be rebuilt");
     assert_eq!(snap3["generated_utc"].as_str(), Some(orig_generated.as_str()));
     drop(guard3);
+}
+
+// ---------- v2.25A: BRING stash split, key-type routing, milestones ----------
+
+#[test]
+fn v225a_bring_stash_keys_and_milestones() {
+    use eft_hq::meta::Meta;
+    use eft_hq::scoring::Anchors;
+    use eft_hq::state::{build_snapshot_with_anchors, Cursor, Manual, ManualQuest};
+    use serde_json::json;
+
+    let root = tmpdir("v225a-bring");
+    let data = root.join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    // Item ids (fixture-local): ...01 = ration pack (find+hand over),
+    // ...02 = register key (plantItem, listed in key_item_ids),
+    // ...03 = marker (plantItem, not a key), ...04 = flash drive
+    // (find FiR + hand over FiR), ...05 = rifle (buildWeapon).
+    let meta_json = json!({
+        "version": 2,
+        "key_item_ids": ["c00000000000000000000002"],
+        "quests": {
+            "d00000000000000000000001": {
+                "name": "Haul and Hand Over",
+                "trader": "Peacekeeper",
+                "map": "Shoreline",
+                "objectives": ["Mark the first truck on Shoreline", "Find 5 ration packs", "Hand over 5 ration packs"],
+                "required_items": [
+                    {"item": "c00000000000000000000001", "name": "Ration pack", "count": 5, "fir": false, "kind": "findItem"},
+                    {"item": "c00000000000000000000001", "name": "Ration pack", "count": 5, "fir": false, "kind": "giveItem"}
+                ],
+                "requires": []
+            },
+            "d00000000000000000000002": {
+                "name": "Register Run",
+                "trader": "Ragman",
+                "map": "Interchange",
+                "objectives": ["Plant the register key in the office", "Plant the marker at the store"],
+                "required_items": [
+                    {"item": "c00000000000000000000002", "name": "Register key", "count": 1, "fir": false, "kind": "plantItem"},
+                    {"item": "c00000000000000000000003", "name": "MS2000 Marker", "count": 1, "fir": false, "kind": "plantItem"}
+                ],
+                "requires": []
+            },
+            "d00000000000000000000003": {
+                "name": "FiR Hand-In",
+                "trader": "Skier",
+                "map": "Customs",
+                "objectives": ["Find the flash drive in raid", "Hand over the flash drive"],
+                "required_items": [
+                    {"item": "c00000000000000000000004", "name": "Flash drive", "count": 1, "fir": true, "kind": "findItem"},
+                    {"item": "c00000000000000000000004", "name": "Flash drive", "count": 1, "fir": true, "kind": "giveItem"}
+                ],
+                "requires": []
+            },
+            "d00000000000000000000004": {
+                "name": "Gunsmith Fixture",
+                "trader": "Mechanic",
+                "map": "Factory",
+                "objectives": ["Build the specified rifle"],
+                "required_items": [
+                    {"item": "c00000000000000000000005", "name": "Fixture rifle", "count": 1, "fir": false, "kind": "buildWeapon"}
+                ],
+                "requires": []
+            },
+            "d00000000000000000000005": {
+                "name": "Disk Chain",
+                "trader": "Peacekeeper",
+                "map": "Shoreline",
+                "objectives": ["Locate the first site", "Obtain the disk from the first site", "Hand over the disk", "Locate the second site"],
+                "milestones": ["Locate the first site", "Obtain and hand over the disk", "Locate the second site"],
+                "requires": []
+            }
+        },
+        "items": {},
+        "traders": {},
+        "crafts": []
+    });
+    fs::write(data.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("data/season_overrides.json"),
+        data.join("season_overrides.json"),
+    )
+    .unwrap();
+    let meta = Meta::load(&data);
+    let anchors = Anchors::embedded_default();
+
+    let mut manual = Manual::default();
+    manual.level = Some(20);
+    for id in [
+        "d00000000000000000000001",
+        "d00000000000000000000002",
+        "d00000000000000000000003",
+        "d00000000000000000000004",
+        "d00000000000000000000005",
+    ] {
+        manual.quests.insert(
+            id.into(),
+            ManualQuest { state: Some("active".into()), ..Default::default() },
+        );
+    }
+    let snap = build_snapshot_with_anchors(&[], &manual, &meta, &Cursor::default(), &anchors);
+    let qs = snap["quests"].as_array().unwrap();
+    let by_name = |nm: &str| qs.iter().find(|q| q["name"] == nm).unwrap_or_else(|| panic!("quest {nm} missing"));
+
+    // (1) find+hand-over pair: the item is a stash obligation, never
+    // raid bring — not in items, not in fir_items.
+    let haul = by_name("Haul and Hand Over");
+    let bring = &haul["bring"];
+    assert!(bring["items"].as_array().unwrap().is_empty(), "hand-in leaked into bring.items: {bring}");
+    assert!(bring["fir_items"].as_array().unwrap().is_empty(), "hand-in leaked into bring.fir_items: {bring}");
+    let stash = bring["stash"].as_array().unwrap();
+    assert_eq!(stash.len(), 1, "expected exactly one stash entry: {bring}");
+    assert_eq!(stash[0]["name"], "Ration pack");
+    assert_eq!(stash[0]["count"], 5);
+    assert_eq!(stash[0]["kind"], "giveItem");
+    assert_eq!(stash[0]["fir"], false);
+
+    // (2) plantItem key routes to KEYS by item type; plantItem non-key
+    // stays in items; the key must NOT also appear in items.
+    let run = by_name("Register Run");
+    let keys: Vec<&str> = run["bring"]["keys"].as_array().unwrap().iter().filter_map(|k| k["name"].as_str()).collect();
+    assert!(keys.contains(&"Register key"), "register key missing from bring.keys: {}", run["bring"]);
+    let items: Vec<&str> = run["bring"]["items"].as_array().unwrap().iter().filter_map(|k| k["name"].as_str()).collect();
+    assert!(items.contains(&"MS2000 Marker"), "marker missing from bring.items: {}", run["bring"]);
+    assert!(!items.contains(&"Register key"), "key item leaked into bring.items: {}", run["bring"]);
+
+    // (3) FiR find+hand-over: a hand-in that itself requires
+    // found-in-raid copies stays on the FiR list (the in-raid
+    // obligation is FINDING it) and does NOT become a stash entry.
+    let fir_q = by_name("FiR Hand-In");
+    assert!(fir_q["bring"]["stash"].as_array().unwrap().is_empty(), "FiR hand-in became a stash entry: {}", fir_q["bring"]);
+    let firs = fir_q["bring"]["fir_items"].as_array().unwrap();
+    assert_eq!(firs.len(), 1, "FiR hand-in missing from fir_items: {}", fir_q["bring"]);
+    assert_eq!(firs[0]["name"], "Flash drive");
+    assert_eq!(firs[0]["count"], 1);
+
+    // (4) buildWeapon (Gunsmith) is a stash action too, never kit.
+    let gs = by_name("Gunsmith Fixture");
+    assert!(gs["bring"]["kit"].as_array().unwrap().is_empty(), "buildWeapon leaked into kit: {}", gs["bring"]);
+    let stash = gs["bring"]["stash"].as_array().unwrap();
+    assert_eq!(stash.len(), 1);
+    assert_eq!(stash[0]["kind"], "buildWeapon");
+
+    // (5) milestones ride into the snapshot when the meta carries them.
+    let disk = by_name("Disk Chain");
+    let ms = disk["milestones"].as_array().expect("milestones missing from snapshot quest");
+    assert_eq!(ms.len(), 3);
+    assert_eq!(ms[1], "Obtain and hand over the disk");
+    // ...and a quest without meta milestones has no milestones key.
+    assert!(haul.get("milestones").is_none(), "quest without meta milestones gained a milestones key");
 }

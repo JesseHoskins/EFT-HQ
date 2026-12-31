@@ -183,6 +183,12 @@ pub struct QuestMeta {
     pub lightkeeper_required: bool,
     #[serde(default)]
     pub objectives: Vec<String>,
+    /// v2.25A: collapsed objective lines for the High-Leverage card
+    /// (fetch_meta builds them from structured objective chains).
+    /// Empty when no chain collapses — consumers fall back to
+    /// `objectives`.
+    #[serde(default)]
+    pub milestones: Vec<String>,
     #[serde(default)]
     pub fir_items: Vec<FirItem>,
     #[serde(default)]
@@ -375,6 +381,10 @@ pub struct HideoutStationMeta {
 struct MetaFile {
     #[serde(default)]
     quests: HashMap<String, QuestMeta>,
+    /// v2.25A: ids of every item in the Key category (fetch_meta,
+    /// category ancestry) — the bring derivation's key-routing signal.
+    #[serde(default)]
+    key_item_ids: Vec<String>,
     #[serde(default)]
     items: HashMap<String, String>,
     #[serde(default)]
@@ -760,6 +770,10 @@ pub struct Meta {
     trader_levels_by_name: HashMap<String, Vec<TraderLevel>>,
     daily_templates: HashSet<String>,
     daily_template_types: HashMap<String, String>,
+    /// v2.25A: item ids in the Key category (from the meta file's
+    /// `key_item_ids`; older files without the list fall back to the
+    /// item-market group in `is_key_item`).
+    key_item_ids: HashSet<String>,
     targets: Vec<TargetDef>,
     target_chains: HashMap<String, Vec<String>>,
     night_only_quests: HashSet<String>,
@@ -784,6 +798,11 @@ fn merge_meta_and_override(m: &QuestMeta, o: &QuestMeta) -> QuestMeta {
             m.objectives.clone()
         } else {
             o.objectives.clone()
+        },
+        milestones: if !m.milestones.is_empty() {
+            m.milestones.clone()
+        } else {
+            o.milestones.clone()
         },
         fir_items: if !m.fir_items.is_empty() {
             m.fir_items.clone()
@@ -852,6 +871,11 @@ fn merge_user_override_over(u: &QuestMeta, base: &QuestMeta) -> QuestMeta {
             u.objectives.clone()
         } else {
             base.objectives.clone()
+        },
+        milestones: if !u.milestones.is_empty() {
+            u.milestones.clone()
+        } else {
+            base.milestones.clone()
         },
         fir_items: if !u.fir_items.is_empty() {
             u.fir_items.clone()
@@ -924,6 +948,7 @@ impl Meta {
                 })
             {
                 m.quests = f.quests;
+                m.key_item_ids = f.key_item_ids.into_iter().collect();
                 m.items = f.items;
                 m.item_icons = f.item_icons;
                 m.item_market = f.item_market;
@@ -1075,6 +1100,19 @@ impl Meta {
 
     pub fn item_name(&self, id: &str) -> Option<&str> {
         self.items.get(id).map(|s| s.as_str())
+    }
+
+    /// v2.25A: is this item a key by type? Signal is the item's real
+    /// category ancestry (fetch_meta's `key_item_ids`, built from the
+    /// same "key" category the Items tab's Keys group uses), with the
+    /// item-market group as a fallback for meta files fetched before
+    /// the list existed. Never name matching.
+    pub fn is_key_item(&self, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        self.key_item_ids.contains(id)
+            || self.item_market.get(id).and_then(|mk| mk.g.as_deref()) == Some("key")
     }
 
     pub fn item_icon(&self, id: &str) -> Option<&str> {
