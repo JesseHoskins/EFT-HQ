@@ -824,5 +824,1650 @@
       ],
       "note": "Order follows the chain mapping in the hub's data. The Mark, Blind Ones and Master of The Dark are branch quests that feed In Beast's Skin."
     }
-  ]
+  ],
+  "extract_classes": {
+    "woods": {
+      "seasonal_rules_note": "BSG 1.4.0.0 changed extraction rules on this map for PvP Season: some extracts are UNTAR-controlled, open only later in the raid, solo-only, skill-gated, or gear-gated. Per-extract seasonal values are NOT published by the wiki or BSG (checked 2026-12-31), so no per-extract seasonal requirement is recorded in this draft beyond the UNTAR class.",
+      "extracts": [
+        {
+          "id": "010b98a982808abfba6d5419a3705cbe05409de1",
+          "name": "Bridge V-Ex",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "Vehicle fare, paid per player at the vehicle; in PvP Season vehicle extracts are paid in euros and no longer grant Fence reputation",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "d71465c84357271657810c0395fd1e69b7636e4a",
+          "name": "Power Line Passage (Flare)",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Signal flare must be fired from the extract's signal area",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "5c838439af24f720bd7b8b6abcb2ded710bcaba0",
+          "name": "Railway Bridge to Tarkov",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Minefield map (Woods)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "69c8400dbe1a154ddc5a4617d3ae2053239f4f33",
+          "name": "RUAF Gate",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "7fc08de080485172b8367d4c8b890c20b1659666",
+          "name": "UN Bridge V-Ex",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "150 euros vehicle fare (UNTAR vehicle extract)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            },
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "edceeaccf9cb0f6c3fd47c0e5625f4cdd2f49e9e",
+          "name": "UN Roadblock North",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "4974ff5e776497fdc1c633bbf740768865606fef",
+          "name": "Village Ford",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "c89cb6207811316f70945ed1de3e5e0d9f8cfc96",
+          "name": "ZB-014",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "ZB-014 key (door to the locked bunker section)",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'ZB-014 key' page; 'Ice Cream Cones' quest guide"
+            },
+            {
+              "kind": "conditional",
+              "detail": "Not open every raid; a green flare signal at the bunker marks it open",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'ZB-014 key' page"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "66f71d2b38d7af05a0fa888343dda2d5df97b314",
+          "name": "ZB-016",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "b6371d7a90e044c79df5dbc651983ddabbc9b2bf",
+          "name": "Boat",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "495bcac9e8a677cef40194ea3c57d65f2c4276d9",
+          "name": "Dead Man's Place",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "6363090af9e0ab1a3d0f7154ea89e1c1c362e30d",
+          "name": "Eastern Rocks",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "7692ab53faec4d1c375212a2bca01796de7c4cdb",
+          "name": "Mountain Stash",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "beefde059ae2d331c8d568066518e0293ff9da59",
+          "name": "Old Railway Depot",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "b38ddc0bb3e976a7c1aae719eec1fdab83369da7",
+          "name": "RUAF Roadblock",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "dc49f6444b7e835b4cfb2589e1df68a21a9bf3c9",
+          "name": "Scav Bunker",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "3e64a0665e093dac84499dc50e2768684e8bd508",
+          "name": "Scav House",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "a146c5c24bd269c53efefdb65d3c588a616fe64d",
+          "name": "Abandoned UN Post",
+          "faction": "shared",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "ab12f6c1f417aae2de34a55560d4be3ff5f7c309",
+          "name": "Friendship Bridge (Co-Op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "5e2529edb827c041cb4198afb28b8c1ded6eace9",
+          "name": "Outskirts",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "bd8c86edf705cfb2bd02f8ccc95e64ed3450760c",
+          "name": "UN Roadblock South",
+          "faction": "shared",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "interchange": {
+      "seasonal_rules_note": "BSG 1.4.0.0 changed extraction rules on this map for PvP Season: some extracts are UNTAR-controlled, open only later in the raid, solo-only, skill-gated, or gear-gated. Per-extract seasonal values are NOT published by the wiki or BSG (checked 2026-12-31), so no per-extract seasonal requirement is recorded in this draft beyond the UNTAR class.",
+      "extracts": [
+        {
+          "id": "0db6fea7c6f1d1cb9c0a442526b0cdb6a3f88fee",
+          "name": "Exit to Railway",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "9aa4d38482dc1996ba1f191e2f897e193e05f982",
+          "name": "Hole in the Fence",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1e65f8bedbd9322074ae387892f0972883bdb794",
+          "name": "Path to River (Flare)",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Signal flare must be fired from the extract's signal area",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "12448fe61862391cd784b298a6c3081f24de39d6",
+          "name": "Power Station V-Ex",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "Vehicle fare, paid per player at the vehicle; in PvP Season vehicle extracts are paid in euros and no longer grant Fence reputation",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "7bdf4ff52b59f4bb8d60cc0ec90a932596b0f6ac",
+          "name": "Saferoom Exfil",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Object #11SR keycard",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Object #11SR keycard' page, Usage"
+            },
+            {
+              "kind": "switch",
+              "detail": "Interchange power station switch must be on",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Object #11SR keycard' page, Notes"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "56bd754c4ce1864b212e908114bd6190940e01c2",
+          "name": "UN Checkpoint",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "d776dbf5f7e476e705b95bdc94c7d5710655da8c",
+          "name": "UN Power Station V-Ex",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "150 euros vehicle fare (UNTAR vehicle extract)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            },
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f60ee7a996094e3a9c0cb1155a6e20558a4386db",
+          "name": "Emercom Checkpoint",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1dd7bc9a2b97c01fb06a0bf311f8eedd3d7489f3",
+          "name": "Power plant transformer",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "4cf9e8c499daa3f18291b2fce601e6dd0be66882",
+          "name": "Railway Exfil",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "a4eda5696382702ab6c5eab2a5206755a46480af",
+          "name": "Roadside Pipeline",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "44bd9f5882e7a6044c3d6e15abb6560306575d96",
+          "name": "Scav Camp (Co-Op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "customs": {
+      "seasonal_rules_note": "BSG 1.4.0.0 changed extraction rules on this map for PvP Season: some extracts are UNTAR-controlled, open only later in the raid, solo-only, skill-gated, or gear-gated. Per-extract seasonal values are NOT published by the wiki or BSG (checked 2026-12-31), so no per-extract seasonal requirement is recorded in this draft beyond the UNTAR class.",
+      "extracts": [
+        {
+          "id": "fed921b46204418ef8fa0174468c6886e91325c4",
+          "name": "Dorms V-Ex",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "Vehicle fare, paid per player at the vehicle; in PvP Season vehicle extracts are paid in euros and no longer grant Fence reputation",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1dd5cede4fa747d279b076872c45fc59a4c3b916",
+          "name": "Railroad Passage (Flare)",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Signal flare must be fired from the extract's signal area",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "c1e0123c42bbd048096fffbe5c98fa28e866680b",
+          "name": "Smugglers' Boat",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Note with code word Voron — extraction intel item, found in raid",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "cdae9cc1c431a141431e9022a901eaaa70ef67ea",
+          "name": "Smugglers' Bunker (ZB-1012)",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Note with code word Voron — extraction intel item, found in raid",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "ab12c1f902a669fb0c940820e8cc40d7131e3208",
+          "name": "UN Checkpoint",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "19695d05e08b49ce810d916a6047901797f2ae95",
+          "name": "UN Dorms V-Ex",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "150 euros vehicle fare (UNTAR vehicle extract)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            },
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "3f7e27d7bae8ffb6e3004af071b18bf0e7d896b8",
+          "name": "ZB-1013",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "switch",
+              "detail": "A power switch/lever must be activated first",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            },
+            {
+              "kind": "item",
+              "detail": "Factory emergency exit key (door is the ZB-1013 door; wiki also spells it ZB-013)",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Factory emergency exit key' page, Lock Locations (Customs ZB-013 extraction)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "92e7412193276c1044299b51d930440cdab835e4",
+          "name": "Administration Gate",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "fc4876c616edf234b1b0b75fb02fce784e54a6c2",
+          "name": "Crossroads",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "c9e36de4f1b9f73f4698b5ba46135a1e0aafb434",
+          "name": "Factory Shacks",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "0eedf7dfd9db21b60e216ebccbf52271a06cddf6",
+          "name": "Gate Near Medblock",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1e7baccc265b49195aead2e783779cbca83d73f3",
+          "name": "Old Road Gate",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "500734adcba6b80cc42b3ca3f4884f89aceffca0",
+          "name": "Passage Between Rocks",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "bf421e259c2e851b159401432318bcca326b16d5",
+          "name": "Railroad to Port",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "46979e6dd937e83470b013382282919388a07f8c",
+          "name": "Railroad to Tarkov",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "973dfce3d353b26fe9b3e9373bd4536d26fffc05",
+          "name": "Reserve Checkpoint",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "6eee3e566de0b079cd76f204d297ba954b301e8c",
+          "name": "Sniper Roadblock",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f865b04a5d4c6b10d92f8783b51b0b486f55cf79",
+          "name": "Warehouse 4",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "457b313c6ca6a631ca127134e6ecfde3b6cbc1a1",
+          "name": "Boiler Room Basement (Co-op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "d2cefbb74bd24ffc53a1a3a148069483c5fae6cb",
+          "name": "Old Gas Station",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f367bab752ed8474989104613d1151e9434f2bd4",
+          "name": "Railroad to Reserve",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "aa56e9228b8452533873eeffa11b587007f49429",
+          "name": "RUAF Roadblock",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f4cdf3dbe54ef647a2a798266a39f1761f871b96",
+          "name": "Trailer Park",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "59c2c12e375a1b45a8e5ac1a32c5581b593aa4df",
+          "name": "ZB-1011",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "factory": {
+      "extracts": [
+        {
+          "id": "f261d229a5b13a3292a4a49dced2a4949dfc342b",
+          "name": "Cellars",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Factory emergency exit key",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Factory emergency exit key' page, Lock Locations"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "b1e817c36812ebf2a8b1ac141ca88449a0b0469c",
+          "name": "Courtyard Gate",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "99c2f21880da0baf75d431a5f45b462fde2f79b1",
+          "name": "Gate 0",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f3494ee4a96ff19ab2946746e7e15ba0d12871dc",
+          "name": "Gate 2",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f16ce849a9d153a8813b6bf6a049d530f1cc44c2",
+          "name": "Gate 3",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "4b93f765fc6e0b6379679b3c827074d4e57ff680",
+          "name": "Med Tent Gate",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Factory emergency exit key",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Factory emergency exit key' page, Lock Locations"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "51efd2aabf8b603f7a5d54327aa3d8a94e22af6b",
+          "name": "Smugglers' Passage",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Note with code word Ark — extraction intel item, found in raid",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "29b887a73725274d657c8a5366614b9b900387e2",
+          "name": "Camera Bunker Door",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f16ce849a9d153a8813b6bf6a049d530f1cc44c2",
+          "name": "Gate 3",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1733510cd360e7a13af356612afad7214aae64e4",
+          "name": "Office Window",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "ground-zero": {
+      "seasonal_rules_note": "BSG 1.4.0.0 changed extraction rules on this map for PvP Season: some extracts are UNTAR-controlled, open only later in the raid, solo-only, skill-gated, or gear-gated. Per-extract seasonal values are NOT published by the wiki or BSG (checked 2026-12-31), so no per-extract seasonal requirement is recorded in this draft beyond the UNTAR class.",
+      "extracts": [
+        {
+          "id": "22f281b913a76b31fe574b792b65c115fd8bb656",
+          "name": "Mira Ave (Flare)",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Signal flare must be fired from the extract's signal area",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "e858220a780a95ffbb923225d7649aa134df8836",
+          "name": "Police Cordon V-Ex",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "Vehicle fare, paid per player at the vehicle; in PvP Season vehicle extracts are paid in euros and no longer grant Fence reputation",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "c0be13ca1d5b12f54c2f615533bcb137d26a98ff",
+          "name": "Tartowers Sales Office",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Note with code word Adaptation — extraction intel item, found in raid",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "b12fdc2e9b47d318ef18343cc16e8321e49cc1b9",
+          "name": "UN Police Cordon V-Ex",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "100 euros vehicle fare (UNTAR vehicle extract)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            },
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "495c627fb5f7498fb7621bf193f16b74e1c952b9",
+          "name": "UN Roadblock South",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "47e9492ade77358f16b17e94f44e09fa50b82276",
+          "name": "Scav Bunker",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "af20846a32f03fec90986c60eb732da7b87f72b0",
+          "name": "Emercom Checkpoint",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "40aeee342f64621cc8f5f2cc68074aa45b46182f",
+          "name": "Meat Truck Hatch",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "58b21021d80db728cd7db688a00677980593bf85",
+          "name": "Nakatani Basement Stairs",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "b8427fbbffcf849ead5619fcc6c4d19225468f28",
+          "name": "Pinewood Basement (Co-Op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "d36aaa1e0306978ca39f00edec5b4195bf7a57da",
+          "name": "Scav Checkpoint (Co-op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "lighthouse": {
+      "seasonal_rules_note": "BSG 1.4.0.0 changed extraction rules on this map for PvP Season: some extracts are UNTAR-controlled, open only later in the raid, solo-only, skill-gated, or gear-gated. Per-extract seasonal values are NOT published by the wiki or BSG (checked 2026-12-31), so no per-extract seasonal requirement is recorded in this draft beyond the UNTAR class.",
+      "extracts": [
+        {
+          "id": "a2f8464f5b47a91fbc0ecf12e1183a8c4884d9b0",
+          "name": "Mountain Pass",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Red Rebel ice pick",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Red Rebel ice pick' page, Notes"
+            },
+            {
+              "kind": "item",
+              "detail": "Paracord (not consumed)",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Paracord' page, Notes"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "147a3f816c587f8c2b842160c6778185ac49c17d",
+          "name": "Passage by the Lake",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Minefield map (Lighthouse)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "73ce3c0b6f2e55c2d5d38132e4046244cb7ddcfa",
+          "name": "Southern Road",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "7abf70359636bf5dc3515359a3553cb0731d4f4e",
+          "name": "UN Checkpoint North",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "3ab7031964d90e541d16b1307d2017f424518b49",
+          "name": "Hideout Under the Landing Stage",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "4d2faa68a953a89cc697348f947ef24d9a626380",
+          "name": "Industrial Zone Gates",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "e2d5caeaeb8747a3182be5bfc98cad24892a2d00",
+          "name": "Scav Hideout at the Grotto",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "aa9a937fb2c3c2d51fe21ab457ab0613ff5e2539",
+          "name": "Southern Road Landslide",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "cc16b27f07697867c3afe8731a5323f8b6db7574",
+          "name": "Armored Train",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "014665d5e412c7e8b6d22a6a6f913488f25aba9a",
+          "name": "Passage to Shoreline",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "29fc02598426cdcb78bf9e07e188680ce0e8730d",
+          "name": "Path to Shoreline",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "2c1d67e0a46f41e0c268dce15848eb3722fae9ad",
+          "name": "Side Tunnel (Co-Op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "reserve": {
+      "extracts": [
+        {
+          "id": "c22a209b9f46247ff2d5376595377db3908d53fa",
+          "name": "Cliff Descent",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Red Rebel ice pick",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Red Rebel ice pick' page, Notes"
+            },
+            {
+              "kind": "item",
+              "detail": "Paracord (not consumed)",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Paracord' page, Notes"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "b166214093a289801ff6e25389caabe8c83792a5",
+          "name": "D-2",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1cef4b3cdf682c528a33c165f1e57fff82f7898e",
+          "name": "Exit to Woods",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Minefield map (Reserve)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "037fb35378864fe476e2b1bb8b6a613ee8ac7101",
+          "name": "Checkpoint Fence",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "3a5be2ffaa91dc56af778ea406023197d32b33c7",
+          "name": "Depot Hermetic Door",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "493cc117068458f12944b1b83710116395831e21",
+          "name": "Heating Pipe",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "4603ee6acd4e4873aadc865fc476e0c0e3b4c724",
+          "name": "Hole in the Wall by the Mountains",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "bd1ef03f5270eb97daeb05b6e4f206895c17860d",
+          "name": "Armored Train",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "819ea4a9c6d61f208739c3cf866c6a17c79b4707",
+          "name": "Bunker Hermetic Door",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "c5ec07b1e95683ea53288f219183662c035bc507",
+          "name": "Scav Lands (Co-Op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "78919c46c8d06b4ea7790a701b383e1cc0dda28e",
+          "name": "Sewer Manhole",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "shoreline": {
+      "seasonal_rules_note": "BSG 1.4.0.0 changed extraction rules on this map for PvP Season: some extracts are UNTAR-controlled, open only later in the raid, solo-only, skill-gated, or gear-gated. Per-extract seasonal values are NOT published by the wiki or BSG (checked 2026-12-31), so no per-extract seasonal requirement is recorded in this draft beyond the UNTAR class.",
+      "extracts": [
+        {
+          "id": "818e7812793c8e47a09c62f670ae189c8bd61901",
+          "name": "CCP Temporary",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "eeddbe9a8476361059a69eab4c0deeadac93ab5c",
+          "name": "Cliff Descent",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f7da3681df4ae3bd7b3d5ba0e0f960dc1722d23f",
+          "name": "Climber's Trail",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Red Rebel ice pick",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Red Rebel ice pick' page, Notes"
+            },
+            {
+              "kind": "item",
+              "detail": "Paracord (not consumed)",
+              "confidence": "wiki",
+              "source": "Official EFT Wiki (escapefromtarkov.fandom.com) — 'Paracord' page, Notes"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); Official EFT Wiki (escapefromtarkov.fandom.com)"
+        },
+        {
+          "id": "e9f00531aa0d2933a41d4a6c8446a952736b304d",
+          "name": "Mountain Bunker",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Note with code word Heartbeat — extraction intel item, found in raid",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "ef41c42e56e8f67e5835245dd4f66c4ed8684db9",
+          "name": "Path to Lighthouse",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "aef6de6ce5e7c898a2a6a65c4433e683f4e06baa",
+          "name": "Pier Boat",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "04d0f85f6abb2d77d803449be6918c26efc58478",
+          "name": "Railway Bridge",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1dc6fca97ac062b2363fe53479748fb0bc6e2d6b",
+          "name": "Road to North V-Ex",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "Vehicle fare, paid per player at the vehicle; in PvP Season vehicle extracts are paid in euros and no longer grant Fence reputation",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "fd880bdc668a7a177b5f2eedde4b40a9661e68b1",
+          "name": "Rock Passage",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "cf857a4cc48ed3c8c6dd27f7d55d6348ffbdbc68",
+          "name": "Tunnel",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "a302bfd6b8b040202ce873db7386f930318c3f0b",
+          "name": "UN Checkpoint",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "0809aa45bd1427d17f35877d6d28355e0c4b4245",
+          "name": "UN Road to North V-Ex",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "200 euros vehicle fare (UNTAR vehicle extract)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            },
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "3475b9df1bf661d3c746ff1a1a8493bae828b939",
+          "name": "Admin Basement",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "a048afd75fd279f62ee3da4fb0f38c42d8b7a934",
+          "name": "East Wing Gym Entrance",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "566161efb75d27f6347b9d0f610cd423dcdf319f",
+          "name": "Lighthouse",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "95406652decb52abdd763626e88024931990da7d",
+          "name": "Road to Customs",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1c7d8b060c38232059ce879b560a5979d12d7239",
+          "name": "Ruined House Fence",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "aa2c447aa7f49a1795efd56aad7ef0670888425f",
+          "name": "Ruined Road",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "9daba46bc5e06708a54c6274678e34e6bf13de12",
+          "name": "Svetliy Dead End",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "40f2f8a82926d016855443fba325070fa8b5dafb",
+          "name": "Smugglers' Path (Co-op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    },
+    "streets-of-tarkov": {
+      "seasonal_rules_note": "BSG 1.4.0.0 changed extraction rules on this map for PvP Season: some extracts are UNTAR-controlled, open only later in the raid, solo-only, skill-gated, or gear-gated. Per-extract seasonal values are NOT published by the wiki or BSG (checked 2026-12-31), so no per-extract seasonal requirement is recorded in this draft beyond the UNTAR class.",
+      "extracts": [
+        {
+          "id": "51cfcc623bcf29fa75c44fe4997e4b130ffbba34",
+          "name": "Collapsed Crane",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "dfe286a04cab0aa9063256c15fb11f9d1af61383",
+          "name": "Courtyard",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "62268c2eccf21f2a38b8ad9c7a18fcdd470b6ff3",
+          "name": "Crash Site",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "faaa78ad8ea79ae073fc497da44fedc3cc0364be",
+          "name": "Damaged House",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "d93214582e40ec0c37a7f55ba8777447f43e9b2f",
+          "name": "Klimov Street (Flare)",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Signal flare must be fired from the extract's signal area",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "e565f6d911f327638f03bdd00990cdd8585a4f80",
+          "name": "Primorsky Ave Taxi V-Ex",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "Vehicle fare, paid per player at the vehicle; in PvP Season vehicle extracts are paid in euros and no longer grant Fence reputation",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json); BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f44cf9cd1192e55035944c19fb2745c9c8c58692",
+          "name": "Scav Checkpoint",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "503af4b68570318227939024660b81dceb9f4794",
+          "name": "Smugglers' Basement",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [
+            {
+              "kind": "item",
+              "detail": "Note with code word Onyx — extraction intel item, found in raid",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "321358e7c712157a0692f8212c0ce644a85d8d9a",
+          "name": "Stylobate Building Elevator",
+          "faction": "pmc",
+          "type": "pmc",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "dd263ba81dc18be1d7e25f213b19481699c0a898",
+          "name": "UN Expo Checkpoint",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "f71570c07f1f8b40a2faafda5c07dd6a74845b94",
+          "name": "UN Primorsky V-Ex",
+          "faction": "pmc",
+          "type": "untar",
+          "requirements": [
+            {
+              "kind": "currency",
+              "detail": "200 euros vehicle fare (UNTAR vehicle extract)",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            },
+            {
+              "kind": "standing",
+              "detail": "UNTAR-controlled extract class: unavailable while UNTAR is hostile to you (PvP Season)",
+              "confidence": "category-inference",
+              "source": "BSG patch notes 1.4.0.0 (official, via wiki Changelog mirror); UN designation from tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "238a87ecf9488888592df0fc488eb2ccd607d68f",
+          "name": "Basement Entrance",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "177bd2a8abcb68ca8d1964d6c5efdfeeb3f6abb8",
+          "name": "Cardinal Parking",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "b89e9f9cc4529c5ba4b2487c6a5331c694d0d22a",
+          "name": "Entrance to Catacombs",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "9ab4ef82011a4ebdb53413d61c806c12d731ebd4",
+          "name": "Klimov Shopping Mall Exfil",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "91ef53b9da2e2c8d3dab3a51536d24d149af44c5",
+          "name": "Near Kamchatskaya Arch",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "1adaba531eb66eae1ef23896862a3681ed23a67f",
+          "name": "Sewer Manhole",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "d40366cc1831e903e3c9ddb3a28063a7baa45a6a",
+          "name": "Ventilation Shaft",
+          "faction": "scav",
+          "type": "scav",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "85a39576dc7f2aab49bf944f4f272464758d0e56",
+          "name": "Pinewood Basement (Co-Op)",
+          "faction": "shared",
+          "type": "co-op",
+          "requirements": [
+            {
+              "kind": "co-op",
+              "detail": "One PMC and one Scav must be in the extraction zone together",
+              "confidence": "dataset",
+              "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+            }
+          ],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        },
+        {
+          "id": "d6ad5db0e5a244dbf1bd876325a357d1030fe6b1",
+          "name": "Sewer River",
+          "faction": "shared",
+          "type": "shared",
+          "requirements": [],
+          "source": "tarkov.dev pvp-season dataset (as carried in data/maps-meta.json)"
+        }
+      ]
+    }
+  },
+  "map_label_additions": {
+    "woods": [
+      {
+        "text": "Shatun's Hideout",
+        "x": 0.824,
+        "y": 0.388,
+        "source": "tarkov.dev pvp-season maps locks (key spawn at the POI), projected with the fetch_maps.py projector: Shatun's hideout key"
+      },
+      {
+        "text": "Old House",
+        "x": 0.926,
+        "y": 0.81,
+        "source": "tarkov.dev pvp-season maps locks (key spawn at the POI), projected with the fetch_maps.py projector: Old house room key / Old house toilet key"
+      }
+    ],
+    "streets-of-tarkov": [
+      {
+        "text": "MVD Academy",
+        "x": 0.951,
+        "y": 0.516,
+        "source": "tarkov.dev pvp-season maps locks (key spawn at the POI), projected with the fetch_maps.py projector: MVD academy entrance hall guard room key"
+      },
+      {
+        "text": "Chekannaya 15",
+        "x": 0.358,
+        "y": 0.632,
+        "source": "tarkov.dev pvp-season maps locks (key spawn at the POI), projected with the fetch_maps.py projector: Chekannaya 15 apartment key"
+      },
+      {
+        "text": "Stylobate",
+        "x": 0.61,
+        "y": 0.269,
+        "source": "shipped maps-meta extract position: Stylobate Building Elevator"
+      }
+    ]
+  }
 }
