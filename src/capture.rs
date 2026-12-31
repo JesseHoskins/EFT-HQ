@@ -43,8 +43,6 @@ pub const EFT_PROCESS_NAME: &str = "EscapeFromTarkov.exe";
 pub const CAPTURE_INTERVAL: Duration = Duration::from_secs(2);
 /// Minimum interval between incremental log-pipeline raid-state checks.
 pub const RAID_POLL_INTERVAL: Duration = Duration::from_secs(2);
-/// Minimum interval between unclassified-frame `HIDEOUT-MISS` OCR probes.
-pub const HIDEOUT_MISS_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 /// Compact thumbnail width used for cheap classification.
 pub const THUMB_W: usize = 160;
 /// Compact thumbnail height used for cheap classification.
@@ -120,8 +118,6 @@ pub struct CaptureStatus {
     pub last_read_utc: Option<String>,
     pub last_screen: Option<String>,
     pub last_standings_utc: Option<String>,
-    #[serde(default)]
-    pub last_hideout_utc: Option<String>,
     pub wallet: Option<Wallet>,
     #[serde(default)]
     pub last_note: Option<String>,
@@ -132,7 +128,6 @@ impl CaptureStatus {
     fn new(enabled: bool, data_dir: &Path) -> Self {
         let manual = state::load_manual(data_dir);
         let last_standings_utc = latest_standings_utc(&manual);
-        let last_hideout_utc = state::latest_hideout_captured_utc(&manual);
         Self {
             enabled,
             running: false,
@@ -143,7 +138,6 @@ impl CaptureStatus {
             last_read_utc: None,
             last_screen: None,
             last_standings_utc,
-            last_hideout_utc,
             wallet: manual.wallet,
             last_note: None,
             last_error: None,
@@ -573,62 +567,6 @@ fn matches_tasks_list_fullframe(t: &Thumbnail) -> bool {
     list_std >= 4.0 || list_bright >= 0.01
 }
 
-/// Full-frame heuristic for the EFT Hideout screen (overview or with right-side
-/// station detail panel open).
-///
-/// Keys strictly on the persistent chrome — dark neutral top chrome, top-left
-/// `HIDEOUT` hexagon + title header, bottom station-cards bar, and bottom nav
-/// bar with highlighted `HIDEOUT` tab — NEVER on the 3D scene viewport or any
-/// 3D station icons/numerals (which appear and vanish as the camera pans).
-fn matches_hideout_overview_fullframe(t: &Thumbnail) -> bool {
-    // 1. Dark neutral top chrome across middle (avoids bright desktop windows).
-    let top_mid = region_avg_rgb(t, 0.0, 1.0, 0.15, 0.85, 0.00, 0.055);
-    let top_lum = avg_lum(top_mid);
-    let top_sat =
-        top_mid.0.max(top_mid.1).max(top_mid.2) - top_mid.0.min(top_mid.1).min(top_mid.2);
-    if !(4.0..=62.0).contains(&top_lum) || top_sat > 26.0 {
-        return false;
-    }
-
-    // 2. Top-left HIDEOUT hexagon emblem + title anchor.
-    let title_rgb = region_avg_rgb(t, 0.0, 1.0, 0.005, 0.12, 0.01, 0.095);
-    let title_lum = avg_lum(title_rgb);
-    let title_std = region_lum_stddev(t, 0.0, 1.0, 0.005, 0.12, 0.01, 0.095);
-    let title_bright = region_bright_frac(t, 0.0, 1.0, 0.005, 0.12, 0.01, 0.095, 95.0);
-    if !(20.0..=145.0).contains(&title_lum)
-        || title_std < 24.0
-        || !(0.04..=0.45).contains(&title_bright)
-    {
-        return false;
-    }
-
-    // 3. Bottom navigation bar anchor: highlighted HIDEOUT tab vs inactive neighbors.
-    let main_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.005, 0.075, 0.968, 1.00));
-    let hideout_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.08, 0.14, 0.968, 1.00));
-    let char_tab_lum = avg_lum(region_avg_rgb(t, 0.0, 1.0, 0.41, 0.49, 0.968, 1.00));
-    if hideout_tab_lum < 70.0
-        || (hideout_tab_lum - main_tab_lum) < 32.0
-        || (hideout_tab_lum - char_tab_lum) < 32.0
-    {
-        return false;
-    }
-
-    // 4. Bottom station-cards strip: dark neutral bar with sparse bright labels/icons.
-    let strip = region_avg_rgb(t, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965);
-    let strip_lum = avg_lum(strip);
-    let strip_std = region_lum_stddev(t, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965);
-    let strip_sat = strip.0.max(strip.1).max(strip.2) - strip.0.min(strip.1).min(strip.2);
-    let strip_bright = region_bright_frac(t, 0.0, 1.0, 0.02, 0.98, 0.89, 0.965, 95.0);
-    if !(6.0..=62.0).contains(&strip_lum)
-        || strip_sat > 26.0
-        || strip_std < 12.0
-        || !(0.015..=0.35).contains(&strip_bright)
-    {
-        return false;
-    }
-
-    true
-}
 
 #[inline]
 fn is_panel_border_gray(bgra: &[u8], w: usize, x: usize, y: usize) -> bool {
@@ -802,10 +740,6 @@ pub fn find_hideout_detail_panel_rect(
     Some((px0 as u32, py0 as u32, pw as u32, (py1 - py0) as u32))
 }
 
-fn matches_hideout_fullframe(t: &Thumbnail) -> bool {
-    matches_hideout_overview_fullframe(t)
-}
-
 /// Returns `true` when `frame` shows a right-side Hideout station detail panel
 /// (as opposed to the overview screen). Used to ensure station levels are read
 /// ONLY from detail-panel header badges and never from overview icon numerals.
@@ -901,8 +835,13 @@ fn matches_character_fullframe(t: &Thumbnail) -> bool {
 
 /// Classify a raw frame as `Some(ScreenKind::Trading)`, `Some(ScreenKind::Character)`,
 /// `Some(ScreenKind::TaskDetail)`, `Some(ScreenKind::TasksList)`,
-/// `Some(ScreenKind::Hideout)`, `Some(ScreenKind::Stash)`, or `None` using a
-/// single compact thumbnail downscale.
+/// `Some(ScreenKind::Stash)`, or `None` using a single compact thumbnail
+/// downscale.
+///
+/// v2.21: the Hideout screen is deliberately NOT classified. Hideout levels
+/// are manual-only now (owner decision) — the badge-recognition family left
+/// the capture rotation, so hideout frames fall through to `None` (or Stash
+/// chrome if they happen to match it) and are never submitted for OCR.
 ///
 /// Handles both full-frame captures (aspect ratio < 3.5) and cropped trader-strip
 /// banners (aspect ratio >= 3.5, matching the real fixture crops).
@@ -943,9 +882,8 @@ pub fn classify_thumbnail(thumb: &Thumbnail, orig_w: u32, orig_h: u32) -> Option
     if matches_tasks_list_fullframe(thumb) {
         return Some(ScreenKind::TasksList);
     }
-    if matches_hideout_fullframe(thumb) {
-        return Some(ScreenKind::Hideout);
-    }
+    // v2.21: no Hideout branch — see `classify_frame` docs. Hideout levels
+    // are set by hand in the Hideout view; capture never reads them.
     if matches_stash_fullframe(thumb) {
         return Some(ScreenKind::Stash);
     }
@@ -1344,10 +1282,6 @@ fn screen_label(screen: Option<ScreenKind>) -> &'static str {
 
 enum WorkerTask {
     Capture(CaptureWorkItem),
-    ProbeHideoutMiss {
-        frame: CapturedFrame,
-        captured_utc: String,
-    },
 }
 
 struct LatestSlot {
@@ -1371,18 +1305,6 @@ impl LatestSlot {
         if let Ok(mut guard) = self.item.lock() {
             *guard = Some(WorkerTask::Capture(item));
             self.cv.notify_one();
-        }
-    }
-
-    /// Low-priority publish for unclassified `HIDEOUT-MISS` diagnostic probes:
-    /// never overwrites a pending real capture item.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    fn publish_probe_if_idle(&self, frame: CapturedFrame, captured_utc: String) {
-        if let Ok(mut guard) = self.item.lock() {
-            if guard.is_none() {
-                *guard = Some(WorkerTask::ProbeHideoutMiss { frame, captured_utc });
-                self.cv.notify_one();
-            }
         }
     }
 
@@ -1466,15 +1388,12 @@ impl CaptureController {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| CaptureStatus::new(false, &self.data_dir));
-        // Refresh wallet/standings/hideout from manual.json if not yet populated in memory
+        // Refresh wallet/standings from manual.json if not yet populated in memory
         // (e.g., updated externally or via manual edit).
-        if s.wallet.is_none() || s.last_standings_utc.is_none() || s.last_hideout_utc.is_none() {
+        if s.wallet.is_none() || s.last_standings_utc.is_none() {
             let manual = state::load_manual(&self.data_dir);
             if s.last_standings_utc.is_none() {
                 s.last_standings_utc = latest_standings_utc(&manual);
-            }
-            if s.last_hideout_utc.is_none() {
-                s.last_hideout_utc = state::latest_hideout_captured_utc(&manual);
             }
             if s.wallet.is_none() {
                 s.wallet = manual.wallet;
@@ -1549,22 +1468,7 @@ impl CaptureController {
                     if ocr_stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let item = match task {
-                        WorkerTask::Capture(item) => item,
-                        WorkerTask::ProbeHideoutMiss {
-                            frame,
-                            captured_utc,
-                        } => {
-                            let _ = recognition::log_hideout_miss_if_found(
-                                &ocr_data_dir,
-                                frame.width,
-                                frame.height,
-                                &frame.bgra,
-                                &captured_utc,
-                            );
-                            continue;
-                        }
-                    };
+                    let WorkerTask::Capture(item) = task;
                     let outcome = recognition::process_capture_item_with_all_confirmers(
                         &ocr_data_dir,
                         &item,
@@ -1596,9 +1500,6 @@ impl CaptureController {
                             s.last_screen = Some(outcome.screen.as_str().to_string());
                             if outcome.standings_captured_utc.is_some() {
                                 s.last_standings_utc = outcome.standings_captured_utc;
-                            }
-                            if outcome.hideout_captured_utc.is_some() {
-                                s.last_hideout_utc = outcome.hideout_captured_utc;
                             }
                             if outcome.wallet.is_some() {
                                 s.wallet = outcome.wallet;
@@ -2137,8 +2038,6 @@ mod platform {
         let mut wallet_retry_hash: Option<u64> = None;
         let mut quest_retry_hash: Option<u64> = None;
         let mut hideout_retry_hash: Option<u64> = None;
-        let mut last_miss_probe = Instant::now() - HIDEOUT_MISS_PROBE_INTERVAL;
-        let mut last_miss_hash: Option<u64> = None;
 
         while !stop.load(Ordering::Acquire) {
             if last_raid_poll.elapsed() >= RAID_POLL_INTERVAL {
@@ -2279,7 +2178,6 @@ mod platform {
                     last_screen_class = Some(effective_opt);
 
                     if let Some(screen) = submitted {
-                        last_miss_hash = None;
                         let hash = region_hash(&frame, screen);
                         let retry_wallet = wallet_unconfirmed.swap(false, Ordering::AcqRel)
                             && wallet_retry_hash != Some(hash);
@@ -2302,17 +2200,6 @@ mod platform {
                                 region_hash: hash,
                                 captured_utc: timeutil::iso(timeutil::now()),
                             });
-                        }
-                    } else if raw_screen_opt.is_none()
-                        && !stability.is_sticky_hideout()
-                        && last_miss_probe.elapsed() >= HIDEOUT_MISS_PROBE_INTERVAL
-                    {
-                        let mut miss_h: u64 = 0xcbf29ce484222325;
-                        hash_text_mask(&mut miss_h, &frame, 0.0, 1.0, 0.02, 0.98, 0.06, 0.94, 48, 24);
-                        if last_miss_hash != Some(miss_h) {
-                            last_miss_probe = Instant::now();
-                            last_miss_hash = Some(miss_h);
-                            slot.publish_probe_if_idle(frame, timeutil::iso(timeutil::now()));
                         }
                     }
                 }
@@ -2768,9 +2655,13 @@ mod tests {
     }
 
     #[test]
-    fn classify_synthetic_hideout_without_false_positives() {
+    fn hideout_frames_no_longer_classify_without_false_positives() {
+        // v2.21: hideout levels are manual-only — the classifier must never
+        // register a hideout frame for OCR again.
         let hideout = synthetic_hideout_frame(0, 0, 0);
-        assert_eq!(classify_frame(&hideout), Some(ScreenKind::Hideout));
+        let hideout_class = classify_frame(&hideout);
+        println!("synthetic hideout detail frame now classifies as: {:?}", hideout_class);
+        assert_ne!(hideout_class, Some(ScreenKind::Hideout));
 
         // Solid/dark/empty screens must not classify as Hideout.
         assert_eq!(classify_frame(&solid_frame(1920, 1080, 18, 22, 26)), None);
@@ -2826,25 +2717,27 @@ mod tests {
     }
 
     #[test]
-    fn latest_slot_probe_never_overwrites_capture_work() {
+    fn latest_slot_replaces_stale_capture_work() {
+        // v2.21: the HIDEOUT-MISS probe task is gone; the mailbox carries
+        // capture work only, newest frame wins.
         let slot = LatestSlot::new();
-        let cap = CaptureWorkItem {
+        let mk = |hash: u64| CaptureWorkItem {
             screen: ScreenKind::Trading,
             frame: solid_frame(64, 32, 10, 20, 30),
-            region_hash: 99,
+            region_hash: hash,
             captured_utc: "2026-12-29T07:00:00Z".into(),
         };
-        slot.publish(cap);
-        slot.publish_probe_if_idle(solid_frame(64, 32, 0, 0, 0), "2026-12-29T07:00:01Z".into());
+        slot.publish(mk(99));
+        slot.publish(mk(100));
         match slot.take_blocking() {
             Some(WorkerTask::Capture(item)) => {
                 assert_eq!(item.screen, ScreenKind::Trading);
-                assert_eq!(item.region_hash, 99);
+                assert_eq!(item.region_hash, 100, "stale frame must be replaced by the newest");
             }
-            _ => panic!("probe overwrote pending capture task"),
+            _ => panic!("expected the newest capture task"),
         }
-        slot.publish_probe_if_idle(solid_frame(64, 32, 0, 0, 0), "2026-12-29T07:00:02Z".into());
-        assert!(matches!(slot.take_blocking(), Some(WorkerTask::ProbeHideoutMiss { .. })));
+        slot.signal_stop();
+        assert!(slot.take_blocking().is_none());
     }
 
     fn synthetic_hideout_overview_frame(bar_variant: u8) -> CapturedFrame {
@@ -2871,13 +2764,16 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_hideout_overview_classified_and_not_detail() {
+    fn synthetic_hideout_frames_do_not_classify_but_detail_detection_lives_on() {
+        // v2.21: neither hideout overview nor detail frames enter the
+        // capture rotation. `is_hideout_detail_frame` remains as a
+        // recognition utility (used by the dormant recognition path).
         let overview = synthetic_hideout_overview_frame(0);
-        assert_eq!(classify_frame(&overview), Some(ScreenKind::Hideout));
+        assert_ne!(classify_frame(&overview), Some(ScreenKind::Hideout));
         assert!(!is_hideout_detail_frame(&overview));
 
         let detail = synthetic_hideout_frame(0, 0, 0);
-        assert_eq!(classify_frame(&detail), Some(ScreenKind::Hideout));
+        assert_ne!(classify_frame(&detail), Some(ScreenKind::Hideout));
         assert!(is_hideout_detail_frame(&detail));
 
         // Overview bottom-bar change updates region_hash so scrolling triggers re-OCR.

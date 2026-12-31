@@ -1056,7 +1056,6 @@ function currentCapture() {
     last_read_utc: base?.last_read_utc || null,
     last_screen: base?.last_screen || null,
     last_standings_utc: base?.last_standings_utc || S?.standings_captured_utc || null,
-    last_hideout_utc: base?.last_hideout_utc || S?.hideout_captured_utc || null,
     wallet,
     last_note: base?.last_note || null,
     last_error: base?.last_error || null,
@@ -1109,7 +1108,6 @@ async function fetchCaptureStatus() {
   capturePollInFlight = true;
   try {
     const prevReadUtc = S?.capture?.last_read_utc || captureStatus?.last_read_utc || null;
-    const prevHideoutUtc = S?.capture?.last_hideout_utc || captureStatus?.last_hideout_utc || null;
     const prevWalletUtc = S?.capture?.wallet?.captured_utc || captureStatus?.wallet?.captured_utc || S?.wallet?.captured_utc || null;
     const prevStandingsUtc = S?.capture?.last_standings_utc || captureStatus?.last_standings_utc || S?.standings_captured_utc || null;
     const r = await fetch("/api/capture");
@@ -1124,11 +1122,10 @@ async function fetchCaptureStatus() {
       }
     }
     const readChanged = !!(data.last_read_utc && data.last_read_utc !== prevReadUtc);
-    const hideoutChanged = !!(data.last_hideout_utc && data.last_hideout_utc !== prevHideoutUtc);
     const nextWalletUtc = data.wallet?.captured_utc || null;
     const walletChanged = !!(nextWalletUtc && nextWalletUtc !== prevWalletUtc);
     const standingsChanged = !!(data.last_standings_utc && data.last_standings_utc !== prevStandingsUtc);
-    if (readChanged || hideoutChanged || walletChanged || standingsChanged) {
+    if (readChanged || walletChanged || standingsChanged) {
       await load();
     } else if (activeView === "settings") {
       renderCaptureSection();
@@ -1266,6 +1263,73 @@ async function patchFleaOverride(nextVal) {
   render();
 }
 
+// v2.21: hideout levels are manual-only. The Hideout view is a slim
+// list of level steppers — one per station — saved through the same
+// PATCH /api/manual hideout_levels path the server never removed.
+// Levels persist in manual.json (source "manual") and survive
+// snapshot rebuilds and restarts; screen capture no longer reads them.
+const pendingHideoutStations = new Set();
+
+async function patchHideoutLevel(name, level) {
+  if (!name || pendingHideoutStations.has(name)) return;
+  pendingHideoutStations.add(name);
+  const st = (S?.hideout?.stations || []).find((x) => x.name === name);
+  const prevLevel = st ? st.level : undefined;
+  if (st) st.level = level;
+  renderHideout();
+  try {
+    const nextSnap = await fetchSnapshot("/api/manual", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hideout_levels: { [name]: level } }),
+    });
+    S = nextSnap;
+    showError("");
+  } catch (err) {
+    if (st && prevLevel !== undefined) st.level = prevLevel;
+    showError(`Hideout level save failed: ${err.message}`);
+  } finally {
+    pendingHideoutStations.delete(name);
+    render();
+  }
+}
+
+function renderHideout() {
+  const root = $("#hideout-list");
+  if (!root) return;
+  const stations = Array.isArray(S?.hideout?.stations) ? S.hideout.stations : [];
+  if (!stations.length) {
+    root.innerHTML = `<div class="empty-msg">No hideout station data in the hub yet.</div>`;
+    return;
+  }
+  root.innerHTML = stations.map((st) => {
+    const name = String(st.name || "");
+    const max = Number.isFinite(Number(st.max_level)) ? Number(st.max_level) : 0;
+    const cur = st.level == null ? 0 : Number(st.level);
+    const pending = pendingHideoutStations.has(name);
+    return `<div class="hideout-row">
+      <span class="hideout-name">${esc(name)}</span>
+      <span class="stepper hideout-stepper">
+        <button type="button" data-hideout-dec="${esc(name)}" ${cur <= 0 || pending ? "disabled" : ""} aria-label="Decrease ${esc(name)} level">−</button>
+        <span class="pct num">${cur} / ${max}</span>
+        <button type="button" data-hideout-inc="${esc(name)}" ${cur >= max || pending ? "disabled" : ""} aria-label="Increase ${esc(name)} level">+</button>
+      </span>
+    </div>`;
+  }).join("");
+  root.querySelectorAll("[data-hideout-dec]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const st = (S?.hideout?.stations || []).find((x) => x.name === b.dataset.hideoutDec);
+      if (st) patchHideoutLevel(st.name, Math.max(0, (st.level == null ? 0 : Number(st.level)) - 1));
+    });
+  });
+  root.querySelectorAll("[data-hideout-inc]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const st = (S?.hideout?.stations || []).find((x) => x.name === b.dataset.hideoutInc);
+      if (st) patchHideoutLevel(st.name, Math.min(Number(st.max_level) || 0, (st.level == null ? 0 : Number(st.level)) + 1));
+    });
+  });
+}
+
 async function confirmQuestMapping(questId, name, trader, rawOcr) {
   const key = String(questId || "");
   if (!key || pendingMappingKeys.has(key)) return;
@@ -1342,6 +1406,7 @@ function render() {
   renderTasks();
   renderItems();
   renderTargets();
+  renderHideout();
   renderSession();
   renderSettings();
   if (activeView === "maps") {
@@ -1552,9 +1617,10 @@ function renderGlobalWatchFor() {
 // barter — so the player sees WHY an item is kept, not just that it
 // is. FIR badges appear only where found-in-raid is actually required
 // (quest FiR items; barter needs do not require FiR).
-// v2.20A: hideout next-level needs no longer surface here — their
-// source is the hideout badge capture the owner no longer trusts (the
-// Hideout page itself is removed in this build).
+// v2.20A: hideout next-level needs no longer surface here.
+// v2.21: hideout levels are manual-only now (Hideout view pickers;
+// badge capture is gone), and this exclusion stands as scoped in
+// v2.20A — hideout needs still feed item verdicts, just not this list.
 function computeNeededNowItems() {
   const out = [];
   const firMap = new Map();

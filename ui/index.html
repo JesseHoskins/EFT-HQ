@@ -17,6 +17,7 @@
         <button type="button" data-view="tasks">Tasks</button>
         <button type="button" data-view="items">Items</button>
         <button type="button" data-view="targets">Targets</button>
+        <button type="button" data-view="hideout">Hideout</button>
         <button type="button" data-view="session">Session</button>
         <button type="button" data-view="settings">Settings</button>
       </nav>
@@ -134,6 +135,18 @@
     <section id="view-targets" class="view" aria-label="Targets">
       <div class="subview-wrap">
         <div id="targets-body"></div>
+      </div>
+    </section>
+
+    <section id="view-hideout" class="view" aria-label="Hideout levels">
+      <div class="subview-wrap">
+        <div class="panel subview-panel">
+          <div class="subview-bar">
+            <span>Hideout</span>
+            <span class="muted">Station levels are set by hand — capture no longer reads them.</span>
+          </div>
+          <div id="hideout-list" class="hideout-list"></div>
+        </div>
       </div>
     </section>
 

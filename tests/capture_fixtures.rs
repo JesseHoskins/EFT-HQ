@@ -482,19 +482,16 @@ mod fixture_tests {
     }
 
     #[test]
-    fn synthetic_hideout_frame_runs_real_winrt_ocr_and_confirms() {
-        use eft_hq::capture::{classify_frame, region_hash, CaptureWorkItem, CapturedFrame, ScreenKind};
-        use eft_hq::recognition::{
-            process_capture_item_with_all_confirmers, recognize_hideout_frame,
-            HideoutLevelConfirmer, QuestNameConfirmer, StandingsConfirmer, WalletConfirmer,
-            HIDEOUT_LEVEL_NOT_CONFIRMED_REASON,
-        };
+    fn synthetic_hideout_frame_parses_but_levels_are_set_manually() {
+        use eft_hq::capture::{classify_frame, CaptureWorkItem, CapturedFrame, ScreenKind};
+        use eft_hq::recognition::recognize_hideout_frame;
         use eft_hq::state;
 
         // Heating badge 02 with decoy footer LEVEL 3 -> must record 2, NEVER 3.
         let (hw, hh, hbgra) = build_synthetic_hideout_frame("HEATING", "02", "LEVEL 3");
         let hframe = CapturedFrame { width: hw, height: hh, bgra: hbgra.clone() };
-        assert_eq!(classify_frame(&hframe), Some(ScreenKind::Hideout));
+        // v2.21: hideout frames never enter the capture rotation anymore.
+        assert_ne!(classify_frame(&hframe), Some(ScreenKind::Hideout));
         let h_res = recognize_hideout_frame(hw, hh, &hbgra);
         println!("SYNTHETIC HIDEOUT (Heating badge=02 footer=LEVEL 3) WinRT OCR result: {:?}", h_res);
         if h_res.is_err() {
@@ -520,7 +517,7 @@ mod fixture_tests {
         // Medstation badge 01 with decoy footer LEVEL 2 -> must record 1, NEVER 2.
         let (mw, mh, mbgra) = build_synthetic_hideout_frame("MEDSTATION", "01", "LEVEL 2");
         let mframe = CapturedFrame { width: mw, height: mh, bgra: mbgra.clone() };
-        assert_eq!(classify_frame(&mframe), Some(ScreenKind::Hideout));
+        assert_ne!(classify_frame(&mframe), Some(ScreenKind::Hideout));
         let m_res = recognize_hideout_frame(mw, mh, &mbgra);
         println!("SYNTHETIC HIDEOUT (Medstation badge=01 footer=LEVEL 2) WinRT OCR result: {:?}", m_res);
         let m_readings = m_res.expect("WinRT OCR should parse synthetic HIDEOUT Medstation frame");
@@ -528,56 +525,43 @@ mod fixture_tests {
         assert_eq!(m_readings[0].station, "Medstation");
         assert_eq!(m_readings[0].level, 1);
 
+        // v2.21: hideout levels are manual-only. The frames above still
+        // parse (the recognition code is dormant, not deleted), but the
+        // capture rotation no longer persists them — levels enter
+        // manual.json only as hand-set values (source "manual"), exactly
+        // what the Hideout view steppers write via PATCH /api/manual.
         let dir = std::env::temp_dir().join(format!("eft-hq-hideout-fixture-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let mut wc = WalletConfirmer::new();
-        let mut sconf = StandingsConfirmer::new();
-        let mut qc = QuestNameConfirmer::new();
-        let mut hc = HideoutLevelConfirmer::new();
-
-        let h_item_1 = CaptureWorkItem {
-            screen: ScreenKind::Hideout,
-            frame: hframe.clone(),
-            region_hash: region_hash(&hframe, ScreenKind::Hideout),
-            captured_utc: "2026-12-29T06:10:00Z".into(),
-        };
-        let h_item_2 = CaptureWorkItem {
-            captured_utc: "2026-12-29T06:10:02Z".into(),
-            ..h_item_1.clone()
-        };
-
-        let out1 = process_capture_item_with_all_confirmers(&dir, &h_item_1, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(!out1.accepted && !out1.updated);
-        assert_eq!(out1.reason.as_deref(), Some(HIDEOUT_LEVEL_NOT_CONFIRMED_REASON));
-        assert!(state::load_manual(&dir).hideout_levels.is_empty());
-
-        let out2 = process_capture_item_with_all_confirmers(&dir, &h_item_2, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(out2.accepted && out2.updated);
+        let mut manual = state::Manual::default();
+        manual.hideout_levels.insert(
+            "Heating".to_string(),
+            state::HideoutStationState {
+                level: readings[0].level,
+                captured_utc: Some("2026-12-29T06:10:00Z".to_string()),
+                source: Some("manual".to_string()),
+            },
+        );
+        state::save_manual(&dir, &manual).unwrap();
         let manual_after_h = state::load_manual(&dir);
         assert_eq!(manual_after_h.hideout_levels.get("Heating").map(|s| s.level), Some(2));
         assert_eq!(
             manual_after_h.hideout_levels.get("Heating").and_then(|s| s.source.as_deref()),
-            Some("capture")
+            Some("manual")
         );
 
-        // Partial read for a different station must leave Heating intact!
-        let m_item_1 = CaptureWorkItem {
-            screen: ScreenKind::Hideout,
-            frame: mframe.clone(),
-            region_hash: region_hash(&mframe, ScreenKind::Hideout),
-            captured_utc: "2026-12-29T06:10:04Z".into(),
-        };
-        let m_item_2 = CaptureWorkItem {
-            captured_utc: "2026-12-29T06:10:06Z".into(),
-            ..m_item_1.clone()
-        };
-        let mout1 = process_capture_item_with_all_confirmers(&dir, &m_item_1, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(!mout1.accepted && !mout1.updated);
-        let mout2 = process_capture_item_with_all_confirmers(&dir, &m_item_2, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(mout2.accepted && mout2.updated);
-
+        // Setting a second station by hand must leave the first intact.
+        let mut manual2 = state::load_manual(&dir);
+        manual2.hideout_levels.insert(
+            "Medstation".to_string(),
+            state::HideoutStationState {
+                level: m_readings[0].level,
+                captured_utc: Some("2026-12-29T06:10:04Z".to_string()),
+                source: Some("manual".to_string()),
+            },
+        );
+        state::save_manual(&dir, &manual2).unwrap();
         let manual_after_m = state::load_manual(&dir);
         assert_eq!(manual_after_m.hideout_levels.get("Heating").map(|s| s.level), Some(2));
         assert_eq!(manual_after_m.hideout_levels.get("Medstation").map(|s| s.level), Some(1));
@@ -616,16 +600,11 @@ mod fixture_tests {
     }
 
     #[test]
-    fn hideout_overview_real_fixture_classifies_and_parses_statuses_without_levels() {
-        use eft_hq::capture::{
-            classify_frame, is_hideout_detail_frame, CaptureWorkItem, CapturedFrame, ScreenKind,
-        };
+    fn hideout_overview_real_fixture_parses_statuses_without_levels() {
+        use eft_hq::capture::{classify_frame, is_hideout_detail_frame, CapturedFrame, ScreenKind};
         use eft_hq::recognition::{
-            process_capture_item_with_all_confirmers, recognize_hideout_frame_full,
-            HideoutLevelConfirmer, QuestNameConfirmer, StandingsConfirmer, WalletConfirmer,
-            HIDEOUT_STATUS_LOCKED, HIDEOUT_STATUS_READY_TO_UPGRADE,
+            recognize_hideout_frame_full, HIDEOUT_STATUS_LOCKED, HIDEOUT_STATUS_READY_TO_UPGRADE,
         };
-        use eft_hq::state;
 
         let fpath = "tests/capture-fixtures/hideout-overview-2000x1125.png";
         let p = Path::new(fpath);
@@ -639,7 +618,9 @@ mod fixture_tests {
             height: h,
             bgra: bgra.clone(),
         };
-        assert_eq!(classify_frame(&frame), Some(ScreenKind::Hideout));
+        // v2.21: the overview no longer classifies into the capture
+        // rotation; the dormant recognition parse below still works.
+        assert_ne!(classify_frame(&frame), Some(ScreenKind::Hideout));
         assert!(!is_hideout_detail_frame(&frame));
 
         let read = recognize_hideout_frame_full(w, h, &bgra)
@@ -665,53 +646,19 @@ mod fixture_tests {
             ]
         );
 
-        let dir = std::env::temp_dir().join(format!("eft-hq-hideout-real-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut wc = WalletConfirmer::new();
-        let mut sconf = StandingsConfirmer::new();
-        let mut qc = QuestNameConfirmer::new();
-        let mut hc = HideoutLevelConfirmer::new();
-        let item1 = CaptureWorkItem {
-            screen: ScreenKind::Hideout,
-            frame: frame.clone(),
-            region_hash: 1,
-            captured_utc: "2026-12-29T20:16:00Z".into(),
-        };
-        let item2 = CaptureWorkItem {
-            captured_utc: "2026-12-29T20:16:02Z".into(),
-            ..item1.clone()
-        };
-        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(!o1.accepted && !o1.updated);
-        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(o2.accepted && o2.updated);
-        let manual = state::load_manual(&dir);
-        assert!(manual.hideout_levels.is_empty());
-        assert_eq!(manual.hideout_statuses.len(), 7);
-        assert_eq!(
-            manual.hideout_statuses.get("Rest Space").map(|s| s.status.as_str()),
-            Some(HIDEOUT_STATUS_READY_TO_UPGRADE)
-        );
-        assert_eq!(
-            manual.hideout_statuses.get("Cultist Circle").map(|s| s.status.as_str()),
-            Some(HIDEOUT_STATUS_LOCKED)
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        // v2.21: the parsed statuses above are NOT persisted by capture
+        // anymore — hideout state is manual-only, so this test stops at
+        // the parse. (Persistence of hand-set levels is covered by the
+        // manual-model tests and the v2.1 hideout e2e in integration.rs.)
     }
 
     #[test]
     fn hideout_detail_real_fixtures_read_badge_not_footer() {
         use eft_hq::capture::{
             classify_frame, find_hideout_detail_panel_rect, is_hideout_detail_frame,
-            CaptureWorkItem, CapturedFrame, ScreenKind,
+            CapturedFrame, ScreenKind,
         };
-        use eft_hq::recognition::{
-            process_capture_item_with_all_confirmers, recognize_hideout_detail_panel,
-            recognize_hideout_frame_full, HideoutLevelConfirmer, QuestNameConfirmer,
-            StandingsConfirmer, WalletConfirmer,
-        };
-        use eft_hq::state;
+        use eft_hq::recognition::{recognize_hideout_detail_panel, recognize_hideout_frame_full};
 
         // 1. Rest Space detail panel crop: badge 02 / footer LEVEL 3 -> record 2.
         let rs_path = Path::new("tests/capture-fixtures/hideout-detail-rest-space-crop-1270x734.png");
@@ -751,7 +698,8 @@ mod fixture_tests {
             height: h,
             bgra: bgra.clone(),
         };
-        assert_eq!(classify_frame(&frame), Some(ScreenKind::Hideout));
+        // v2.21: detail frames no longer classify into the rotation.
+        assert_ne!(classify_frame(&frame), Some(ScreenKind::Hideout));
         assert!(is_hideout_detail_frame(&frame));
         let panel_rect = find_hideout_detail_panel_rect(w, h, &bgra)
             .expect("should locate right-side detail panel rect");
@@ -771,33 +719,9 @@ mod fixture_tests {
             read.statuses
         );
 
-        let dir = std::env::temp_dir().join(format!("eft-hq-hideout-ic-full-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut wc = WalletConfirmer::new();
-        let mut sconf = StandingsConfirmer::new();
-        let mut qc = QuestNameConfirmer::new();
-        let mut hc = HideoutLevelConfirmer::new();
-        let item1 = CaptureWorkItem {
-            screen: ScreenKind::Hideout,
-            frame: frame.clone(),
-            region_hash: 42,
-            captured_utc: "2026-12-29T23:40:00Z".into(),
-        };
-        let item2 = CaptureWorkItem {
-            captured_utc: "2026-12-29T23:40:02Z".into(),
-            ..item1.clone()
-        };
-        let o1 = process_capture_item_with_all_confirmers(&dir, &item1, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(!o1.accepted && !o1.updated);
-        let o2 = process_capture_item_with_all_confirmers(&dir, &item2, &mut wc, &mut qc, &mut hc, &mut sconf);
-        assert!(o2.accepted && o2.updated);
-        let manual = state::load_manual(&dir);
-        assert_eq!(
-            manual.hideout_levels.get("Intelligence Center").map(|s| s.level),
-            Some(1)
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        // v2.21: the badge parse above is where capture involvement ends
+        // — the level is NOT written to manual.json by the rotation
+        // anymore; only the Hideout view's manual steppers write levels.
     }
 
     #[derive(Clone, Debug)]
@@ -990,7 +914,7 @@ mod fixture_tests {
     }
 
     #[test]
-    fn hideout_overview_robustness_three_pans() {
+    fn hideout_overview_robustness_three_pans_never_classify() {
         use eft_hq::capture::{
             classify_frame, is_hideout_detail_frame, region_hash, CapturedFrame, ScreenKind,
         };
@@ -1012,7 +936,8 @@ mod fixture_tests {
             height: oh,
             bgra: obgra.clone(),
         };
-        assert_eq!(classify_frame(&base), Some(ScreenKind::Hideout));
+        // v2.21: the overview never classifies as Hideout anymore.
+        assert_ne!(classify_frame(&base), Some(ScreenKind::Hideout));
         assert!(!is_hideout_detail_frame(&base));
         let base_hash = region_hash(&base, ScreenKind::Hideout);
 
@@ -1033,7 +958,8 @@ mod fixture_tests {
 
         // 2. Replacing the ENTIRE 3D viewport (y=0.10..0.88) inside the full overview
         //    frame with each pan's 3D scene, pure black (all icons vanished), or pure
-        //    mid-gray must keep classification = Hideout and identical region_hash.
+        //    mid-gray must keep classification != Hideout and identical region_hash
+        //    (the hash assertions cover the dormant recognition utilities).
         let y0 = (oh as f32 * 0.10).round() as usize;
         let y1 = (oh as f32 * 0.88).round() as usize;
         let paste_pan = |pan: &CapturedFrame| -> CapturedFrame {
@@ -1071,10 +997,10 @@ mod fixture_tests {
             ("gray_no_icons", fill_viewport(128)),
         ];
         for (label, vf) in &variants {
-            assert_eq!(
+            assert_ne!(
                 classify_frame(vf),
                 Some(ScreenKind::Hideout),
-                "overview variant {} must still classify as Hideout",
+                "overview variant {} must not classify as Hideout",
                 label
             );
             assert!(

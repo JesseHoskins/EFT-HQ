@@ -5523,3 +5523,26 @@ th {
 .timeline-nested-item.is-failed { color: var(--alert); }
 .timeline-nested-item.is-level { color: var(--amber); }
 .foot-wallet { white-space: nowrap; }
+
+/* v2.21: Hideout manual level pickers (slim rows, stepper only) */
+.hideout-list {
+  display: flex;
+  flex-direction: column;
+}
+.hideout-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.hideout-row:last-child { border-bottom: 0; }
+.hideout-name {
+  font-size: 13px;
+  color: var(--text);
+}
+.hideout-stepper button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.hideout-stepper button:disabled:hover { background: transparent; }
