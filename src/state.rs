@@ -1947,6 +1947,24 @@ pub fn compute_quest_proposals(
     (proposals_by_quest, candidates_by_quest, all_proposals)
 }
 
+/// v2.18: max-dominant map importance. The map's highest ready-quest
+/// leverage counts in full; each remaining ready quest is discounted by
+/// gamma^rank (gamma = 0.65, the leverage model's gamma), so one
+/// breakpoint quest outweighs a pile of filler quests while depth still
+/// separates near-equals. Rounded to 0.1 for stable, comparable output.
+/// Mirrored by mapImportance() in ui/app.js — keep the two in sync.
+pub fn map_importance(levs: &[f64]) -> f64 {
+    let mut sorted: Vec<f64> = levs.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let mut score = 0.0;
+    let mut w = 1.0;
+    for v in sorted {
+        score += v * w;
+        w *= 0.65;
+    }
+    (score * 10.0).round() / 10.0
+}
+
 pub fn build_snapshot(events: &[Event], manual: &Manual, meta: &Meta, cursor: &Cursor) -> Value {
     build_snapshot_with_anchors(events, manual, meta, cursor, &Anchors::embedded_default())
 }
@@ -3156,6 +3174,7 @@ pub fn build_snapshot_full_for_build(
         blocked: usize,
         unlock_sum: usize,
         unlock_max: usize,
+        levs: Vec<f64>,
         last_raid_utc: Option<String>,
     }
     let mut map_acc: BTreeMap<String, MapAcc> = BTreeMap::new();
@@ -3193,6 +3212,7 @@ pub fn build_snapshot_full_for_build(
                 blocked: 0,
                 unlock_sum: 0,
                 unlock_max: 0,
+                levs: Vec::new(),
                 last_raid_utc: None,
             });
             // WS6: active/completed quests are never counted as blocked on maps.
@@ -3207,6 +3227,7 @@ pub fn build_snapshot_full_for_build(
                 entry.runnable += 1;
                 entry.unlock_sum += u;
                 entry.unlock_max = entry.unlock_max.max(u);
+                entry.levs.push(q.get("leverage").and_then(|v| v.as_f64()).unwrap_or(0.0));
             }
         }
     }
@@ -3222,22 +3243,32 @@ pub fn build_snapshot_full_for_build(
             }
         }
     }
-    let mut maps_vec: Vec<(String, MapAcc)> = map_acc.into_iter().collect();
+    // v2.18: order by importance (max-dominant leverage of the map's
+    // ready quests), ready count as tiebreak — the displayed row numbers
+    // (runnable / unlock_sum / unlock_max) are unchanged.
+    let mut maps_vec: Vec<(String, MapAcc, f64)> = map_acc
+        .into_iter()
+        .map(|(mp, a)| {
+            let imp = map_importance(&a.levs);
+            (mp, a, imp)
+        })
+        .collect();
     maps_vec.sort_by(|a, b| {
-        b.1.runnable
-            .cmp(&a.1.runnable)
-            .then_with(|| b.1.unlock_sum.cmp(&a.1.unlock_sum))
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.runnable.cmp(&a.1.runnable))
             .then_with(|| a.0.cmp(&b.0))
     });
     let maps: Vec<Value> = maps_vec
         .into_iter()
-        .map(|(mp, a)| {
+        .map(|(mp, a, imp)| {
             let mut o = Map::new();
             o.insert("map".into(), json!(mp));
             o.insert("runnable".into(), json!(a.runnable));
             o.insert("blocked".into(), json!(a.blocked));
             o.insert("unlock_sum".into(), json!(a.unlock_sum));
             o.insert("unlock_max".into(), json!(a.unlock_max));
+            o.insert("importance".into(), json!(imp));
             if let Some(ts) = a.last_raid_utc {
                 o.insert("last_raid_utc".into(), json!(ts));
             }
@@ -4499,6 +4530,46 @@ pub fn compute_targets(
             .or_else(|| state_by_name.get(&normalize_quest_name(name)).cloned())
             .unwrap_or_else(|| "not_started".to_string())
     };
+    // v2.18: per-step enrichment from the player's own quest rows — the
+    // effective objectives (the snapshot row carries capture-confirmed
+    // objectives for active quests, which beat the static dataset text),
+    // the wiki link, objective progress percent, and the Dispatch blocked
+    // classification, when the hub has them. Steps whose quest is absent
+    // from the player's rows get empty/null extras, never invented data.
+    let mut player_by_id: HashMap<String, &Value> = HashMap::new();
+    let mut player_by_name: HashMap<String, &Value> = HashMap::new();
+    for q in quest_list {
+        if let Some(id) = q.get("id").and_then(|v| v.as_str()) {
+            player_by_id.entry(id.to_string()).or_insert(q);
+        }
+        if let Some(n) = q.get("name").and_then(|v| v.as_str()) {
+            player_by_name.entry(normalize_quest_name(n)).or_insert(q);
+        }
+    }
+    let player_extra = |id: Option<&str>, name: &str| -> (Vec<String>, Option<String>, Value, bool) {
+        let row = id
+            .and_then(|i| player_by_id.get(i).copied())
+            .or_else(|| player_by_name.get(&normalize_quest_name(name)).copied());
+        let Some(row) = row else {
+            return (Vec::new(), None, Value::Null, false);
+        };
+        let objs = row
+            .get("objectives")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+        let wiki = row
+            .get("wiki")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let pct = row.get("pct").cloned().unwrap_or(Value::Null);
+        let blocked = row.get("blocked_kind").and_then(|v| v.as_str()).is_some();
+        (objs, wiki, pct, blocked)
+    };
     let quest_maps = |qm: &QuestMeta| -> Vec<String> {
         let mut ms = qm.maps.clone();
         if let Some(m) = &qm.map {
@@ -4509,6 +4580,9 @@ pub fn compute_targets(
         ms
     };
     let step = |id: &str, qm: &QuestMeta, either: bool, optional: bool| -> Value {
+        let (p_objs, p_wiki, pct, blocked) = player_extra(Some(id), &qm.name);
+        let objectives = if !p_objs.is_empty() { p_objs } else { qm.objectives.clone() };
+        let wiki = qm.wiki.clone().or(p_wiki);
         json!({
             "id": id,
             "name": qm.name,
@@ -4519,6 +4593,10 @@ pub fn compute_targets(
             "exp": qm.experience,
             "either": either,
             "optional": optional,
+            "objectives": objectives,
+            "wiki": wiki,
+            "pct": pct,
+            "blocked": blocked,
         })
     };
 
@@ -4602,18 +4680,25 @@ pub fn compute_targets(
         for id in rest {
             match by_id.get(id) {
                 Some(qm) => steps.push(step(id, qm, false, false)),
-                None => steps.push(json!({
-                    "id": id,
-                    "name": id,
-                    "trader": Value::Null,
-                    "maps": [],
-                    "state": "unknown",
-                    "min_level": Value::Null,
-                    "exp": 0,
-                    "either": false,
-                    "optional": false,
-                    "missing": true,
-                })),
+                None => {
+                    let (objs, wiki, pct, blocked) = player_extra(Some(id), id);
+                    steps.push(json!({
+                        "id": id,
+                        "name": id,
+                        "trader": Value::Null,
+                        "maps": [],
+                        "state": "unknown",
+                        "min_level": Value::Null,
+                        "exp": 0,
+                        "either": false,
+                        "optional": false,
+                        "missing": true,
+                        "objectives": objs,
+                        "wiki": wiki,
+                        "pct": pct,
+                        "blocked": blocked,
+                    }))
+                }
             }
         }
         steps
@@ -4628,18 +4713,25 @@ pub fn compute_targets(
                 let optional = optional_names.iter().any(|e| normalize_quest_name(e) == nk);
                 match by_name.get(&nk) {
                     Some((id, qm)) => step(id, qm, either, optional),
-                    None => json!({
-                        "id": Value::Null,
-                        "name": n,
-                        "trader": Value::Null,
-                        "maps": [],
-                        "state": state_by_name.get(&nk).cloned().unwrap_or_else(|| "unknown".to_string()),
-                        "min_level": Value::Null,
-                        "exp": 0,
-                        "either": either,
-                        "optional": optional,
-                        "missing": true,
-                    }),
+                    None => {
+                        let (objs, wiki, pct, blocked) = player_extra(None, n);
+                        json!({
+                            "id": Value::Null,
+                            "name": n,
+                            "trader": Value::Null,
+                            "maps": [],
+                            "state": state_by_name.get(&nk).cloned().unwrap_or_else(|| "unknown".to_string()),
+                            "min_level": Value::Null,
+                            "exp": 0,
+                            "either": either,
+                            "optional": optional,
+                            "missing": true,
+                            "objectives": objs,
+                            "wiki": wiki,
+                            "pct": pct,
+                            "blocked": blocked,
+                        })
+                    }
                 }
             })
             .collect()
@@ -4704,21 +4796,28 @@ pub fn compute_targets(
                 let (steps, boundary_missing) = if let Some(root_name) = pdef.root.as_deref() {
                     match by_name.get(&normalize_quest_name(root_name)) {
                         Some((id, _)) => (closure_route(id), false),
-                        None => (
-                            vec![json!({
-                                "id": Value::Null,
-                                "name": root_name,
-                                "trader": Value::Null,
-                                "maps": [],
-                                "state": "unknown",
-                                "min_level": Value::Null,
-                                "exp": 0,
-                                "either": false,
-                                "optional": false,
-                                "missing": true,
-                            })],
-                            false,
-                        ),
+                        None => {
+                            let (objs, wiki, pct, blocked) = player_extra(None, root_name);
+                            (
+                                vec![json!({
+                                    "id": Value::Null,
+                                    "name": root_name,
+                                    "trader": Value::Null,
+                                    "maps": [],
+                                    "state": "unknown",
+                                    "min_level": Value::Null,
+                                    "exp": 0,
+                                    "either": false,
+                                    "optional": false,
+                                    "missing": true,
+                                    "objectives": objs,
+                                    "wiki": wiki,
+                                    "pct": pct,
+                                    "blocked": blocked,
+                                })],
+                                false,
+                            )
+                        }
                     }
                 } else if pdef.chain.is_some() {
                     resolve_chain_steps(
@@ -4819,18 +4918,26 @@ pub fn compute_targets(
                         let tu_meta = tu.and_then(|id| by_id.get(id).copied());
                         let steps = match tu {
                             Some(qid) if by_id.contains_key(qid) => closure_route(qid),
-                            Some(qid) => vec![json!({
-                                "id": qid,
-                                "name": o.task_unlock_name.as_deref().unwrap_or(qid),
-                                "trader": Value::Null,
-                                "maps": [],
-                                "state": state_of(qid, o.task_unlock_name.as_deref().unwrap_or(qid)),
-                                "min_level": Value::Null,
-                                "exp": 0,
-                                "either": false,
-                                "optional": false,
-                                "missing": true,
-                            })],
+                            Some(qid) => {
+                                let uname = o.task_unlock_name.as_deref().unwrap_or(qid);
+                                let (objs, wiki, pct, blocked) = player_extra(Some(qid), uname);
+                                vec![json!({
+                                    "id": qid,
+                                    "name": uname,
+                                    "trader": Value::Null,
+                                    "maps": [],
+                                    "state": state_of(qid, uname),
+                                    "min_level": Value::Null,
+                                    "exp": 0,
+                                    "either": false,
+                                    "optional": false,
+                                    "missing": true,
+                                    "objectives": objs,
+                                    "wiki": wiki,
+                                    "pct": pct,
+                                    "blocked": blocked,
+                                })]
+                            }
                             None => Vec::new(),
                         };
                         let (total, done_count, route_exp) = eval_step_progress(&steps);
@@ -4912,18 +5019,26 @@ pub fn compute_targets(
                         let tu_meta = tu.and_then(|id| by_id.get(id).copied());
                         let steps = match tu {
                             Some(qid) if by_id.contains_key(qid) => closure_route(qid),
-                            Some(qid) => vec![json!({
-                                "id": qid,
-                                "name": b.task_unlock_name.as_deref().unwrap_or(qid),
-                                "trader": Value::Null,
-                                "maps": [],
-                                "state": state_of(qid, b.task_unlock_name.as_deref().unwrap_or(qid)),
-                                "min_level": Value::Null,
-                                "exp": 0,
-                                "either": false,
-                                "optional": false,
-                                "missing": true,
-                            })],
+                            Some(qid) => {
+                                let uname = b.task_unlock_name.as_deref().unwrap_or(qid);
+                                let (objs, wiki, pct, blocked) = player_extra(Some(qid), uname);
+                                vec![json!({
+                                    "id": qid,
+                                    "name": uname,
+                                    "trader": Value::Null,
+                                    "maps": [],
+                                    "state": state_of(qid, uname),
+                                    "min_level": Value::Null,
+                                    "exp": 0,
+                                    "either": false,
+                                    "optional": false,
+                                    "missing": true,
+                                    "objectives": objs,
+                                    "wiki": wiki,
+                                    "pct": pct,
+                                    "blocked": blocked,
+                                })]
+                            }
                             None => Vec::new(),
                         };
                         let (total, done_count, route_exp) = eval_step_progress(&steps);
@@ -5080,6 +5195,30 @@ pub fn compute_targets(
                 }
             }
 
+            // v2.18: present routes in the owner's order — trader barter
+            // first, then trader purchases (direct purchase before the
+            // quest-unlocked one), then quest-unlock barters, then direct
+            // quest rewards; any other kind (crafts, other curated kinds)
+            // keeps its relative order after those. Vec::sort_by_key is
+            // stable, so ties keep emission order. The primary path (card
+            // summary) follows the first presented route.
+            fn path_rank(p: &Value) -> (u8, u8) {
+                let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let has_steps = p
+                    .get("steps")
+                    .and_then(|v| v.as_array())
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false);
+                match kind {
+                    "barter" => (0, 0),
+                    "trader_purchase" => (1, if has_steps { 1 } else { 0 }),
+                    "quest_barter" => (2, 0),
+                    "quest_reward" => (3, 0),
+                    _ => (4, 0),
+                }
+            }
+            path_values.sort_by_key(|p| path_rank(p));
+
             let primary = path_values.first();
             let p_gates = primary
                 .and_then(|p| p.get("gates"))
@@ -5149,21 +5288,29 @@ pub fn compute_targets(
         let (steps, boundary_missing): (Vec<Value>, bool) = match def.kind.as_str() {
             "root" => match def.root.as_deref().and_then(|r| by_name.get(&normalize_quest_name(r))) {
                 Some((id, _)) => (closure_route(id), false),
-                None => (
-                    vec![json!({
-                        "id": Value::Null,
-                        "name": def.root.clone().unwrap_or_default(),
-                        "trader": Value::Null,
-                        "maps": [],
-                        "state": "unknown",
-                        "min_level": Value::Null,
-                        "exp": 0,
-                        "either": false,
-                        "optional": false,
-                        "missing": true,
-                    })],
-                    false,
-                ),
+                None => {
+                    let rname = def.root.clone().unwrap_or_default();
+                    let (objs, wiki, pct, blocked) = player_extra(None, &rname);
+                    (
+                        vec![json!({
+                            "id": Value::Null,
+                            "name": rname,
+                            "trader": Value::Null,
+                            "maps": [],
+                            "state": "unknown",
+                            "min_level": Value::Null,
+                            "exp": 0,
+                            "either": false,
+                            "optional": false,
+                            "missing": true,
+                            "objectives": objs,
+                            "wiki": wiki,
+                            "pct": pct,
+                            "blocked": blocked,
+                        })],
+                        false,
+                    )
+                }
             },
             "chain" | "chain_until" | "chain_either" => match def.kind.as_str() {
                 "chain_until" => resolve_chain_steps(
@@ -6226,6 +6373,90 @@ mod tests {
         assert!(rpaths.iter().any(|x| x["kind"] == "quest_barter" && x["trader"] == "Mechanic"));
         assert!(rpaths.iter().any(|x| x["kind"] == "barter" && x["trader"] == "Ref"));
         assert!(rpaths.iter().any(|x| x["kind"] == "quest_reward" && x["trader"] == "Prapor"));
+        // v2.18: routes present in the owner's order — trader barter,
+        // trader purchase, quest-unlock barter, direct quest reward.
+        let kinds: Vec<&str> = rpaths.iter().map(|x| x["kind"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            vec!["barter", "trader_purchase", "quest_barter", "quest_reward"],
+            "route presentation order"
+        );
+    }
+
+    #[test]
+    fn v218_target_steps_carry_objectives_wiki_progress() {
+        let dir = TestDir::new("targets-v218");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "daily_templates": [],
+                "quests": {},
+                "traders": {},
+                "target_chains": { "story": ["Alpha Quest", "Beta Quest", "Gamma Quest"] },
+                "targets": [
+                    { "id": "chain-t", "title": "Chain", "kind": "chain", "chain": "story" }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": {},
+                "items": { "x": "y" },
+                "quests": {
+                    "qa": { "name": "Alpha Quest", "trader": "Prapor", "experience": 100, "requires": [],
+                            "objectives": ["Dataset objective one", "Dataset objective two"],
+                            "wiki": "https://escapefromtarkov.fandom.com/wiki/Alpha_Quest" },
+                    "qb": { "name": "Beta Quest", "trader": "Prapor", "experience": 200, "requires": ["qa"],
+                            "objectives": ["Beta objective"],
+                            "wiki": "https://escapefromtarkov.fandom.com/wiki/Beta_Quest" },
+                    "qg": { "name": "Gamma Quest", "trader": "Prapor", "experience": 300, "requires": ["qb"] }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        // Alpha is active at 40% with capture-confirmed objectives (the
+        // player row beats the dataset text); Beta is not started and
+        // carries a Dispatch blocked classification.
+        let quest_list = vec![
+            json!({ "id": "qa", "name": "Alpha Quest", "state": "active", "pct": 40,
+                    "objectives": ["Captured objective"] }),
+            json!({ "id": "qb", "name": "Beta Quest", "state": "not_started", "blocked_kind": "prereq" }),
+        ];
+        let targets = compute_targets(&meta, &quest_list, &Manual::default(), 30);
+        let steps = targets[0]["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 3);
+
+        assert_eq!(steps[0]["objectives"], json!(["Captured objective"]), "player objectives win over dataset");
+        assert_eq!(steps[0]["wiki"], "https://escapefromtarkov.fandom.com/wiki/Alpha_Quest");
+        assert_eq!(steps[0]["pct"], 40);
+        assert_eq!(steps[0]["blocked"], false);
+
+        assert_eq!(steps[1]["objectives"], json!(["Beta objective"]), "dataset objectives as fallback");
+        assert_eq!(steps[1]["wiki"], "https://escapefromtarkov.fandom.com/wiki/Beta_Quest");
+        assert_eq!(steps[1]["pct"], Value::Null);
+        assert_eq!(steps[1]["blocked"], true, "blocked classification surfaces on the step");
+
+        // Gamma has neither wiki nor objectives in any layer: empty, never invented.
+        assert_eq!(steps[2]["objectives"], json!([]));
+        assert_eq!(steps[2]["wiki"], Value::Null);
+    }
+
+    #[test]
+    fn v218_map_importance_max_dominant() {
+        assert_eq!(map_importance(&[]), 0.0);
+        assert_eq!(map_importance(&[15.0]), 15.0);
+        // Sorted desc internally; gamma = 0.65 discount by rank.
+        assert_eq!(map_importance(&[50.0, 92.0, 10.0]), 128.7);
+        // Max-dominance: fifteen LEV-2 quests together weigh ~5.7 — far
+        // less than a single LEV-92 breakpoint quest.
+        let filler = map_importance(&[2.0; 15]);
+        assert!((filler - 5.7).abs() < 0.05, "got {filler}");
+        assert!(map_importance(&[92.0]) > filler * 10.0);
     }
 
     fn snapshot_proposal_confirm_roundtrip() {

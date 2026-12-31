@@ -641,6 +641,21 @@ function unidentifiedQuests() {
   return (S?.quests || []).filter(isUnidentifiedQuest);
 }
 
+// v2.18: max-dominant map importance — the map's highest ready-quest
+// leverage counts in full; each remaining ready quest is discounted by
+// gamma^rank (gamma = 0.65, the leverage model's gamma). Mirrors
+// map_importance() in src/state.rs — keep the two in sync.
+function mapImportance(levs) {
+  const sorted = levs.filter((v) => Number.isFinite(v)).sort((a, b) => b - a);
+  let score = 0;
+  let w = 1;
+  for (const v of sorted) {
+    score += v * w;
+    w *= 0.65;
+  }
+  return Math.round(score * 10) / 10;
+}
+
 function computeMaps() {
   const recency = lastRaidByMap();
   const byMap = new Map();
@@ -656,6 +671,7 @@ function computeMaps() {
           blocked: [],
           unlock_sum: 0,
           unlock_max: 0,
+          levs: [],
           keyCount: 0,
           firCount: 0,
           markerCount: 0,
@@ -671,6 +687,8 @@ function computeMaps() {
         const u = unlockWeight(q);
         entry.unlock_sum += u;
         if (u > entry.unlock_max) entry.unlock_max = u;
+        const lev = Number(q.leverage);
+        entry.levs.push(Number.isFinite(lev) ? lev : 0);
         entry.keyCount += (q.keys || []).length;
         entry.firCount += (q.fir_items || []).length;
         entry.markerCount += detectMarkers(q).length;
@@ -678,11 +696,15 @@ function computeMaps() {
       }
     }
   }
-  return [...byMap.values()].sort((a, b) => {
-    if (b.runnable.length !== a.runnable.length) return b.runnable.length - a.runnable.length;
-    if (b.unlock_sum !== a.unlock_sum) return b.unlock_sum - a.unlock_sum;
-    return a.map.localeCompare(b.map);
-  });
+  // v2.18: order by importance (max-dominant leverage of ready quests),
+  // ready count as tiebreak. Row numbers are unchanged — only the order.
+  return [...byMap.values()]
+    .map((e) => ({ ...e, importance: mapImportance(e.levs) }))
+    .sort((a, b) => {
+      if (b.importance !== a.importance) return b.importance - a.importance;
+      if (b.runnable.length !== a.runnable.length) return b.runnable.length - a.runnable.length;
+      return a.map.localeCompare(b.map);
+    });
 }
 
 // ---------- Item search dropdown (uses S.item_index from backend) ----------
@@ -1701,19 +1723,34 @@ function renderTargetStepsHtml(steps) {
     if (st.min_level) meta.push(`Lvl ${st.min_level}`);
     if (st.exp) meta.push(`${Number(st.exp).toLocaleString()} EXP`);
     const state = String(st.state || "");
+    const pct = typeof st.pct === "number" && Number.isFinite(st.pct) ? Math.round(st.pct) : null;
     const badges = [
       st.either ? `<span class="step-badge">Either</span>` : "",
       st.optional ? `<span class="step-badge">Branch</span>` : "",
       st.missing ? `<span class="step-badge">Not in dataset</span>` : "",
       state === "completed" ? `<span class="step-state done">Done</span>`
-        : state === "active" ? `<span class="step-state active">Active</span>`
-        : state === "turnin" ? `<span class="step-state active">Turn in</span>` : "",
+        : state === "active" ? `<span class="step-state active">Active${pct != null && pct > 0 ? ` · ${pct}%` : ""}</span>`
+        : state === "turnin" ? `<span class="step-state active">Turn in</span>`
+        : state === "failed" ? `<span class="step-state failed">Failed</span>`
+        : state === "available" ? `<span class="step-state avail">Available</span>`
+        : state === "not_started" && st.blocked ? `<span class="step-state locked">Locked</span>`
+        : state === "not_started" ? `<span class="step-state todo">Not started</span>` : "",
     ].join("");
+    const wiki = safeUrl(st.wiki);
+    const wikiHtml = wiki
+      ? `<a class="step-wiki" href="${esc(wiki)}" target="_blank" rel="noopener" title="Open this quest on the Escape from Tarkov wiki">Wiki ↗</a>`
+      : "";
+    const objs = Array.isArray(st.objectives)
+      ? st.objectives.filter((o) => typeof o === "string" && o)
+      : [];
+    const objsHtml = objs.length
+      ? `<ul class="step-objectives">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>`
+      : "";
     return `<li class="target-step${state === "completed" ? " is-done" : ""}">
       <span class="step-idx num">${i + 1}</span>
       <span class="step-main"><span class="step-name">${esc(st.name)}</span>
-      ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}</span>
-      <span class="step-badges">${badges}</span>
+      ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}${objsHtml}</span>
+      <span class="step-badges">${badges}${wikiHtml}</span>
     </li>`;
   }).join("")}</ol>`;
 }
