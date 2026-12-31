@@ -567,9 +567,14 @@ function normalizeQuestMapName(name) {
 // that wraps midnight / starts in the evening / ends in the early morning
 // (e.g. "during 21:00-06:00"). "Night Factory" mentions (availability) and
 // equipment mentions ("night scope", "night vision") never count.
+// v2.24.1: a small curated list (season_overrides.json `night_only_quests`)
+// covers quests that are night-only in practice but state no time condition
+// in their objective text; the server carries it into the snapshot as the
+// per-quest `night_only` flag, honored here alongside the detection below.
 const NIGHT_WINDOW_RE = /(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})/;
 
 function questRequiresNight(q) {
+  if (q?.night_only) return true;
   for (const raw of q?.objectives || []) {
     const t = String(raw || "").replace(/night factory/gi, " ");
     if (/night[-\s]?time/i.test(t) || /\bat night\b/i.test(t) || /\bduring the night\b/i.test(t)) {

@@ -495,6 +495,8 @@ struct OverridesFile {
     #[serde(default)]
     target_chains: HashMap<String, Vec<String>>,
     #[serde(default)]
+    night_only_quests: Vec<String>,
+    #[serde(default)]
     quests: HashMap<String, QuestMeta>,
     #[serde(default)]
     traders: HashMap<String, String>,
@@ -760,6 +762,7 @@ pub struct Meta {
     daily_template_types: HashMap<String, String>,
     targets: Vec<TargetDef>,
     target_chains: HashMap<String, Vec<String>>,
+    night_only_quests: HashSet<String>,
     hideout_stations: Vec<HideoutStationMeta>,
     hideout_source: Option<String>,
     hideout_fallback: bool,
@@ -963,6 +966,12 @@ impl Meta {
                     .collect();
                 m.targets = f.targets;
                 m.target_chains = f.target_chains;
+                m.night_only_quests = f
+                    .night_only_quests
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
             }
         }
         if let Ok(b) = std::fs::read(data_dir.join("user_overrides.json")) {
@@ -1008,6 +1017,15 @@ impl Meta {
 
     pub fn quest(&self, id: &str) -> Option<&QuestMeta> {
         self.quests.get(id)
+    }
+
+    /// v2.24.1: curated night-only quests (season_overrides.json
+    /// `night_only_quests`, names as they appear in the meta). These quests
+    /// are night-only in practice but their objective text states no time
+    /// condition, so the client's data-driven detection cannot flag them;
+    /// the snapshot carries this curation as a per-quest `night_only` flag.
+    pub fn is_night_only(&self, name: &str) -> bool {
+        self.night_only_quests.contains(name.trim())
     }
 
     pub fn quest_by_slug(&self, slug: &str) -> Option<&QuestMeta> {
@@ -2009,6 +2027,32 @@ mod tests {
         assert_eq!(q4.name, "User Only Quest");
         assert_eq!(q4.trader.as_deref(), Some("Mechanic"));
         assert_eq!(q4.map.as_deref(), Some("Interchange"));
+    }
+
+    #[test]
+    fn night_only_quests_load_from_overrides() {
+        let dir = TestDir::new("night-only-load");
+        std::fs::write(
+            dir.0.join("tarkov-meta.json"),
+            r#"{"quests":{"m1":{"name":"Night Sweep"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.0.join("season_overrides.json"),
+            r#"{"night_only_quests":[" Night Sweep ","","The Cult"]}"#,
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        assert!(meta.is_night_only("Night Sweep"));
+        assert!(meta.is_night_only("The Cult"));
+        assert!(!meta.is_night_only("Insomnia"));
+        assert!(!meta.is_night_only(""));
+
+        // Absent key -> empty curation, no error.
+        let dir2 = TestDir::new("night-only-absent");
+        std::fs::write(dir2.0.join("season_overrides.json"), r#"{"quests":{}}"#).unwrap();
+        let meta2 = Meta::load(&dir2.0);
+        assert!(!meta2.is_night_only("Night Sweep"));
     }
 
     #[test]

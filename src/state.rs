@@ -2570,6 +2570,12 @@ pub fn build_snapshot_full_for_build(
         let obj = q.as_object_mut().unwrap();
         obj.insert("passive".into(), json!(passive));
         obj.insert("ready_to_turn_in".into(), json!(ready_to_turn_in));
+        // v2.24.1: curated night-only list (season_overrides) rides into the
+        // snapshot as a per-quest flag; the client ORs it with its
+        // data-driven objective-text detection.
+        if meta.is_night_only(&name) {
+            obj.insert("night_only".into(), json!(true));
+        }
         if is_seasonal {
             obj.insert("is_seasonal".into(), json!(true));
         }
@@ -6107,6 +6113,53 @@ mod tests {
             q["inferred_proposal"]["candidate_quest_id"],
             json!("222222222222222222222222")
         );
+    }
+
+    #[test]
+    fn v2241_curated_night_only_flag_reaches_snapshot() {
+        let dir = TestDir::new("night-only");
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            r#"{"quests":{"111111111111111111111111":{"name":"Night Sweep"},"222222222222222222222222":{"name":"Day Errand"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            r#"{"night_only_quests":["Night Sweep"]}"#,
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let trader_id = "5a7c2eca46aef81a7ca2145d";
+        let evs = vec![
+            Event {
+                id: "e1".into(),
+                v: 1,
+                ts: 100,
+                kind: "quest.started".into(),
+                session: Some("s1".into()),
+                data: json!({"quest": "111111111111111111111111", "trader": trader_id}),
+            },
+            Event {
+                id: "e2".into(),
+                v: 1,
+                ts: 110,
+                kind: "quest.started".into(),
+                session: Some("s1".into()),
+                data: json!({"quest": "222222222222222222222222", "trader": trader_id}),
+            },
+        ];
+        let snap = build_snapshot(&evs, &Manual::default(), &meta, &Cursor::default());
+        let quests = snap["quests"].as_array().unwrap();
+        let sweep = quests
+            .iter()
+            .find(|q| q["id"] == json!("111111111111111111111111"))
+            .expect("Night Sweep present");
+        assert_eq!(sweep["night_only"], json!(true));
+        let day = quests
+            .iter()
+            .find(|q| q["id"] == json!("222222222222222222222222"))
+            .expect("Day Errand present");
+        assert!(day.get("night_only").is_none());
     }
 
     #[test]

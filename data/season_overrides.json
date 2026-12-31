@@ -1,4 +1,10 @@
 {
+  "night_only_quests": [
+    "Night Sweep",
+    "The Cult",
+    "Broadcast - Part 4",
+    "Broadcast - Part 5"
+  ],
   "daily_templates": [
     "616041eb031af660100c9967",
     "61604635c725987e815b1a46",
