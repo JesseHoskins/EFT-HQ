@@ -57,6 +57,7 @@ const MAP_ACCENTS = {
   "The Labyrinth": { edge: "#735f75", text: "#c2b4c4" },
   "Terminal": { edge: "#5e7572", text: "#b0c2bf" },
   "Any / Unknown": { edge: "#6b7280", text: "#c6ccd4" },
+  "Anywhere": { edge: "#6b7280", text: "#c6ccd4" },
 };
 
 // Muted per-trader initial medallions.
@@ -87,7 +88,7 @@ const TRADER_PORTRAITS = {
   "Lightkeeper": "/assets/traders/lightkeeper.webp",
 };
 
-// Bundled local map art (Any / Unknown intentionally has NO image).
+// Bundled local map art (Anywhere intentionally has NO image).
 const MAP_ART = {
   "Customs": { src: "/assets/maps/customs.webp", night: false },
   "Woods": { src: "/assets/maps/woods.webp", night: false },
@@ -534,8 +535,13 @@ function isRunnableQuest(q) {
   return isLiveQuest(q) && !isBlockedQuest(q);
 }
 
+// v2.24: quests with no map in their data (collect/kill-anywhere, hand-ins)
+// get a first-class Dispatch slate named "Anywhere" instead of the old
+// "Any / Unknown" error-bucket label.
+const ANYWHERE_MAP = "Anywhere";
+
 function questMapName(q) {
-  return q.map || "Any / Unknown";
+  return q.map || ANYWHERE_MAP;
 }
 
 function questMapNames(q) {
@@ -546,14 +552,37 @@ function questMapNames(q) {
 
 // v2.20B: Night Factory is Factory. tarkov.dev models the night variant
 // as its own map, which split one quest pool across two near-identical
-// rows. Fold it everywhere a map name is consumed; the night quests
-// themselves stay identifiable via questIsNight().
+// rows. Fold it everywhere a map name is consumed. (v2.24: genuinely
+// night-required quests are identified by questRequiresNight() instead.)
 function normalizeQuestMapName(name) {
   return name === "Night Factory" ? "Factory" : name;
 }
 
-function questIsNight(q) {
-  return Array.isArray(q?.maps) && q.maps.includes("Night Factory");
+// v2.24: honest night markers. Being listed on the Night Factory variant
+// means a quest is AVAILABLE at night, not that night is required — the old
+// availability-based "Night" badge read as a requirement and is gone.
+// A quest is "Night only" only when its objective data itself demands
+// nighttime: an explicit night condition in the objective text
+// ("night-time Factory", "at night", "during the night") or a clock window
+// that wraps midnight / starts in the evening / ends in the early morning
+// (e.g. "during 21:00-06:00"). "Night Factory" mentions (availability) and
+// equipment mentions ("night scope", "night vision") never count.
+const NIGHT_WINDOW_RE = /(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})/;
+
+function questRequiresNight(q) {
+  for (const raw of q?.objectives || []) {
+    const t = String(raw || "").replace(/night factory/gi, " ");
+    if (/night[-\s]?time/i.test(t) || /\bat night\b/i.test(t) || /\bduring the night\b/i.test(t)) {
+      return true;
+    }
+    const m = t.match(NIGHT_WINDOW_RE);
+    if (m) {
+      const start = Number(m[1]) + Number(m[2]) / 60;
+      const end = Number(m[3]) + Number(m[4]) / 60;
+      if (end <= start || start >= 18 || end <= 7) return true;
+    }
+  }
+  return false;
 }
 
 function questMilestone(q) {
@@ -693,7 +722,7 @@ function lastRaidByMap() {
     if (m.last_raid_utc) out.set(m.map, m.last_raid_utc);
   }
   for (const r of S?.raids || []) {
-    const m = normalizeQuestMapName(r.map || "Any / Unknown");
+    const m = normalizeQuestMapName(r.map || ANYWHERE_MAP);
     if (!r.start_utc) continue;
     const prev = out.get(m);
     if (!prev || r.start_utc > prev) out.set(m, r.start_utc);
@@ -742,7 +771,6 @@ function computeMaps() {
           firCount: 0,
           markerCount: 0,
           milestoneCount: 0,
-          nightCount: 0,
           last_raid_utc: recency.get(m) || null,
         });
       }
@@ -751,7 +779,6 @@ function computeMaps() {
         entry.blocked.push(q);
       } else {
         entry.runnable.push(q);
-        if (questIsNight(q)) entry.nightCount += 1;
         const u = unlockWeight(q);
         entry.unlock_sum += u;
         if (u > entry.unlock_max) entry.unlock_max = u;
@@ -766,13 +793,21 @@ function computeMaps() {
   }
   // v2.18: order by importance (max-dominant leverage of ready quests),
   // ready count as tiebreak. Row numbers are unchanged — only the order.
-  return [...byMap.values()]
+  // v2.24: the Anywhere slate is pinned after the real maps — findable at
+  // a glance without ever hijacking the default top-map selection.
+  const entries = [...byMap.values()]
     .map((e) => ({ ...e, importance: mapImportance(e.levs) }))
     .sort((a, b) => {
       if (b.importance !== a.importance) return b.importance - a.importance;
       if (b.runnable.length !== a.runnable.length) return b.runnable.length - a.runnable.length;
       return a.map.localeCompare(b.map);
     });
+  const anywhereIdx = entries.findIndex((e) => e.map === ANYWHERE_MAP);
+  if (anywhereIdx >= 0) {
+    const [anywhere] = entries.splice(anywhereIdx, 1);
+    entries.push(anywhere);
+  }
+  return entries;
 }
 
 // ---------- Item search dropdown (uses S.item_index from backend) ----------
@@ -3158,9 +3193,6 @@ function renderDispatch() {
     if (m.markerCount > 0) {
       frict.push(`<span class="frict-alert"><span class="num">${m.markerCount}</span> ${m.markerCount === 1 ? "marker" : "markers"}</span>`);
     }
-    if (m.nightCount > 0) {
-      frict.push(`<span class="frict-night" title="Quests with a Night Factory objective, folded into Factory">Night (<span class="num">${m.nightCount}</span>)</span>`);
-    }
     if (m.blocked.length > 0) {
       frict.push(`<span class="faint"><span class="num">${m.blocked.length}</span> blocked</span>`);
     }
@@ -3259,7 +3291,9 @@ function renderPackStrip(mapEntry, opts = {}) {
   const total = groups.reduce((n, g) => n + g.entries.length, 0);
   const questCount = (mapEntry?.runnable || []).length;
   const scope = questCount
-    ? `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(mapEntry.map)}`
+    ? (mapEntry.map === ANYWHERE_MAP
+      ? `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} not tied to a map`
+      : `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(mapEntry.map)}`)
     : "";
   const groupHtml = groups.map((g) => {
     const kindCls = g.kind === "keys" ? "key" : g.kind === "markers" ? "marker" : g.kind;
@@ -3329,7 +3363,7 @@ function renderHighLeverageRow(q) {
     : "";
   const tieNote = levTieNotes.get(q.key);
   const tieTag = tieNote ? `<span class="tie-tag" title="Another quest on this map has the same LEV — the engine ranks ties by unlocks, then name">${esc(tieNote)}</span>` : "";
-  const nightTag = questIsNight(q) ? `<span class="night-tag" title="Has a Night Factory objective">Night</span>` : "";
+  const nightTag = questRequiresNight(q) ? `<span class="night-tag" title="Objectives require nighttime">Night only</span>` : "";
 
   const noteHtml = isEditing
     ? `<form class="note-editor" data-note-form="${esc(q.key)}">
@@ -3417,7 +3451,7 @@ function renderOpportunisticRow(q) {
     metaItems.push(`<span class="opp-reason-tag">${esc(reason)}</span>`);
   }
   if (isMs) metaItems.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
-  if (questIsNight(q)) metaItems.push(`<span class="night-tag" title="Has a Night Factory objective">Night</span>`);
+  if (questRequiresNight(q)) metaItems.push(`<span class="night-tag" title="Objectives require nighttime">Night only</span>`);
   if (u > 0) metaItems.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
   const tieNote = levTieNotes.get(q.key);
   if (tieNote) metaItems.push(`<span class="tie-tag" title="Another quest on this map has the same LEV — the engine ranks ties by unlocks, then name">${esc(tieNote)}</span>`);
@@ -3544,7 +3578,7 @@ function renderRaidBrief(mapEntry) {
         ${mapEntry.unlock_sum > 0 ? `<span class="muted">unlocks <span class="num">+${mapEntry.unlock_sum}</span> ${mapEntry.unlock_sum === 1 ? "quest" : "quests"}</span>` : ""}
         ${softBlocked.length ? `<span class="alert"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
         ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
-        <button type="button" class="open-map-btn" data-open-map="${esc(mapEntry.map)}" title="Open this map in the Maps view">Open on Map ↗</button>
+        ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="open-map-btn" data-open-map="${esc(mapEntry.map)}" title="Open this map in the Maps view">Open on Map ↗</button>`}
       </div>
     </div>
   </div>`;
@@ -3556,7 +3590,7 @@ function renderRaidBrief(mapEntry) {
       <span>High-leverage targets (<span class="num">${leverage.length}</span>)</span>
       <span class="band-sub">Top 3 · ranked by Leverage, then unlocks</span>
     </div>
-    ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
+    ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage ${mapEntry.map === ANYWHERE_MAP ? "in the Anywhere slate" : "on this map"}.</div>`}
   </div>`;
 
   const rideAlongs = opportunistic.filter((q) => isPassiveQuest(q));
@@ -3575,7 +3609,7 @@ function renderRaidBrief(mapEntry) {
       <span>Opportunistic (<span class="num">${oppShown}</span>)</span>
       <span class="band-sub">${oppSub}</span>
     </div>
-    ${oppShown ? `${rideHtml}${quickHtml}` : `<div class="empty-msg">Nothing opportunistic on this map.</div>`}
+    ${oppShown ? `${rideHtml}${quickHtml}` : `<div class="empty-msg">Nothing opportunistic ${mapEntry.map === ANYWHERE_MAP ? "in the Anywhere slate" : "on this map"}.</div>`}
   </div>`;
 
   const bgSummary = [];
@@ -5619,23 +5653,22 @@ function renderMapsSwitcher() {
     const m = byName.get(e.map);
     if (!m || m.available === false || seen.has(m.id)) continue;
     seen.add(m.id);
-    pills.push({ m, count: `<span class="num">${e.runnable.length}</span> ready`, night: e.nightCount || 0 });
+    pills.push({ m, count: `<span class="num">${e.runnable.length}</span> ready` });
   }
   const rest = list
     .filter((m) => m.available !== false && !seen.has(m.id))
     .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
   for (const m of rest) {
-    pills.push({ m, count: `<span class="num">${Number(m.active_quest_count || 0)}</span> active`, night: 0 });
+    pills.push({ m, count: `<span class="num">${Number(m.active_quest_count || 0)}</span> active` });
   }
   const soon = list.filter((m) => m.available === false);
-  const pillHtml = pills.map(({ m, count, night }) => {
+  const pillHtml = pills.map(({ m, count }) => {
     const id = String(m.id || "");
     const name = String(m.name || id);
     const isSel = id === mapSelectedId;
     return `<button type="button" class="map-pill${isSel ? " on" : ""}" style="${mapAccentStyle(name)}" data-select-map="${esc(id)}" aria-pressed="${isSel ? "true" : "false"}">
       <span class="map-pill-name">${esc(name)}</span>
       <span class="map-pill-count">${count}</span>
-      ${night ? `<span class="night-tag" title="Includes Night Factory quests">Night (<span class="num">${night}</span>)</span>` : ""}
     </button>`;
   }).join("");
   const soonHtml = soon.map((m) => {
