@@ -127,7 +127,6 @@ let unidHasAutoOpened = false;
 let dailiesOpen = false;
 let editingNoteKey = null;
 let openStateKey = null;        // compact state picker popover currently open
-let editingHideoutStation = null;
 let lootGroups = new Set(); // empty = All
 let lootViewMode = "table"; // per-session: "table" | "grid"
 // v2.19 Items: economy mode is a view over ONE unified table. ecoView
@@ -212,13 +211,13 @@ function updateLootLists() {
   const rows = filterLootRowsByName(loot?.unified);
   wrap.innerHTML = renderUnifiedLootHtml(rows, effectiveFlea(loot));
 }
-let tasksCompletedOpen = false;
-const tasksGroupOpen = new Map([
-  ["high", true],
-  ["medium", true],
-  ["low", true],
-  ["unscored", true],
-]);
+// v2.20A Tasks ledger filter/expansion state (per-session).
+let tasksTraderFilter = "all";
+let tasksStateFilter = "open";
+let tasksMapFilter = "all";
+let tasksTextFilter = "";
+const tasksExpanded = new Set();
+let sessionRawOpen = false;
 let healthErrorsOpen = false;
 let healthUnrecognizedOpen = false;
 let searchOpen = false;
@@ -240,7 +239,6 @@ const activityDayVisibleCount = new Map();
 let settingsData = null;
 let settingsLoaded = false;
 const settingsPending = new Set();
-let mapExtractsDefaultApplied = false;
 let updateCheckPending = false;
 let updateCheckResult = null;
 let updateApplyState = null; // null | "pending" | "requested" | error string
@@ -285,7 +283,6 @@ const packedItems = new Set();
 const pendingKeys = new Set();
 const pendingMappingKeys = new Set();
 const pendingRepTraders = new Set();
-const pendingHideoutStations = new Set();
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -420,8 +417,21 @@ function fmtDur(s) {
   return `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s`;
 }
 
+// v2.20A: ONE timestamp format across the whole UI — the viewer's
+// local timezone, "Dec 30, 10:45 PM" style. Raw UTC strings and mixed
+// 12h/24h renderings are gone; every call site that used to print a
+// `... UTC` string now renders through here (or fmtLocalDateTime,
+// which is the same format).
 function fmtTs(s) {
-  return s ? String(s).replace("T", " ").replace("Z", " UTC") : "";
+  if (!s) return "";
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return String(s).replace("T", " ").replace(/Z$/, "");
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 function fmtAgo(iso) {
@@ -1050,10 +1060,12 @@ function fmtWalletTime(iso) {
 }
 
 function syncCapturePolling() {
-  const shouldPoll = activeView === "session" || currentCapture().enabled;
+  // v2.20A: capture status is displayed in Settings (it used to be
+  // Session), so Settings is the view that polls for live status.
+  const shouldPoll = activeView === "settings" || currentCapture().enabled;
   if (shouldPoll && !capturePollTimer) {
     capturePollTimer = setInterval(() => {
-      if (activeView === "session" || currentCapture().enabled) {
+      if (activeView === "settings" || currentCapture().enabled) {
         fetchCaptureStatus();
       } else {
         syncCapturePolling();
@@ -1091,7 +1103,7 @@ async function fetchCaptureStatus() {
     const standingsChanged = !!(data.last_standings_utc && data.last_standings_utc !== prevStandingsUtc);
     if (readChanged || hideoutChanged || walletChanged || standingsChanged) {
       await load();
-    } else if (activeView === "session") {
+    } else if (activeView === "settings") {
       renderCaptureSection();
     }
     syncCapturePolling();
@@ -1227,30 +1239,6 @@ async function patchFleaOverride(nextVal) {
   render();
 }
 
-async function patchHideoutLevel(stationName, level) {
-  if (!stationName || pendingHideoutStations.has(stationName)) return;
-  pendingHideoutStations.add(stationName);
-  editingHideoutStation = null;
-  if (activeView === "hideout") renderHideout();
-  try {
-    const nextSnap = await fetchSnapshot("/api/manual", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hideout_levels: { [stationName]: level } }),
-    });
-    S = nextSnap;
-    if (S?.capture && typeof S.capture === "object") {
-      captureStatus = S.capture;
-    }
-    showError("");
-  } catch (err) {
-    showError(`Hideout save failed: ${err.message}`);
-  } finally {
-    pendingHideoutStations.delete(stationName);
-    render();
-  }
-}
-
 async function confirmQuestMapping(questId, name, trader, rawOcr) {
   const key = String(questId || "");
   if (!key || pendingMappingKeys.has(key)) return;
@@ -1324,12 +1312,10 @@ function render() {
   renderPreRaidStrip();
   renderItemVerdict();
   renderDispatch();
-  renderPlayerCluster();
   renderTasks();
   renderItems();
   renderTargets();
   renderSession();
-  renderHideout();
   renderSettings();
   if (activeView === "maps") {
     renderMaps();
@@ -1341,10 +1327,11 @@ function render() {
 function renderRepToggleBar() {
   const el = $("#rep-toggle-bar");
   if (!el) return;
-  // v2.19: the NEED REP bar is a control only on Dispatch and Tasks
-  // (it re-ranks rep quests there). Everywhere else it was decoration
-  // eating vertical space, so it renders only on those two views.
-  if (activeView !== "dispatch" && activeView !== "tasks") {
+  // v2.19 scoped the NEED REP bar to Dispatch + Tasks; v2.20A corrects
+  // that to Dispatch ONLY — it re-ranks rep quests there, and on every
+  // other tab (Tasks is now a neutral ledger) it was decoration eating
+  // vertical space.
+  if (activeView !== "dispatch") {
     el.classList.add("hidden");
     el.innerHTML = "";
     return;
@@ -1534,11 +1521,13 @@ function renderGlobalWatchFor() {
 }
 
 // v2.19: Needed Now is the Items page's top section and every entry
-// carries a source tag — active quest (FiR), hideout next level, or a
-// target's closest-route barter — so the player sees WHY an item is
-// kept, not just that it is. FIR badges appear only where found-in-raid
-// is actually required (quest FiR items; hideout and barter needs do
-// not require FiR).
+// carries a source tag — active quest (FiR) or a target's closest-route
+// barter — so the player sees WHY an item is kept, not just that it
+// is. FIR badges appear only where found-in-raid is actually required
+// (quest FiR items; barter needs do not require FiR).
+// v2.20A: hideout next-level needs no longer surface here — their
+// source is the hideout badge capture the owner no longer trusts (the
+// Hideout page itself is removed in this build).
 function computeNeededNowItems() {
   const out = [];
   const firMap = new Map();
@@ -1568,22 +1557,6 @@ function computeNeededNowItems() {
       detail: [...e.quests].sort().join(", "),
     });
   }
-  if (Array.isArray(S?.item_index)) {
-    for (const raw of S.item_index) {
-      const it = parseItemIndexEntry(raw);
-      if (!it || !it.hideoutNeeds.length) continue;
-      out.push({
-        name: it.name,
-        count: it.hideoutNeeds.reduce((a, h) => a + h.count, 0),
-        icon: it.icon,
-        source: "hideout",
-        fir: false,
-        detail: it.hideoutNeeds
-          .map((h) => `${h.station}${h.next_level != null ? ` Lv.${h.next_level}` : ""}`)
-          .join(", "),
-      });
-    }
-  }
   for (const t of S?.targets || []) {
     const paths = Array.isArray(t.paths) ? t.paths : [];
     const p = paths[0]; // server ranks paths by proximity: [0] is closest
@@ -1601,7 +1574,7 @@ function computeNeededNowItems() {
       });
     }
   }
-  const order = { quest: 0, hideout: 1, target: 2 };
+  const order = { quest: 0, target: 1 };
   return out.sort((a, b) =>
     ((order[a.source] ?? 3) - (order[b.source] ?? 3)) || a.name.localeCompare(b.name));
 }
@@ -2280,7 +2253,7 @@ function renderItems() {
   // old in-page Check Item panel is gone — the navbar input is the only
   // item check (its verdict renders in the top bar).
   const neededNow = computeNeededNowItems();
-  const srcLabels = { quest: "Quest", hideout: "Hideout", target: "Target" };
+  const srcLabels = { quest: "Quest", target: "Target" };
   const neededHtml = neededNow.length
     ? `<div class="watch-strip-items">${neededNow.map((w) => {
         return `<span class="watch-chip" title="${esc(w.detail || "")}">
@@ -2292,7 +2265,7 @@ function renderItems() {
           ${w.detail ? `<span class="watch-quests">${esc(w.detail)}</span>` : ""}
         </span>`;
       }).join("")}</div>`
-    : `<div class="empty-msg" style="padding:4px 0">Nothing needed right now — no active quest FiR items, hideout next-level items, or target barter items.</div>`;
+    : `<div class="empty-msg" style="padding:4px 0">Nothing needed right now — no active quest FiR items or target barter items.</div>`;
 
   const comingUpRaw = Array.isArray(S?.coming_up) ? S.coming_up : [];
 
@@ -2637,7 +2610,15 @@ function renderDailiesSection() {
   </div>`;
 }
 
+// v2.20A: the All / Kappa / Lightkeeper lens only affects the quest
+// views; on Items / Session / Settings it was inert chrome.
+const LENS_VIEWS = ["dispatch", "maps", "tasks", "targets"];
+
 function renderTopBar() {
+  const lensGroup = $("#lens-group");
+  if (lensGroup) {
+    lensGroup.classList.toggle("hidden", !LENS_VIEWS.includes(activeView));
+  }
   document.querySelectorAll(".lens-group button").forEach((b) => {
     b.classList.toggle("on", b.dataset.lens === lens);
   });
@@ -2649,72 +2630,25 @@ function renderTopBar() {
   });
 }
 
-function renderPlayerCluster() {
-  const el = $("#player-cluster");
-  if (!el) return;
-  const h = S.health || {};
-  const lv = S.level?.value;
-  const mode = S.mode || "";
-  const latest = (S.raids || [])[0];
-  const parseErrors = Number(h.parse_errors || 0);
-  const byKind = h.parse_errors_by_kind || {};
-  const unknownCount = unidentifiedQuests().length;
-
-  const lvSrc = S.level?.source || "";
-  const lvTip = lvSrc === "capture"
-    ? `Captured from Trading${S.level?.captured_utc ? ` (${fmtTs(S.level.captured_utc)})` : ""}`
-    : (lvSrc === "log" ? "From game logs" : (lvSrc === "manual" ? "Manual" : ""));
-  const lvHtml = lv != null && lv > 0 ? `<span class="player-level"${lvTip ? ` title="${esc(lvTip)}"` : ""}>Level <span class="num">${esc(lv)}</span></span>` : `<span class="player-level muted">Player</span>`;
-  const modeHtml = mode ? `<span class="player-mode">${esc(mode)}</span>` : "";
-
-  let raidHtml = "";
-  if (latest) {
-    const bits = [];
-    if (latest.map && latest.map !== "Unknown") bits.push(esc(latest.map));
-    if (latest.duration_s != null && Number.isFinite(Number(latest.duration_s)) && Number(latest.duration_s) >= 0) {
-      bits.push(`<span class="num">${esc(fmtDur(latest.duration_s))}</span>`);
-    }
-    const ago = fmtAgo(latest.start_utc);
-    if (ago) bits.push(`<span class="num">${esc(ago)}</span>`);
-    if (bits.length) {
-      raidHtml = `<div class="player-line">Last raid: ${bits.join(" · ")}</div>`;
-    }
-  }
-
-  const healthLines = [];
-  const parseErrorDetails = Array.isArray(h.parse_error_details) ? h.parse_error_details : [];
-  const parseErrorTip = parseErrorDetails.length
-    ? parseErrorDetails.map((d) => `${d.kind}: ${d.reason}${d.template ? ` — ${d.template}` : ""} (×${d.count})`).join("\n")
-    : "";
-  if (parseErrors > 0) {
-    const kindParts = Object.entries(byKind)
-      .filter(([, n]) => Number(n) > 0)
-      .map(([k, n]) => `${esc(k)} <span class="num">${esc(n)}</span>`);
-    const suffix = kindParts.length ? ` (${kindParts.join(", ")})` : "";
-    const tipAttr = parseErrorTip ? ` title="${esc(parseErrorTip)}"` : "";
-    healthLines.push(`<div class="health-bad"${tipAttr}><span class="num">${parseErrors}</span> ${parseErrors === 1 ? "parse error" : "parse errors"}${suffix}</div>`);
-  }
-  if (unknownCount > 0) {
-    healthLines.push(`<div class="health-warn"><span class="num">${unknownCount}</span> unidentified ${unknownCount === 1 ? "quest" : "quests"}</div>`);
-  }
-  if (!healthLines.length) {
-    healthLines.push(`<div class="health-ok">Parser healthy</div>`);
-  }
-
-  el.innerHTML = `
-    <div class="player-top">${lvHtml}${modeHtml}</div>
-    ${raidHtml}
-    <div class="player-health">${healthLines.join("")}</div>
-  `;
-}
-
 function renderFooter() {
   const h = S.health || {};
   const runTotal = (S.quests || []).filter((q) => isRunnableQuest(q) && !isUnidentifiedQuest(q)).length;
   const blkTotal = (S.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && isBlockedQuest(q)).length;
   const left = [];
+  // v2.20A: level + wallet live in exactly ONE place in the global
+  // chrome — this footer. (The Dispatch rail's player card duplicated
+  // both, plus parser health; it is gone.)
   if (S.level?.value > 0) left.push(`Level <span class="num">${esc(S.level.value)}</span>`);
   if (S.mode) left.push(esc(S.mode));
+  const wallet = currentCapture().wallet;
+  if (wallet && (wallet.rub != null || wallet.eur != null || wallet.usd != null)) {
+    const wParts = [];
+    if (wallet.rub != null) wParts.push(`₽<span class="num">${esc(fmtCurrencyInt(wallet.rub))}</span>`);
+    if (wallet.eur != null) wParts.push(`€<span class="num">${esc(fmtCurrencyInt(wallet.eur))}</span>`);
+    if (wallet.usd != null) wParts.push(`$<span class="num">${esc(fmtCurrencyInt(wallet.usd))}</span>`);
+    const wTip = isValidTimestamp(wallet.captured_utc) ? ` title="Wallet captured ${esc(fmtWalletTime(wallet.captured_utc))}"` : "";
+    if (wParts.length) left.push(`<span class="foot-wallet"${wTip}>${wParts.join(" · ")}</span>`);
+  }
   left.push(`<span class="num">${runTotal}</span> ${runTotal === 1 ? "quest ready" : "quests ready"}`);
   if (blkTotal > 0) left.push(`<span class="num">${blkTotal}</span> blocked`);
 
@@ -3535,60 +3469,212 @@ function wireDispatchEvents() {
   wireUnidentifiedEvents($("#raid-brief"));
 }
 
-function renderTaskRow(q) {
-    const pct = q.pct == null ? null : q.pct;
-    const wikiUrl = safeUrl(q.wiki);
-    const displayName = questDisplayName(q);
-    const blkKind = blockedKindOf(q);
-    const isPassive = q.state !== "completed" && isPassiveQuest(q);
-    const isUnmapped = isUnmappedSeasonal(q);
-    const cls = [
-      "task-row",
-      q.state === "completed" ? "done" : "",
-      blkKind === "hard" ? "is-blocked" : "",
-      blkKind === "soft" ? "is-soft-blocked" : "",
-    ].filter(Boolean).join(" ");
-    const tags = [];
-    if (isUnmapped) tags.push(`<span class="unmapped-tag">Unmapped seasonal</span>`);
-    if (q.time_gated === true) tags.push(`<span class="timer-tag">starts a timer</span>`);
-    if (isPassive) tags.push(`<span class="passive-tag">Passive</span>`);
-    if (q.state !== "completed" && blkKind === "soft") {
-      tags.push(`<span class="blocked-soft-tag">${esc(blockedReasonText(q))}</span>`);
-    } else if (q.state !== "completed" && blkKind === "hard") {
-      tags.push(`<span class="flag-alert">Hard-blocked</span>`);
-    }
-    const levHtml = q.state !== "completed" && hasLeverageScore(q)
-      ? `<span class="opp-lev num" title="Leverage">${esc(fmtLeverage(q))}</span>`
-      : "";
-    return `<div class="${cls}">
-      <div class="task-top">
-        <span class="task-title">
-          ${levHtml}
-          <span class="task-name">${esc(displayName)}</span>
-          ${renderTraderBadge(q.trader)}
-          ${q.map ? `<span class="faint">${esc(q.map)}</span>` : ""}
-          ${tags.join("")}
-        </span>
-        <span class="task-controls">
-          ${q.state !== "completed" ? renderCompactStatePicker(q) : ""}
-          ${pct != null ? `<span class="stepper"><button type="button" data-act="d10" data-key="${esc(q.key)}">−10</button><button type="button" data-act="d1" data-key="${esc(q.key)}">−1</button><span class="pct num">${esc(pct)}%</span><button type="button" data-act="p1" data-key="${esc(q.key)}">+1</button><button type="button" data-act="p10" data-key="${esc(q.key)}">+10</button></span>` : (q.state === "completed" ? `<span class="faint num">100%</span>` : "")}
-          <label class="faint"><input type="checkbox" data-act="done" data-key="${esc(q.key)}" ${q.state === "completed" ? "checked" : ""}> Done</label>
-          ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
-        </span>
-      </div>
-      ${q.why && q.state !== "completed" ? `<div class="task-why">${esc(q.why)}</div>` : ""}
-      ${q.objectives?.[0] ? `<div class="task-obj">${esc(q.objectives[0])}</div>` : ""}
-      ${q.state !== "completed" ? renderQuestBringLine(q) : ""}
-      ${q.note ? `<div class="task-note">${esc(q.note)}</div>` : ""}
-    </div>`;
+// ---------- Tasks view (v2.20A: dense trader/state ledger) ----------
+// One job: the full quest ledger. No leverage cards (that is Dispatch's
+// job) — one line per quest, click to expand. State language is the
+// SAME pill model Dispatch uses (Ready / Almost / Blocked / Turn-in,
+// plus Done); the old Set-state dropdown + Done checkbox are gone.
+const LEDGER_STATES = [
+  ["turnin", "Turn in"],
+  ["ready", "Ready"],
+  ["almost", "Almost"],
+  ["active", "Active"],
+  ["blocked", "Blocked"],
+  ["failed", "Failed"],
+  ["locked", "Locked"],
+  ["done", "Done"],
+];
+const LEDGER_STATE_LABELS = Object.fromEntries(LEDGER_STATES);
+
+function questLedgerState(q) {
+  if (!q) return "locked";
+  if (q.state === "completed") return "done";
+  if (isReadyToTurnIn(q)) return "turnin";
+  if (q.tstate === "ready") return "ready";
+  if (q.tstate === "almost") return "almost";
+  if (isBlockedQuest(q) || q.tstate === "blocked") return "blocked";
+  if (q.state === "failed") return "failed";
+  if (q.state === "active") return "active";
+  return "locked";
 }
 
-// ---------- Tasks view ----------
-function taskLeverageBand(q) {
-  if (!hasLeverageScore(q) || q.leverage <= 0) return "unscored";
-  if (q.leverage >= 40) return "high";
-  if (q.leverage >= 15) return "medium";
-  return "low";
+function renderLedgerStatePill(q) {
+  const st = questLedgerState(q);
+  return `<span class="ledger-state is-${st}">${esc(LEDGER_STATE_LABELS[st] || st)}</span>`;
+}
+
+function renderTaskLedgerRow(q) {
+  const wikiUrl = safeUrl(q.wiki);
+  const displayName = questDisplayName(q);
+  const isExp = tasksExpanded.has(q.key);
+  const u = unlockWeight(q);
+  const keys = q.keys || [];
+  const firs = q.fir_items || [];
+  const tagParts = [];
+  if (q.time_gated === true) tagParts.push(`<span class="timer-tag">starts a timer</span>`);
+  if (isPassiveQuest(q) && q.state !== "completed") tagParts.push(`<span class="passive-tag">Passive</span>`);
+  if (keys.length) tagParts.push(`<span class="ledger-tag is-key" title="Key needed">${keys.length === 1 ? "Key" : `<span class="num">${keys.length}</span> keys`}</span>`);
+  if (firs.length) tagParts.push(`<span class="ledger-tag is-fir" title="Found-in-raid items needed">FiR <span class="num">${firs.length}</span></span>`);
+  const mapText = questMapNames(q).join(", ");
+  const pct = q.pct == null ? null : q.pct;
+
+  let detailHtml = "";
+  if (isExp) {
+    const objs = q.objectives || [];
+    const disabled = pendingKeys.has(q.key) ? "disabled" : "";
+    const doneBtn = q.state === "completed"
+      ? `<button type="button" class="tb-btn" data-act="reopen" data-key="${esc(q.key)}" ${disabled}>Reopen</button>`
+      : `<button type="button" class="tb-btn" data-act="done" data-key="${esc(q.key)}" ${disabled}>Mark done</button>`;
+    const stepper = pct != null && q.state !== "completed"
+      ? `<span class="stepper"><button type="button" data-act="d10" data-key="${esc(q.key)}">−10</button><button type="button" data-act="d1" data-key="${esc(q.key)}">−1</button><span class="pct num">${esc(pct)}%</span><button type="button" data-act="p1" data-key="${esc(q.key)}">+1</button><button type="button" data-act="p10" data-key="${esc(q.key)}">+10</button></span>`
+      : "";
+    detailHtml = `<div class="ledger-detail">
+      ${q.why ? `<div class="task-why">${esc(q.why)}</div>` : ""}
+      ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="empty-msg" style="padding:2px 0">No objective details listed.</div>`}
+      ${q.state !== "completed" ? renderQuestBringLine(q) : ""}
+      ${q.note ? `<div class="task-note">${esc(q.note)}</div>` : ""}
+      <div class="ledger-detail-controls">
+        ${q.state !== "completed" ? renderSegmentedState(q) : ""}
+        ${stepper}
+        ${doneBtn}
+      </div>
+    </div>`;
+  }
+
+  return `<div class="ledger-row${isExp ? " is-open" : ""}${q.state === "completed" ? " is-done" : ""}" data-ledger-row="${esc(q.key)}">
+    <div class="ledger-main" data-ledger-toggle="${esc(q.key)}" role="button" tabindex="0" aria-expanded="${isExp ? "true" : "false"}">
+      ${renderLedgerStatePill(q)}
+      <span class="ledger-name">${esc(displayName)}${tagParts.length ? ` <span class="ledger-tags">${tagParts.join("")}</span>` : ""}</span>
+      <span class="ledger-trader">${q.trader ? renderTraderBadge(q.trader) : ""}</span>
+      <span class="ledger-map faint">${esc(mapText)}</span>
+      <span class="ledger-lev num" title="Leverage">${q.state !== "completed" ? esc(fmtLeverage(q)) : "—"}</span>
+      <span class="ledger-unlocks num">${u > 0 ? `+${u}` : ""}</span>
+      <span class="ledger-wiki">${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer" data-ledger-link>Wiki ↗</a>` : ""}</span>
+    </div>
+    ${detailHtml}
+  </div>`;
+}
+
+function ledgerFilteredQuests() {
+  const all = (S.quests || []).filter((q) => !isUnidentifiedQuest(q));
+  const text = tasksTextFilter.trim().toLowerCase();
+  return all.filter((q) => {
+    const st = questLedgerState(q);
+    if (tasksStateFilter === "open" && st === "done") return false;
+    if (tasksStateFilter !== "all" && tasksStateFilter !== "open" && st !== tasksStateFilter) return false;
+    if (tasksTraderFilter !== "all" && (q.trader || "") !== tasksTraderFilter) return false;
+    if (tasksMapFilter !== "all" && !questMapNames(q).includes(tasksMapFilter)) return false;
+    if (text && !questDisplayName(q).toLowerCase().includes(text)) return false;
+    return true;
+  });
+}
+
+function renderTasksFilters() {
+  const el = $("#tasks-filters");
+  if (!el) return;
+  const all = (S.quests || []).filter((q) => !isUnidentifiedQuest(q));
+  const traderCounts = new Map();
+  const stateCounts = new Map();
+  const mapSet = new Set();
+  for (const q of all) {
+    if (q.trader) traderCounts.set(q.trader, (traderCounts.get(q.trader) || 0) + 1);
+    const st = questLedgerState(q);
+    stateCounts.set(st, (stateCounts.get(st) || 0) + 1);
+    for (const m of questMapNames(q)) mapSet.add(m);
+  }
+  const openCount = all.length - (stateCounts.get("done") || 0);
+  const traderPills = [`<button type="button" class="ledger-pill${tasksTraderFilter === "all" ? " on" : ""}" data-tasks-trader="all">All <span class="num">${all.length}</span></button>`]
+    .concat([...traderCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t, n]) =>
+      `<button type="button" class="ledger-pill${tasksTraderFilter === t ? " on" : ""}" data-tasks-trader="${esc(t)}">${esc(t)} <span class="num">${n}</span></button>`))
+    .join("");
+  const stateDefs = [["open", "Open", openCount], ["all", "All", all.length]]
+    .concat(LEDGER_STATES.map(([id, label]) => [id, label, stateCounts.get(id) || 0]));
+  const statePills = stateDefs
+    .filter(([id, , n]) => id === "open" || id === "all" || n > 0 || tasksStateFilter === id)
+    .map(([id, label, n]) =>
+      `<button type="button" class="ledger-pill${tasksStateFilter === id ? " on" : ""}" data-tasks-state="${id}">${esc(label)} <span class="num">${n}</span></button>`)
+    .join("");
+  const mapOptions = [`<option value="all"${tasksMapFilter === "all" ? " selected" : ""}>All maps</option>`]
+    .concat([...mapSet].sort((a, b) => a.localeCompare(b)).map((m) =>
+      `<option value="${esc(m)}"${tasksMapFilter === m ? " selected" : ""}>${esc(m)}</option>`))
+    .join("");
+  el.innerHTML = `
+    <div class="ledger-filter-row"><span class="ledger-filter-label">Trader</span><div class="ledger-pills">${traderPills}</div></div>
+    <div class="ledger-filter-row"><span class="ledger-filter-label">State</span><div class="ledger-pills">${statePills}</div>
+      <select id="tasks-map-filter" class="ledger-map-select" aria-label="Filter by map">${mapOptions}</select>
+      <input id="tasks-text-filter" class="ledger-text-input" type="search" autocomplete="off" spellcheck="false" placeholder="Filter quests by name…" value="${esc(tasksTextFilter)}">
+    </div>`;
+  el.querySelectorAll("[data-tasks-trader]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tasksTraderFilter = btn.dataset.tasksTrader;
+      renderTasks();
+    });
+  });
+  el.querySelectorAll("[data-tasks-state]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tasksStateFilter = btn.dataset.tasksState;
+      renderTasks();
+    });
+  });
+  const mapSel = el.querySelector("#tasks-map-filter");
+  if (mapSel) {
+    mapSel.addEventListener("change", () => {
+      tasksMapFilter = mapSel.value;
+      renderTasks();
+    });
+  }
+  const textInp = el.querySelector("#tasks-text-filter");
+  if (textInp) {
+    textInp.addEventListener("input", () => {
+      tasksTextFilter = textInp.value;
+      renderTaskLedger();
+    });
+  }
+}
+
+function renderTaskLedger() {
+  const listEl = $("#task-list");
+  if (!listEl) return;
+  const rows = ledgerFilteredQuests()
+    .sort((a, b) => compareLeverage(a, b) || (a.trader || "").localeCompare(b.trader || "") || questDisplayName(a).localeCompare(questDisplayName(b)));
+  const head = `<div class="ledger-head" aria-hidden="true">
+    <span>State</span><span>Quest</span><span>Trader</span><span>Map</span><span class="num-col">LEV</span><span class="num-col">Unlocks</span><span></span>
+  </div>`;
+  listEl.innerHTML = head + (rows.length
+    ? rows.map(renderTaskLedgerRow).join("")
+    : `<div class="empty-msg">No quests match the current filters.</div>`);
+
+  listEl.querySelectorAll("[data-ledger-toggle]").forEach((rowEl) => {
+    rowEl.addEventListener("click", (e) => {
+      if (e.target.closest("a, button, input, select, .tstate")) return;
+      const key = rowEl.dataset.ledgerToggle;
+      if (tasksExpanded.has(key)) tasksExpanded.delete(key);
+      else tasksExpanded.add(key);
+      renderTaskLedger();
+    });
+    rowEl.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      if (e.target !== rowEl) return;
+      e.preventDefault();
+      rowEl.click();
+    });
+  });
+  listEl.querySelectorAll("[data-ts]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setQuestTstate(btn.dataset.key, btn.dataset.ts);
+    });
+  });
+  listEl.querySelectorAll("[data-act]").forEach((el) => {
+    const act = el.dataset.act;
+    const key = el.dataset.key;
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (act === "done") patchManual(key, { done: true });
+      else if (act === "reopen") patchManual(key, { done: false });
+      else patchManual(key, { delta: { d10: -10, d1: -1, p1: 1, p10: 10 }[act] });
+    });
+  });
 }
 
 function renderTasks() {
@@ -3603,34 +3689,39 @@ function renderTasks() {
     metaEl.innerHTML = `<span class="num">${activeQs.length}</span> active · <span class="num">${completedQs.length}</span> completed${unidSuffix}`;
   }
 
-  const bandDefs = [
-    { id: "high", label: "High leverage", tag: "LEV ≥ 40", cls: "is-high" },
-    { id: "medium", label: "Medium leverage", tag: "LEV 15–39", cls: "" },
-    { id: "low", label: "Low leverage", tag: "LEV < 15", cls: "" },
-    { id: "unscored", label: "No leverage path", tag: "Unscored / seasonal", cls: "" },
-  ];
-  const buckets = new Map(bandDefs.map((b) => [b.id, []]));
-  for (const q of activeQs) {
-    buckets.get(taskLeverageBand(q)).push(q);
+  // Mirror the naming flow's auto-open: a fresh capture proposal opens
+  // the triage section on its own (once per session).
+  if (unids.length && !unidHasAutoOpened && unids.some((q) => q && q.proposal)) {
+    unidOpen = true;
+    unidHasAutoOpened = true;
   }
-  const groupsHtml = bandDefs.map((b) => {
-    const items = (buckets.get(b.id) || []).sort(compareLeverage);
-    if (!items.length) return "";
-    const isOpen = tasksGroupOpen.has(b.id) ? tasksGroupOpen.get(b.id) : true;
-    return `<div class="task-group${isOpen ? " is-open" : ""}">
-      <button type="button" class="task-group-toggle ${b.cls}" data-task-group="${b.id}" aria-expanded="${isOpen ? "true" : "false"}">
-        <span class="task-group-left">
-          <span class="task-group-chev" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
-          <span class="task-group-label">${esc(b.label)} (<span class="num">${items.length}</span>)</span>
-          <span class="task-group-band-tag">${esc(b.tag)}</span>
-        </span>
-        <span class="task-group-chev">${isOpen ? "Hide" : "Show"}</span>
-      </button>
-      ${isOpen ? `<div class="task-group-body">${items.map(renderTaskRow).join("")}</div>` : ""}
-    </div>`;
-  }).join("");
 
-  $("#task-list").innerHTML = groupsHtml || `<div class="empty-msg">No active mapped quests.</div>`;
+  // Triage banner: pinned whenever unidentified seasonal quests exist,
+  // naming flow inline below it; hides cleanly at zero.
+  const triageEl = $("#tasks-triage");
+  if (triageEl) {
+    triageEl.innerHTML = unids.length
+      ? `<button type="button" class="triage-banner" id="tasks-triage-btn" aria-expanded="${unidOpen ? "true" : "false"}">
+          <span class="triage-banner-text"><span class="num">${unids.length}</span> unidentified Season 2 ${unids.length === 1 ? "quest" : "quests"} — click to name</span>
+          <span aria-hidden="true">${unidOpen ? "▾" : "▸"}</span>
+        </button>`
+      : "";
+    const triageBtn = $("#tasks-triage-btn");
+    if (triageBtn) {
+      triageBtn.addEventListener("click", () => {
+        unidOpen = !unidOpen;
+        renderTasks();
+      });
+    }
+  }
+  const unidWrap = $("#tasks-unidentified");
+  if (unidWrap) {
+    unidWrap.innerHTML = unids.length && unidOpen ? renderUnidentifiedSection("tasks") : "";
+    if (unidWrap.innerHTML) wireUnidentifiedEvents(unidWrap);
+  }
+
+  renderTasksFilters();
+  renderTaskLedger();
 
   const dailyWrap = $("#tasks-dailies");
   if (dailyWrap) {
@@ -3643,68 +3734,6 @@ function renderTasks() {
       });
     }
   }
-
-  const unidWrap = $("#tasks-unidentified");
-  if (unidWrap) {
-    unidWrap.innerHTML = renderUnidentifiedSection("tasks");
-    wireUnidentifiedEvents(unidWrap);
-  }
-
-  const completedWrap = $("#tasks-completed");
-  if (completedWrap) {
-    completedWrap.innerHTML = completedQs.length
-      ? `<div class="tasks-completed-wrap"><div class="panel subview-panel tasks-completed-panel">
-          <button type="button" class="task-group-toggle" id="tasks-completed-toggle" aria-expanded="${tasksCompletedOpen ? "true" : "false"}">
-            <span class="task-group-left">
-              <span class="task-group-chev" aria-hidden="true">${tasksCompletedOpen ? "▾" : "▸"}</span>
-              <span class="task-group-label">Completed (<span class="num">${completedQs.length}</span>)</span>
-            </span>
-            <span class="task-group-chev">${tasksCompletedOpen ? "Hide" : "Show"}</span>
-          </button>
-          ${tasksCompletedOpen ? `<div class="task-list task-group-body">${completedQs.map(renderTaskRow).join("")}</div>` : ""}
-        </div></div>`
-      : "";
-    const compBtn = $("#tasks-completed-toggle");
-    if (compBtn) {
-      compBtn.addEventListener("click", () => {
-        tasksCompletedOpen = !tasksCompletedOpen;
-        renderTasks();
-      });
-    }
-  }
-
-  document.querySelectorAll("#view-tasks [data-task-group]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.taskGroup;
-      const cur = tasksGroupOpen.has(id) ? tasksGroupOpen.get(id) : true;
-      tasksGroupOpen.set(id, !cur);
-      renderTasks();
-    });
-  });
-
-  document.querySelectorAll("#view-tasks [data-state-toggle]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const key = btn.dataset.stateToggle;
-      openStateKey = openStateKey === key ? null : key;
-      renderTasks();
-    });
-  });
-  document.querySelectorAll("#view-tasks [data-ts]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setQuestTstate(btn.dataset.key, btn.dataset.ts);
-    });
-  });
-  document.querySelectorAll("#view-tasks [data-act]").forEach((el) => {
-    const act = el.dataset.act;
-    const key = el.dataset.key;
-    if (act === "done") {
-      el.addEventListener("change", () => patchManual(key, { done: el.checked }));
-    } else {
-      el.addEventListener("click", () => patchManual(key, { delta: { d10: -10, d1: -1, p1: 1, p10: 10 }[act] }));
-    }
-  });
 }
 
 // ---------- Session view ----------
@@ -3801,215 +3830,15 @@ function wireCaptureEvents() {
   }
 }
 
+// v2.20A: the capture status area lives in Settings → Capture & Logs.
+// Update it in place — a full Settings re-render on every poll tick
+// would clobber the logs-path input while the user types.
 function renderCaptureSection() {
   const el = $("#capture-status-area");
   if (el) {
     el.innerHTML = buildCaptureStatusHtml();
     wireCaptureEvents();
   }
-  if (activeView === "settings") {
-    renderSettings();
-  }
-}
-
-function computeHideoutSummary() {
-  const h = (S && S.hideout && typeof S.hideout === "object") ? S.hideout : null;
-  const stations = Array.isArray(h?.stations) ? h.stations : [];
-  const hasCaptured = !!(h && h.has_captured_levels);
-  const hasStatuses = !!(h && h.has_captured_statuses);
-  const capturedUtc = h?.captured_utc || S?.hideout_captured_utc || null;
-  const isFallback = h?.fallback === true || S?.hideout_fallback === true;
-  let builtCount = 0;
-  let readyCount = 0;
-  for (const st of stations) {
-    const hasLevel = st?.level !== null && st?.level !== undefined && Number.isFinite(Number(st?.level));
-    if (hasLevel && Number(st.level) > 0) builtCount += 1;
-    const statusText = typeof st?.status === "string" ? st.status.trim().toLowerCase() : "";
-    if (statusText.includes("ready")) readyCount += 1;
-  }
-  const totalCount = Number.isFinite(Number(h?.total_stations)) && Number(h.total_stations) > 0
-    ? Number(h.total_stations)
-    : (stations.length || 27);
-  if (Number.isFinite(Number(h?.built_count))) {
-    builtCount = Number(h.built_count);
-  }
-  return {
-    stations,
-    hasCaptured,
-    hasStatuses,
-    capturedUtc,
-    isFallback,
-    builtCount,
-    totalCount,
-    readyCount,
-  };
-}
-
-function renderHideout() {
-  const el = $("#hideout-body");
-  if (!el) return;
-  const {
-    stations,
-    hasCaptured,
-    hasStatuses,
-    capturedUtc,
-    isFallback,
-    builtCount,
-    totalCount,
-    readyCount,
-  } = computeHideoutSummary();
-
-  const capturedLabel = (hasCaptured || hasStatuses) && capturedUtc
-    ? fmtCaptureTime(capturedUtc)
-    : "Not captured yet";
-  const fallbackHtml = isFallback
-    ? `<div class="hideout-fallback-note">Using standard dataset — in-season requirements may differ.</div>`
-    : "";
-
-  const summaryHtml = `<div class="panel hideout-summary">
-    <div class="hideout-summary-head">
-      <h1>Hideout</h1>
-      <div class="hideout-summary-stats">
-        <span class="hideout-stat"><span class="hideout-stat-k">Stations built</span><span class="hideout-stat-v num">${builtCount}/${totalCount}</span></span>
-        <span class="hideout-stat${readyCount > 0 ? " is-ready" : ""}"><span class="hideout-stat-k">Ready to upgrade</span><span class="hideout-stat-v num">${readyCount}</span></span>
-        <span class="hideout-stat"><span class="hideout-stat-k">Last captured</span><span class="hideout-stat-v num">${esc(capturedLabel)}</span></span>
-      </div>
-    </div>
-    ${fallbackHtml}
-  </div>`;
-
-  if (!stations.length) {
-    el.innerHTML = `<div class="session-stack hideout-stack">
-      ${summaryHtml}
-      <div class="panel session-section hideout-section">
-        <div class="empty-msg hideout-empty">Open your hideout with capture on to load station levels</div>
-      </div>
-    </div>`;
-    return;
-  }
-
-  const rowsHtml = stations.map((st) => {
-    const name = String(st?.name || "");
-    const hasLevel = st?.level !== null && st?.level !== undefined && Number.isFinite(Number(st?.level));
-    const level = hasLevel ? Number(st.level) : null;
-    const isBuilt = hasLevel ? level > 0 : !!st?.built;
-    const statusText = typeof st?.status === "string" && st.status.trim() ? st.status.trim() : "";
-    const stateLabel = typeof st?.state_label === "string" && st.state_label.trim()
-      ? st.state_label.trim()
-      : (statusText || (isBuilt ? "Built" : "Not built"));
-    const badgeCls = statusText
-      ? (statusText.toLowerCase().includes("ready") ? "ready"
-        : statusText.toLowerCase().includes("lock") ? "locked"
-        : "built")
-      : (isBuilt ? "built" : "not-built");
-    const statusSource = st?.status_source ? String(st.status_source) : "";
-    const maxLevel = Number.isFinite(Number(st?.max_level)) && Number(st.max_level) > 0
-      ? Math.min(10, Number(st.max_level))
-      : Math.max(level ?? 0, 3);
-    const nextLevel = st?.next_level != null && Number.isFinite(Number(st.next_level))
-      ? Number(st.next_level)
-      : (hasLevel ? (level < maxLevel ? level + 1 : null) : 1);
-    const maxed = hasLevel && (!!st?.maxed || nextLevel === null);
-    const isManual = st?.source === "manual";
-    const isEditing = editingHideoutStation === name;
-    const isPending = pendingHideoutStations.has(name);
-    const disabled = isPending ? "disabled" : "";
-
-    const levelText = !hasLevel
-      ? `Not built · Lv. ${nextLevel ?? 1}`
-      : (maxed
-        ? `Lv. ${level} · Maxed`
-        : `Lv. ${level} → Lv. ${nextLevel}`);
-    const btnTitle = !hasLevel
-      ? "No captured/manual data yet — click to set station level"
-      : (isManual
-        ? "Manual override — click to change level"
-        : "Click to set station level manually");
-
-    let pickerHtml = "";
-    if (isEditing) {
-      const opts = [];
-      for (let l = 0; l <= maxLevel; l++) {
-        const curCls = hasLevel && l === level ? " current" : "";
-        opts.push(`<button type="button" class="hideout-level-opt num${curCls}" data-hideout-set="${esc(name)}" data-hideout-val="${l}" ${disabled}>${l}</button>`);
-      }
-      pickerHtml = `<div class="hideout-level-picker" role="group" aria-label="Set ${esc(name)} level">
-        ${opts.join("")}
-        <button type="button" class="hideout-level-cancel" data-hideout-cancel aria-label="Cancel">×</button>
-      </div>`;
-    }
-
-    const items = Array.isArray(st?.items) ? st.items : [];
-    const itemsHtml = !maxed && items.length
-      ? `<div class="hideout-items">${items.map((it) => {
-          const itName = String(it?.name || it?.item || "");
-          const itCount = Number(it?.count) > 0 ? Number(it.count) : 1;
-          return `<span class="hideout-item-chip">${renderItemIcon(it?.icon)}<span>${esc(itName)}</span><span class="hideout-item-qty num">×${itCount}</span></span>`;
-        }).join("")}</div>`
-      : "";
-
-    const prereqs = Array.isArray(st?.prerequisites) ? st.prerequisites.filter(Boolean) : [];
-    const buildTimeStr = !maxed ? fmtBuildTime(st?.construction_time) : "";
-    const metaParts = [];
-    if (!maxed && prereqs.length) metaParts.push(...prereqs.map(esc));
-    if (buildTimeStr) metaParts.push(`<span class="num">Build: ${esc(buildTimeStr)}</span>`);
-    const metaHtml = metaParts.length
-      ? `<div class="hideout-meta-row">${metaParts.join(' <span class="faint">·</span> ')}</div>`
-      : "";
-
-    return `<div class="hideout-row${maxed ? " is-maxed" : ""}">
-      <div class="hideout-row-top">
-        <span class="hideout-name-wrap">
-          <span class="hideout-name">${esc(name)}</span>
-          <span class="hideout-status-badge ${badgeCls}">${esc(stateLabel)}</span>
-          ${statusSource ? `<span class="hideout-source-label">${esc(statusSource)}</span>` : (isManual ? `<span class="hideout-manual-tag">manual</span>` : "")}
-        </span>
-        <div class="hideout-level-ctrl">
-          <button type="button" class="hideout-level-btn num${maxed ? " maxed" : ""}" data-hideout-toggle="${esc(name)}" aria-expanded="${isEditing ? "true" : "false"}" title="${esc(btnTitle)}" ${disabled}>${esc(levelText)}</button>
-          ${pickerHtml}
-        </div>
-      </div>
-      ${itemsHtml}
-      ${metaHtml}
-    </div>`;
-  }).join("");
-
-  el.innerHTML = `<div class="session-stack hideout-stack">
-    ${summaryHtml}
-    <div class="panel session-section hideout-section">
-      <div class="hideout-list">${rowsHtml}</div>
-    </div>
-  </div>`;
-  wireHideoutEvents();
-}
-
-function wireHideoutEvents() {
-  const root = $("#hideout-body");
-  if (!root) return;
-  root.querySelectorAll("[data-hideout-toggle]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const name = btn.dataset.hideoutToggle;
-      editingHideoutStation = editingHideoutStation === name ? null : name;
-      renderHideout();
-    });
-  });
-  root.querySelectorAll("[data-hideout-set]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const name = btn.dataset.hideoutSet;
-      const val = Number(btn.dataset.hideoutVal);
-      if (!Number.isInteger(val) || val < 0 || val > 10) return;
-      patchHideoutLevel(name, val);
-    });
-  });
-  root.querySelectorAll("[data-hideout-cancel]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      editingHideoutStation = null;
-      renderHideout();
-    });
-  });
 }
 
 function localDayKey(d) {
@@ -4036,7 +3865,8 @@ function fmtLocalHHMM(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  // Same 12h local style as fmtLocalDateTime/fmtTs (v2.20A: no 24h mix).
+  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
 function computeActivitySummary(activity) {
@@ -4251,101 +4081,11 @@ function wireActivityFeedEvents(container) {
   });
 }
 
-function renderSession() {
+// ---------- Parser diagnostics (v2.20A: lives in Settings) ----------
+// Moved out of Session: last event, raids parsed, unidentified count,
+// expandable parse-error details. The navbar health chip lands here.
+function buildDiagnosticsHtml() {
   const h = S.health || {};
-  const logs = logsInfo();
-  const found = logs.found;
-  const badge = logsSourceBadge(logs.source);
-  const pathText = found && logs.path ? logs.path : "Not found";
-  const pathTitle = logs.path || "No Escape from Tarkov Logs folder found";
-  const throughText = logs.logs_through || "—";
-  const digestText = logs.last_digest_utc ? fmtCaptureTime(logs.last_digest_utc) : "never";
-  const digestTitle = logs.last_digest_utc ? fmtTs(logs.last_digest_utc) : "";
-  const disabled = logsPickerPending ? "disabled" : "";
-  const actionLabel = logsPickerPending
-    ? "Opening…"
-    : (found ? "Change" : "Choose Logs folder");
-  const actionCls = found ? "tb-btn" : "logs-primary-btn";
-  const enterPathBtn = !logsPathFallbackOpen
-    ? `<button type="button" class="logs-link-btn" data-logs-fallback-open ${disabled}>Enter path</button>`
-    : "";
-
-  const logsHeaderHtml = `<div class="panel session-logs-panel">
-    <div class="session-logs-head">
-      <div class="session-logs-main">
-        <div class="session-logs-title-row">
-          <span class="session-logs-kicker">Logs folder</span>
-          <span class="session-logs-path${found ? "" : " is-missing"}" title="${esc(pathTitle)}">${esc(pathText)}</span>
-          ${badge ? `<span class="logs-source-badge ${badge.cls}">${esc(badge.label)}</span>` : ""}
-        </div>
-        <div class="session-logs-meta">
-          <span><span class="k">Logs through</span><span class="num">${esc(throughText)}</span></span>
-          <span${digestTitle ? ` title="${esc(digestTitle)}"` : ""}><span class="k">Last digest</span><span class="num">${esc(digestText)}</span></span>
-        </div>
-      </div>
-      <div class="session-logs-actions">
-        ${enterPathBtn}
-        <button type="button" class="${actionCls}" data-logs-pick ${disabled}>${esc(actionLabel)}</button>
-      </div>
-    </div>
-    ${renderLogsFeedbackAndFallback(true)}
-  </div>`;
-
-  const hs = computeHideoutSummary();
-  const hideoutMetaParts = hs.totalCount > 0
-    ? [
-        `<span class="num">${hs.builtCount}/${hs.totalCount}</span> built`,
-        `<span class="num">${hs.readyCount}</span> ready`,
-        `last captured <span class="num">${esc(hs.capturedUtc ? fmtCaptureTime(hs.capturedUtc) : "never")}</span>`,
-      ]
-    : [`Not captured yet`];
-  const hideoutSummaryRowHtml = `<div class="panel session-hideout-row">
-    <div class="session-hideout-info">
-      <span class="session-hideout-label">Hideout</span>
-      <span class="session-hideout-meta">${hideoutMetaParts.join(' <span class="faint">·</span> ')}</span>
-    </div>
-    <button type="button" class="session-hideout-link" id="session-open-hideout">Open Hideout →</button>
-  </div>`;
-
-  const activity = Array.isArray(S.activity) ? S.activity : [];
-  let summaryBlockHtml = "";
-  let afterHealthHtml = "";
-  if (!found) {
-    afterHealthHtml = `${renderNoLogsCard({ includeFeedback: false })}${hideoutSummaryRowHtml}`;
-  } else {
-    const sum = computeActivitySummary(activity);
-    summaryBlockHtml = `<div class="session-summary-block">
-      <div class="session-summary-label">All-time totals</div>
-      <div class="session-summary-strip" aria-label="All-time totals">
-        <div class="session-stat-card">
-          <span class="session-stat-k">Raids</span>
-          <span class="session-stat-v num">${esc(sum.raids)}</span>
-        </div>
-        <div class="session-stat-card">
-          <span class="session-stat-k">Quests completed</span>
-          <span class="session-stat-v num">${esc(sum.quests_completed)}</span>
-        </div>
-        <div class="session-stat-card">
-          <span class="session-stat-k">Dailies done</span>
-          <span class="session-stat-v num">${esc(sum.dailies_done)}</span>
-        </div>
-        <div class="session-stat-card${sum.level_ups > 0 ? " is-highlight" : ""}">
-          <span class="session-stat-k">Level-ups</span>
-          <span class="session-stat-v num">${esc(sum.level_ups)}</span>
-        </div>
-      </div>
-    </div>`;
-    afterHealthHtml = `${renderActivityFeed(activity)}${hideoutSummaryRowHtml}`;
-  }
-
-  const rawSigs = Array.isArray(S.signals) ? S.signals : [];
-  const sigsHtml = rawSigs.length
-    ? `<div class="panel session-section">
-        <h2>Flea and insurance signals</h2>
-        ${rawSigs.map((s) => `<div class="${s.type === "insurance.failed" ? "sig-failed" : "sig-ok"}">${esc(s.type)}${s.item ? " — " + esc(s.item) : ""} <span class="faint num">${esc(fmtTs(s.ts_utc))}</span></div>`).join("")}
-      </div>`
-    : "";
-
   const unidCount = Array.isArray(h.unknown_template_ids)
     ? h.unknown_template_ids.length
     : unidentifiedQuests().length;
@@ -4399,57 +4139,276 @@ function renderSession() {
     </div>`;
   }
 
-  const parserHealthHtml = `<div id="parser-health-panel" class="panel session-section">
-    <h2>Parser health</h2>
-    ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtTs(h.last_event_utc))}</b></div>` : `<div class="health-line">Last event: <b class="num">—</b></div>`}
+  return `<div id="parser-health-panel">
+    ${h.last_event_utc ? `<div class="health-line">Last event: <b class="num">${esc(fmtLocalDateTime(h.last_event_utc))}</b></div>` : `<div class="health-line">Last event: <b class="num">—</b></div>`}
     <div class="health-line">Raids parsed: <b class="num">${esc(raidsParsed)}</b></div>
     <div class="health-line ${unidCount > 0 ? "health-warn" : ""}">Unidentified quests: <b class="num">${unidCount}</b></div>
     ${parseErrors > 0 ? `<div class="health-line health-bad">Parse errors: <b class="num">${esc(parseErrors)}</b></div>` : `<div class="health-line health-ok">Parser healthy</div>`}
     ${parseErrorDetailsHtml}
     ${unrecognizedHtml}
-    <div id="capture-status-area" class="capture-area">${buildCaptureStatusHtml()}</div>
   </div>`;
+}
 
-  const sessionBody = $("#session-body");
-  sessionBody.innerHTML = `<div class="session-stack">
-    ${logsHeaderHtml}
-    ${summaryBlockHtml}
-    ${parserHealthHtml}
-    ${afterHealthHtml}
-    ${sigsHtml}
-  </div>`;
-  const healthErrBtn = $("#health-errors-toggle");
+function wireDiagnosticsEvents(root) {
+  if (!root) return;
+  const healthErrBtn = root.querySelector("#health-errors-toggle");
   if (healthErrBtn) {
     healthErrBtn.addEventListener("click", () => {
       healthErrorsOpen = !healthErrorsOpen;
-      renderSession();
+      renderSettings();
     });
   }
-  const healthUnrecBtn = $("#health-unrec-toggle");
+  const healthUnrecBtn = root.querySelector("#health-unrec-toggle");
   if (healthUnrecBtn) {
     healthUnrecBtn.addEventListener("click", () => {
       healthUnrecognizedOpen = !healthUnrecognizedOpen;
+      renderSettings();
+    });
+  }
+}
+
+// ---------- Session view (v2.20A: raid-centric timeline) ----------
+// One row per raid; quest completions/acceptances logged in the
+// post-raid stash window nest under their raid. Diagnostics and
+// configuration live in Settings now — this page is raid history only.
+const POST_RAID_WINDOW_MS = 30 * 60 * 1000;
+
+function buildRaidTimeline(activity) {
+  const events = (Array.isArray(activity) ? activity : [])
+    .filter((ev) => ev && ev.ts_utc && !Number.isNaN(Date.parse(ev.ts_utc)))
+    .slice()
+    .sort((a, b) => Date.parse(a.ts_utc) - Date.parse(b.ts_utc));
+  const raids = [];
+  const loose = [];
+  let cur = null;
+  const flushLoose = (ev) => loose.push(ev);
+  for (const ev of events) {
+    const ts = Date.parse(ev.ts_utc);
+    if (ev.type === "raid.started") {
+      cur = { startTs: ts, startUtc: ev.ts_utc, endTs: null, endUtc: null, map: ev.map || "Unknown", durationS: null, nested: [] };
+      raids.push(cur);
+      continue;
+    }
+    if (ev.type === "raid.ended") {
+      if (cur && !cur.endTs && (ev.map || "Unknown") === cur.map) {
+        cur.endTs = ts;
+        cur.endUtc = ev.ts_utc;
+        cur.durationS = ev.duration_s != null ? Number(ev.duration_s) : Math.max(0, Math.round((ts - cur.startTs) / 1000));
+      } else {
+        // Unmatched end (start scrolled out of the activity window):
+        // synthesize a raid from the end event alone.
+        const dur = ev.duration_s != null && Number.isFinite(Number(ev.duration_s)) ? Number(ev.duration_s) : null;
+        raids.push({
+          startTs: dur != null ? ts - dur * 1000 : ts,
+          startUtc: dur != null ? new Date(ts - dur * 1000).toISOString() : ev.ts_utc,
+          endTs: ts,
+          endUtc: ev.ts_utc,
+          map: ev.map || "Unknown",
+          durationS: dur,
+          nested: [],
+        });
+        cur = raids[raids.length - 1];
+      }
+      continue;
+    }
+    // Quest / daily / level events: nest under the most recent raid
+    // whose post-raid window contains them; otherwise they stay loose.
+    let host = null;
+    for (let i = raids.length - 1; i >= 0; i--) {
+      const r = raids[i];
+      const winStart = r.startTs;
+      const winEnd = (r.endTs != null ? r.endTs : r.startTs) + POST_RAID_WINDOW_MS;
+      if (ts >= winStart && ts <= winEnd) { host = r; break; }
+      if (winEnd < ts && r.endTs != null) break;
+    }
+    if (host) host.nested.push(ev);
+    else flushLoose(ev);
+  }
+  return { raids, loose };
+}
+
+function describeNestedEvent(ev) {
+  const trader = ev?.trader ? String(ev.trader) : "";
+  const questName = ev?.unidentified ? "Unidentified seasonal task" : (ev?.quest ? String(ev.quest) : "");
+  switch (String(ev?.type || "")) {
+    case "quest.finished":
+      return `<span class="timeline-nested-item is-done">✓ ${esc(questName)}${trader ? ` <span class="faint">(${esc(trader)})</span>` : ""}</span>`;
+    case "quest.started":
+      return `<span class="timeline-nested-item is-accepted">+ accepted ${esc(questName)}${trader ? ` <span class="faint">(${esc(trader)})</span>` : ""}</span>`;
+    case "quest.failed":
+      return `<span class="timeline-nested-item is-failed">✗ failed ${esc(questName)}${trader ? ` <span class="faint">(${esc(trader)})</span>` : ""}</span>`;
+    case "daily.finished":
+      return `<span class="timeline-nested-item is-done">✓ Daily${trader ? ` — ${esc(trader)}` : ""}</span>`;
+    case "level.up":
+      return `<span class="timeline-nested-item is-level">Level <span class="num">${esc(ev?.level ?? "?")}</span></span>`;
+    default:
+      return "";
+  }
+}
+
+function computeTodayStats(activity) {
+  const todayKey = localDayKey(new Date());
+  const { raids } = buildRaidTimeline(activity);
+  let raidCount = 0;
+  let timeInRaidS = 0;
+  for (const r of raids) {
+    if (localDayKey(new Date(r.startTs)) !== todayKey) continue;
+    raidCount += 1;
+    if (r.durationS != null && Number.isFinite(r.durationS)) timeInRaidS += r.durationS;
+  }
+  let questsDone = 0;
+  let accepted = 0;
+  for (const ev of Array.isArray(activity) ? activity : []) {
+    if (!ev?.ts_utc) continue;
+    if (localDayKey(new Date(ev.ts_utc)) !== todayKey) continue;
+    if (ev.type === "quest.finished" || ev.type === "daily.finished") questsDone += 1;
+    else if (ev.type === "quest.started") accepted += 1;
+  }
+  return { raids: raidCount, timeInRaidS, questsDone, accepted };
+}
+
+function renderRaidTimeline(activity) {
+  const { raids, loose } = buildRaidTimeline(activity);
+  if (!raids.length && !loose.length) {
+    return `<div class="panel session-section">
+      <div class="activity-section-head"><h2>Raid timeline</h2></div>
+      <div class="empty-msg" style="padding:2px 0">No raids found in these logs yet.</div>
+    </div>`;
+  }
+  const now = new Date();
+  const todayKey = localDayKey(now);
+  const yday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayKey = localDayKey(yday);
+
+  // Entries: one per raid (positioned at its end, or start if still
+  // open) plus loose events at their own time; grouped by local day.
+  const entries = [];
+  for (const r of raids) {
+    entries.push({ sortTs: r.endTs != null ? r.endTs : r.startTs, dayTs: r.startTs, raid: r });
+  }
+  for (const ev of loose) {
+    entries.push({ sortTs: Date.parse(ev.ts_utc), dayTs: Date.parse(ev.ts_utc), ev });
+  }
+  entries.sort((a, b) => b.sortTs - a.sortTs);
+
+  const groups = new Map();
+  for (const en of entries) {
+    const d = new Date(en.dayTs);
+    const key = localDayKey(d);
+    if (!groups.has(key)) {
+      groups.set(key, { key, label: fmtLocalDayHeading(d, key, todayKey, yesterdayKey), entries: [] });
+    }
+    groups.get(key).entries.push(en);
+  }
+  const sortedGroups = [...groups.values()].sort((a, b) => b.key.localeCompare(a.key));
+
+  const groupsHtml = sortedGroups.map((g) => {
+    const rows = g.entries.map((en) => {
+      if (en.raid) {
+        const r = en.raid;
+        const range = r.endUtc
+          ? `${fmtLocalHHMM(r.startUtc)}–${fmtLocalHHMM(r.endUtc)}`
+          : `${fmtLocalHHMM(r.startUtc)}–…`;
+        const dur = r.durationS != null ? fmtDur(r.durationS) : "—";
+        const nestedHtml = r.nested.length
+          ? `<div class="timeline-nested">${r.nested.map(describeNestedEvent).filter(Boolean).join("")}</div>`
+          : "";
+        return `<div class="timeline-raid">
+          <span class="timeline-range num">${esc(range)}</span>
+          <span class="timeline-map">${esc(r.map)}</span>
+          <span class="timeline-dur num">${esc(dur)}</span>
+          ${nestedHtml}
+        </div>`;
+      }
+      const desc = describeActivityEvent(en.ev);
+      return `<div class="timeline-loose">
+        <span class="timeline-range num">${esc(fmtLocalHHMM(en.ev.ts_utc))}</span>
+        <span class="activity-desc">${desc.body}</span>
+      </div>`;
+    }).join("");
+    return `<div class="activity-day-group is-open">
+      <div class="activity-day-head timeline-day-head">
+        <span class="activity-day-title"><span>${esc(g.label)}</span></span>
+        <span class="activity-day-count">${esc(plural(g.entries.filter((x) => x.raid).length, "raid"))}</span>
+      </div>
+      <div class="timeline-list">${rows}</div>
+    </div>`;
+  }).join("");
+
+  return `<div class="panel session-section">
+    <div class="activity-section-head">
+      <h2>Raid timeline</h2>
+      <span class="activity-section-sub">${esc(plural(raids.length, "raid"))}</span>
+    </div>
+    ${groupsHtml}
+  </div>`;
+}
+
+function renderSession() {
+  const logs = logsInfo();
+  const sessionBody = $("#session-body");
+  if (!sessionBody) return;
+  if (!logs.found) {
+    sessionBody.innerHTML = `<div class="session-stack">
+      <div class="panel session-section">
+        <h2>No logs found</h2>
+        <div class="empty-msg" style="padding:2px 0">No Escape from Tarkov Logs folder was found, so there is no raid history to show. Set the logs folder in Settings → Capture &amp; Logs.</div>
+        <div style="margin-top:10px"><button type="button" class="tb-btn" id="session-goto-settings">Open Settings</button></div>
+      </div>
+    </div>`;
+    const gotoBtn = $("#session-goto-settings");
+    if (gotoBtn) gotoBtn.addEventListener("click", () => setView("settings"));
+    return;
+  }
+
+  const activity = Array.isArray(S.activity) ? S.activity : [];
+  const today = computeTodayStats(activity);
+  const season = computeActivitySummary(activity);
+  const todayStrip = `<div class="session-summary-block">
+    <div class="session-dual-strip">
+      <span class="session-today-line"><span class="session-strip-label">Today</span> <span class="num">${esc(today.raids)}</span> ${today.raids === 1 ? "raid" : "raids"} · <span class="num">${esc(fmtDur(today.timeInRaidS))}</span> in raid · <span class="num">${esc(today.questsDone)}</span> quests done · <span class="num">${esc(today.accepted)}</span> accepted</span>
+      <span class="session-season-line muted">Season: <span class="num">${esc(season.raids)}</span> raids · <span class="num">${esc(season.quests_completed)}</span> quests · <span class="num">${esc(season.dailies_done)}</span> dailies · <span class="num">${esc(season.level_ups)}</span> level-ups</span>
+    </div>
+  </div>`;
+
+  const rawSigs = Array.isArray(S.signals) ? S.signals : [];
+  const sigsHtml = rawSigs.length
+    ? `<div class="panel session-section">
+        <h2>Flea and insurance signals</h2>
+        ${rawSigs.map((s) => `<div class="${s.type === "insurance.failed" ? "sig-failed" : "sig-ok"}">${esc(s.type)}${s.item ? " — " + esc(s.item) : ""} <span class="faint num">${esc(fmtLocalDateTime(s.ts_utc))}</span></div>`).join("")}
+      </div>`
+    : "";
+
+  const bodyHtml = sessionRawOpen
+    ? renderActivityFeed(activity)
+    : renderRaidTimeline(activity);
+
+  sessionBody.innerHTML = `<div class="session-stack">
+    ${todayStrip}
+    ${bodyHtml}
+    <div class="session-raw-toggle-row">
+      <button type="button" class="logs-link-btn" id="session-raw-toggle" aria-expanded="${sessionRawOpen ? "true" : "false"}">${sessionRawOpen ? "Show raid timeline" : "Raw event log"}</button>
+    </div>
+    ${sigsHtml}
+  </div>`;
+  const rawBtn = $("#session-raw-toggle");
+  if (rawBtn) {
+    rawBtn.addEventListener("click", () => {
+      sessionRawOpen = !sessionRawOpen;
       renderSession();
     });
   }
-  const openHideoutBtn = $("#session-open-hideout");
-  if (openHideoutBtn) {
-    openHideoutBtn.addEventListener("click", () => setView("hideout"));
-  }
-  wireActivityFeedEvents(sessionBody);
-  wireLogsPickerEvents(sessionBody);
-  wireCaptureEvents();
+  if (sessionRawOpen) wireActivityFeedEvents(sessionBody);
 }
 
 // ---------- Settings view ----------
+// v2.20A: the Maps extracts-layer-default setting is gone from the
+// client — Maps will persist its own toggle in v2.20B. The server-side
+// config field stays dormant; the client no longer reads or writes it.
 function applySettingsFromSnapshot(snap) {
   if (!snap?.settings || typeof snap.settings !== "object") return;
   settingsData = { ...snap.settings };
   settingsLoaded = true;
-  if (!mapExtractsDefaultApplied && typeof snap.settings.maps_extracts_default === "boolean") {
-    mapShowExtracts = snap.settings.maps_extracts_default;
-    mapExtractsDefaultApplied = true;
-  }
 }
 
 function currentSettings() {
@@ -4459,7 +4418,6 @@ function currentSettings() {
   return {
     start_with_windows: !!(base && base.start_with_windows),
     capture_enabled: currentCapture().enabled,
-    maps_extracts_default: !!(base && base.maps_extracts_default),
     port: base && Number.isFinite(Number(base.port)) ? Number(base.port) : null,
   };
 }
@@ -4471,10 +4429,6 @@ async function fetchSettings() {
     settingsData = { ...data };
     settingsLoaded = true;
     if (S) S.settings = { ...data };
-    if (!mapExtractsDefaultApplied && typeof data.maps_extracts_default === "boolean") {
-      mapShowExtracts = data.maps_extracts_default;
-      mapExtractsDefaultApplied = true;
-    }
     if (activeView === "settings") renderSettings();
   } catch (err) {
     if (activeView === "settings") showError(`Failed to load settings: ${err.message}`);
@@ -4485,14 +4439,9 @@ async function patchSetting(field, value) {
   if (settingsPending.has(field)) return;
   const prev = currentSettings();
   const prevVal = prev[field];
-  const prevMapShow = mapShowExtracts;
   settingsPending.add(field);
   settingsData = { ...prev, [field]: value };
   if (S) S.settings = { ...settingsData };
-  if (field === "maps_extracts_default") {
-    mapShowExtracts = !!value;
-    mapExtractsDefaultApplied = true;
-  }
   renderSettings();
   try {
     const data = await fetchSnapshot("/api/settings", {
@@ -4504,17 +4453,11 @@ async function patchSetting(field, value) {
       settingsData = { ...data };
       settingsLoaded = true;
       if (S) S.settings = { ...data };
-      if (field === "maps_extracts_default" && typeof data.maps_extracts_default === "boolean") {
-        mapShowExtracts = data.maps_extracts_default;
-      }
     }
     showError("");
   } catch (err) {
     settingsData = { ...prev, [field]: prevVal };
     if (S) S.settings = { ...settingsData };
-    if (field === "maps_extracts_default") {
-      mapShowExtracts = prevMapShow;
-    }
     showError(`Setting save failed: ${err.message}`);
   } finally {
     settingsPending.delete(field);
@@ -4637,12 +4580,13 @@ function renderSettings() {
   const root = $("#settings-body");
   if (!root) return;
   const st = currentSettings();
-  const cap = currentCapture();
   const logs = logsInfo();
   const found = logs.found;
   const badge = logsSourceBadge(logs.source);
   const pathText = found && logs.path ? logs.path : "Not found";
   const pathTitle = logs.path || "No Escape from Tarkov Logs folder found";
+  const throughText = logs.logs_through || "—";
+  const digestText = logs.last_digest_utc ? fmtCaptureTime(logs.last_digest_utc) : "never";
   const logsDisabled = logsPickerPending ? "disabled" : "";
   const logsActionLabel = logsPickerPending ? "Opening…" : (found ? "Change" : "Choose Logs folder");
   const logsActionCls = found ? "tb-btn" : "logs-primary-btn";
@@ -4651,39 +4595,15 @@ function renderSettings() {
     : "";
 
   const startPending = settingsPending.has("start_with_windows");
-  const extractsPending = settingsPending.has("maps_extracts_default");
   const portText = st.port != null ? String(st.port) : "—";
-  const capStatusNote = cap.enabled
-    ? (cap.raid_suspended ? "On · suspended (raid active)" : (cap.eft_foreground ? "On · EFT foreground" : (cap.eft_window_found ? "On · EFT in background" : "On · waiting for EFT window")))
-    : "Off (manual / tray controlled)";
 
+  // v2.20A: Settings has exactly three sections — Capture & Logs (sole
+  // owner of the logs folder and the capture switch), Parser
+  // Diagnostics (absorbed from Session; the navbar health chip lands
+  // here), Updates & Server (unchanged).
   root.innerHTML = `<div class="settings-stack">
     <div class="panel session-section">
-      <h2>General</h2>
-      <div class="settings-list">
-        <div class="settings-row">
-          <div class="settings-row-info">
-            <div class="settings-row-label">Start with Windows</div>
-            <div class="settings-row-desc">Launch EFT HQ hidden to the system tray when you sign in.</div>
-          </div>
-          <div class="settings-row-ctrl">
-            ${renderSettingsToggle("setting-autostart", st.start_with_windows, startPending, "Start with Windows", `data-setting-toggle="start_with_windows"`)}
-          </div>
-        </div>
-        <div class="settings-row">
-          <div class="settings-row-info">
-            <div class="settings-row-label">Screen capture</div>
-            <div class="settings-row-desc">Same switch as the system tray. Read-only OCR of EFT menus. <span class="muted">${esc(capStatusNote)}</span></div>
-          </div>
-          <div class="settings-row-ctrl">
-            ${renderSettingsToggle("setting-capture", st.capture_enabled, capturePending, "Screen capture", `data-settings-capture-toggle="1"`)}
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel session-section">
-      <h2>Data &amp; Maps</h2>
+      <h2>Capture &amp; Logs</h2>
       <div class="settings-list">
         <div class="settings-row settings-row-stack">
           <div class="settings-row-top">
@@ -4693,6 +4613,7 @@ function renderSettings() {
                 <span class="session-logs-path${found ? "" : " is-missing"}" title="${esc(pathTitle)}">${esc(pathText)}</span>
                 ${badge ? ` <span class="logs-source-badge ${badge.cls}">${esc(badge.label)}</span>` : ""}
               </div>
+              <div class="settings-row-desc muted">Logs through <span class="num">${esc(throughText)}</span> · Last digest <span class="num">${esc(digestText)}</span></div>
             </div>
             <div class="settings-row-ctrl settings-logs-actions">
               ${enterPathBtn}
@@ -4701,16 +4622,28 @@ function renderSettings() {
           </div>
           ${renderLogsFeedbackAndFallback(true)}
         </div>
+        <div class="settings-row settings-row-stack">
+          <div class="settings-row-info">
+            <div class="settings-row-label">Screen capture</div>
+            <div class="settings-row-desc">Same switch as the system tray. Read-only OCR of EFT menus, off by default.</div>
+          </div>
+          <div id="capture-status-area" class="capture-area">${buildCaptureStatusHtml()}</div>
+        </div>
         <div class="settings-row">
           <div class="settings-row-info">
-            <div class="settings-row-label">Maps extracts layer default</div>
-            <div class="settings-row-desc">Show extract markers by default when opening the Maps tab.</div>
+            <div class="settings-row-label">Start with Windows</div>
+            <div class="settings-row-desc">Launch EFT HQ hidden to the system tray when you sign in.</div>
           </div>
           <div class="settings-row-ctrl">
-            ${renderSettingsToggle("setting-maps-extracts", st.maps_extracts_default, extractsPending, "Maps extracts layer default", `data-setting-toggle="maps_extracts_default"`)}
+            ${renderSettingsToggle("setting-autostart", st.start_with_windows, startPending, "Start with Windows", `data-setting-toggle="start_with_windows"`)}
           </div>
         </div>
       </div>
+    </div>
+
+    <div class="panel session-section">
+      <h2>Parser Diagnostics</h2>
+      ${buildDiagnosticsHtml()}
     </div>
 
     <div class="panel session-section">
@@ -4749,10 +4682,8 @@ function renderSettings() {
       patchSetting(field, !cur);
     });
   });
-  const capBtn = root.querySelector("[data-settings-capture-toggle]");
-  if (capBtn) {
-    capBtn.addEventListener("click", () => toggleCapture());
-  }
+  wireCaptureEvents();
+  wireDiagnosticsEvents(root);
   const updateBtn = $("#setting-update-check");
   if (updateBtn) {
     updateBtn.addEventListener("click", () => checkForUpdates());
@@ -5918,10 +5849,6 @@ document.addEventListener("click", (e) => {
     if (activeView === "dispatch") renderDispatch();
     else if (activeView === "tasks") renderTasks();
   }
-  if (editingHideoutStation && !e.target.closest(".hideout-level-ctrl")) {
-    editingHideoutStation = null;
-    if (activeView === "hideout") renderHideout();
-  }
   if (searchOpen && !e.target.closest(".tb-search-wrap")) {
     closeItemResults();
   }
@@ -5937,10 +5864,6 @@ document.addEventListener("keydown", (e) => {
       if (activeView === "dispatch") renderDispatch();
       else if (activeView === "tasks") renderTasks();
     }
-    if (editingHideoutStation) {
-      editingHideoutStation = null;
-      if (activeView === "hideout") renderHideout();
-    }
   }
 });
 
@@ -5955,11 +5878,10 @@ function setView(view) {
     ensureMapsLoaded();
   } else if (activeView === "items") {
     renderItems();
-  } else if (activeView === "hideout") {
-    renderHideout();
   } else if (activeView === "settings") {
     renderSettings();
     fetchSettings();
+    fetchCaptureStatus();
   }
   syncCapturePolling();
 }
@@ -5970,8 +5892,10 @@ document.querySelectorAll(".tb-nav button").forEach((b) => {
   });
 });
 
+// v2.20A: parser diagnostics live in Settings now — the navbar health
+// chip lands on Settings → Parser Diagnostics.
 function openParserHealth() {
-  setView("session");
+  setView("settings");
   requestAnimationFrame(() => {
     const target = $("#parser-health-panel");
     if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });

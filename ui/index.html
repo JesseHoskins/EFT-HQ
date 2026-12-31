@@ -17,7 +17,6 @@
         <button type="button" data-view="tasks">Tasks</button>
         <button type="button" data-view="items">Items</button>
         <button type="button" data-view="targets">Targets</button>
-        <button type="button" data-view="hideout">Hideout</button>
         <button type="button" data-view="session">Session</button>
         <button type="button" data-view="settings">Settings</button>
       </nav>
@@ -34,8 +33,8 @@
     </div>
 
     <div class="tb-right">
-      <div id="health-chip" class="health-chip" role="button" tabindex="0" title="View parser health in Session" aria-label="Parser health"></div>
-      <div class="lens-group" role="group" aria-label="Milestone lens">
+      <div id="health-chip" class="health-chip" role="button" tabindex="0" title="View parser diagnostics in Settings" aria-label="Parser health"></div>
+      <div id="lens-group" class="lens-group" role="group" aria-label="Milestone lens">
         <button type="button" data-lens="all" class="on">All</button>
         <button type="button" data-lens="kappa">Kappa</button>
         <button type="button" data-lens="lightkeeper">Lightkeeper</button>
@@ -61,8 +60,6 @@
             </div>
             <div id="map-list" class="map-list"></div>
           </div>
-
-          <section id="player-cluster" class="panel player-card" aria-label="Player status"></section>
         </aside>
 
         <section class="stage-col" aria-label="Raid brief">
@@ -73,16 +70,17 @@
 
     <section id="view-tasks" class="view">
       <div class="subview-wrap tasks-stack">
+        <div id="tasks-triage"></div>
+        <div id="tasks-unidentified"></div>
         <div class="panel subview-panel">
           <div class="subview-bar">
             <span>Tasks</span>
             <span class="muted" id="tasks-meta"></span>
           </div>
+          <div id="tasks-filters" class="tasks-filters"></div>
           <div id="task-list" class="task-list"></div>
         </div>
         <div id="tasks-dailies"></div>
-        <div id="tasks-unidentified"></div>
-        <div id="tasks-completed"></div>
       </div>
     </section>
 
@@ -146,12 +144,6 @@
     <section id="view-session" class="view">
       <div class="subview-wrap">
         <div id="session-body"></div>
-      </div>
-    </section>
-
-    <section id="view-hideout" class="view">
-      <div class="subview-wrap">
-        <div id="hideout-body"></div>
       </div>
     </section>
 
