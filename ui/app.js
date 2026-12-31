@@ -271,6 +271,13 @@ let mapResizeObs = null;
 // v2.20B: Maps layer toggles persist their own state (server config via
 // /api/settings); applied once from the first snapshot that carries them.
 let mapsLayerPrefsApplied = false;
+// v2.22: section collapse prefs persist through the same settings store
+// — Items Watch For (open by default) and the Maps BRING strip (shut by
+// default, a one-line summary in its place). Applied once, like the
+// layer prefs; after that the in-page toggles are the source of truth.
+let itemsWatchOpen = true;
+let mapsBringOpen = false;
+let collapsePrefsApplied = false;
 // v2.20B: pack-strip key highlight on Maps (quest keys whose pins light up).
 const mapHighlightQuestKeys = new Set();
 let mapHighlightLabel = "";
@@ -2399,24 +2406,29 @@ function renderItems() {
       : "";
 
   root.innerHTML = `<div class="items-stack">
-    <div class="panel items-panel">
+    <div class="panel items-panel items-watch-panel${itemsWatchOpen ? "" : " is-collapsed"}">
       <div class="items-panel-head">
         <h2>Watch For</h2>
-        <span class="items-panel-sub"><span class="num">${neededNow.length}</span> needed now · <span class="num">${comingUpRaw.length}</span> coming up</span>
+        <span class="items-head-right">
+          <span class="items-panel-sub"><span class="num">${neededNow.length}</span> needed now · <span class="num">${comingUpRaw.length}</span> coming up</span>
+          <button type="button" class="section-toggle-btn" data-watch-toggle aria-expanded="${itemsWatchOpen ? "true" : "false"}">${itemsWatchOpen ? "Collapse ▾" : "Expand ▸"}</button>
+        </span>
       </div>
-      <div class="watch-tier">
-        <div class="watch-tier-head">
-          <span class="watch-tier-label${neededNow.length ? " is-needed" : ""}">Needed Now</span>
-          <span class="watch-tier-sub${neededNow.length ? " is-needed" : ""}"><span class="num">${neededNow.length}</span></span>
+      ${itemsWatchOpen ? `<div class="items-watch-body">
+        <div class="watch-tier">
+          <div class="watch-tier-head">
+            <span class="watch-tier-label${neededNow.length ? " is-needed" : ""}">Needed Now</span>
+            <span class="watch-tier-sub${neededNow.length ? " is-needed" : ""}"><span class="num">${neededNow.length}</span></span>
+          </div>
+          ${neededHtml}
         </div>
-        ${neededHtml}
-      </div>
-      <div id="watch-coming-up" class="watch-tier">
-        ${renderComingUpSectionHtml(comingUpRaw)}
-      </div>
+        <div id="watch-coming-up" class="watch-tier">
+          ${renderComingUpSectionHtml(comingUpRaw)}
+        </div>
+      </div>` : ""}
     </div>
 
-    <div class="panel items-panel">
+    <div class="panel items-panel items-loot-panel">
       <div class="items-panel-head">
         <h2>Loot — keep or sell</h2>
         <span class="loot-flea-badge${loot?.flea_open ? " is-live" : ""}" title="${esc(loot?.flea_reason || "")}">${esc(fleaLabel)}</span>
@@ -2443,6 +2455,14 @@ function renderItems() {
   </div>`;
 
   bindComingUpEvents(root.querySelector("#watch-coming-up"), comingUpRaw);
+  const watchToggleBtn = root.querySelector("[data-watch-toggle]");
+  if (watchToggleBtn) {
+    watchToggleBtn.addEventListener("click", () => {
+      itemsWatchOpen = !itemsWatchOpen;
+      persistCollapsePrefs();
+      renderItems();
+    });
+  }
   root.querySelectorAll("[data-loot-group]").forEach((btn) => {
     btn.addEventListener("click", () => toggleLootGroup(btn.dataset.lootGroup));
   });
@@ -2728,6 +2748,10 @@ function renderTopBar() {
   if (lensGroup) {
     lensGroup.classList.toggle("hidden", !LENS_VIEWS.includes(activeView));
   }
+  // v2.22: Items and Maps pin the shell to the viewport and scroll
+  // internally, so the working surface (loot, map) gets every pixel the
+  // chrome doesn't need. Other views keep the normal page flow.
+  document.body.classList.toggle("view-fill", activeView === "items" || activeView === "maps");
   document.querySelectorAll(".lens-group button").forEach((b) => {
     b.classList.toggle("on", b.dataset.lens === lens);
   });
@@ -3274,6 +3298,7 @@ function renderPackStrip(mapEntry, opts = {}) {
       <span class="pack-label ${total ? "alert" : ""}">Bring into raid</span>
       ${scope ? `<span class="pack-scope">${scope}</span>` : ""}
       ${isMaps && mapHighlightLabel ? `<button type="button" class="pack-clear-highlight" data-map-pack-clear="1">Pins lit for ${esc(mapHighlightLabel)} — clear</button>` : ""}
+      ${isMaps ? `<button type="button" class="pack-toggle-btn" data-map-bring-toggle aria-expanded="true">Collapse ▾</button>` : ""}
     </div>
     ${total ? groupHtml : `<div class="pack-row"><div class="pack-items"><span class="faint">Nothing to bring</span></div></div>`}
   </div>`;
@@ -4635,6 +4660,35 @@ function applySettingsFromSnapshot(snap) {
       mapShowExtracts = snap.settings.maps_extracts_default;
     }
   }
+  // v2.22: same apply-once discipline for the collapse prefs.
+  if (!collapsePrefsApplied) {
+    collapsePrefsApplied = true;
+    if (typeof snap.settings.items_watch_open === "boolean") {
+      itemsWatchOpen = snap.settings.items_watch_open;
+    }
+    if (typeof snap.settings.maps_bring_open === "boolean") {
+      mapsBringOpen = snap.settings.maps_bring_open;
+    }
+  }
+}
+
+async function persistCollapsePrefs() {
+  try {
+    const data = await fetchSnapshot("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        items_watch_open: itemsWatchOpen,
+        maps_bring_open: mapsBringOpen,
+      }),
+    });
+    if (data && typeof data === "object") {
+      settingsData = { ...settingsData, ...data };
+    }
+  } catch {
+    // Best-effort like the layer prefs; the in-page state still holds
+    // for this session.
+  }
 }
 
 async function persistMapLayerPrefs() {
@@ -5603,8 +5657,35 @@ function renderMapsSwitcher() {
   });
 }
 
+// v2.22: the collapsed BRING strip — one line: category counts plus the
+// quest scope, from the same buildPackGroups derivation as the full
+// strip, so the summary can never disagree with what expanding shows.
+function renderMapsPackSummary(entry) {
+  const groups = buildPackGroups(entry);
+  const questCount = (entry?.runnable || []).length;
+  const parts = groups.map((g) => `<span class="num">${g.entries.length}</span> ${esc(g.label.toLowerCase())}`);
+  const scope = questCount
+    ? `for <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(entry.map)}`
+    : "";
+  const summary = parts.length
+    ? `${parts.join(" · ")}${scope ? ` · ${scope}` : ""}`
+    : (scope ? `Nothing to bring · ${scope}` : "Nothing to bring");
+  return `<div class="panel pack-strip is-summary">
+    <div class="pack-summary-row">
+      <button type="button" class="pack-summary-main" data-map-bring-toggle aria-expanded="false" title="Show the full bring list">
+        <span class="pack-label ${groups.length ? "alert" : ""}">Bring into raid</span>
+        <span class="pack-summary-text">${summary}</span>
+        <span class="pack-toggle-caret">Expand ▸</span>
+      </button>
+      ${mapHighlightLabel ? `<button type="button" class="pack-clear-highlight" data-map-pack-clear="1">Pins lit for ${esc(mapHighlightLabel)} — clear</button>` : ""}
+    </div>
+  </div>`;
+}
+
 // v2.20B: the Maps pack strip — same shared derivation as Dispatch's
 // BRING (renderPackStrip/buildPackGroups), scoped to this map's quests.
+// v2.22: shut by default — the summary above takes its place until the
+// player expands it; the choice persists (see persistCollapsePrefs).
 function renderMapsPack() {
   const el = $("#maps-pack");
   if (!el) return;
@@ -5615,20 +5696,31 @@ function renderMapsPack() {
     el.innerHTML = "";
     return;
   }
-  el.innerHTML = renderPackStrip(entry, { variant: "maps" });
-  el.querySelectorAll("[data-map-pack-key]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const label = btn.dataset.mapPackKey;
-      if (mapHighlightLabel === label) {
-        clearMapHighlight();
-      } else {
-        mapHighlightLabel = label;
-        mapHighlightQuestKeys.clear();
-        for (const k of String(btn.dataset.questKeys || "").split("|")) {
-          if (k) mapHighlightQuestKeys.add(k);
+  if (!mapsBringOpen) {
+    el.innerHTML = renderMapsPackSummary(entry);
+  } else {
+    el.innerHTML = renderPackStrip(entry, { variant: "maps" });
+    el.querySelectorAll("[data-map-pack-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const label = btn.dataset.mapPackKey;
+        if (mapHighlightLabel === label) {
+          clearMapHighlight();
+        } else {
+          mapHighlightLabel = label;
+          mapHighlightQuestKeys.clear();
+          for (const k of String(btn.dataset.questKeys || "").split("|")) {
+            if (k) mapHighlightQuestKeys.add(k);
+          }
         }
-      }
-      renderMaps();
+        renderMaps();
+      });
+    });
+  }
+  el.querySelectorAll("[data-map-bring-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mapsBringOpen = !mapsBringOpen;
+      persistCollapsePrefs();
+      renderMapsPack();
     });
   });
   const clearBtn = el.querySelector("[data-map-pack-clear]");
