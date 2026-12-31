@@ -136,13 +136,11 @@ let lootViewMode = "table"; // per-session: "table" | "grid"
 // estimate column in traders-only mode; off by default.
 let ecoView = null;
 let showPreFleaEst = false;
-const comingUpGroupOpen = new Set(); // per-session expanded Coming Up group keys
-const COMING_UP_GROUPS = [
-  ["key", "Keys", "Future quest keys"],
-  ["next", "Next step", "Unlocks next / 1 quest step away"],
-  ["soon", "Soon (+2–3)", "Unlocks in 2–3 quest steps"],
-  ["later", "Later", "4+ quest steps away or unscheduled"],
-];
+// v2.23 Items: the need sets are filters on the one loot list, not a
+// stacked Watch For section. lootNeedSets holds the active set keys
+// ("now" | "up"); empty = unfiltered. The derivation behind the sets
+// is unchanged — see computeLootNeedSets().
+const lootNeedSets = new Set();
 let targetSel = null;
 // v2.19 Targets master-detail: selected route per target (defaults to
 // the server's closest route) and stepper expansion state (downstream
@@ -157,9 +155,15 @@ const LOOT_GROUP_LABELS = [
 ];
 
 function lootApiUrl() {
-  if (!lootGroups.size) return "/api/loot?limit=200";
+  // v2.23: while a need filter is active the client needs EVERY
+  // priced row, not the top-200 by price — a needed item (canned
+  // stew, bolts) would otherwise be trimmed by the ranking before
+  // the filter ever sees it. The need filter itself keeps the
+  // rendered list small.
+  const limit = lootNeedSets.size ? 10000 : 200;
+  if (!lootGroups.size) return `/api/loot?limit=${limit}`;
   const sorted = [...lootGroups].sort().join(",");
-  return `/api/loot?limit=200&group=${encodeURIComponent(sorted)}`;
+  return `/api/loot?limit=${limit}&group=${encodeURIComponent(sorted)}`;
 }
 
 async function fetchFilteredLoot() {
@@ -195,9 +199,16 @@ function setLootViewMode(mode) {
 
 function filterLootRowsByName(rows) {
   if (!Array.isArray(rows)) return [];
+  let out = rows;
+  // v2.23: an active need-set filter narrows the list first; the name
+  // filter then composes on top of it (and of the category chips,
+  // which the server already applied to loot.unified).
+  if (lootNeedSets.size) {
+    out = out.filter((r) => lootNeedContextFor(r) != null);
+  }
   const q = lootNameQuery.trim().toLowerCase();
-  if (!q) return rows;
-  return rows.filter((r) => String(r?.name || r?.item || "").toLowerCase().includes(q));
+  if (!q) return out;
+  return out.filter((r) => String(r?.name || r?.item || "").toLowerCase().includes(q));
 }
 
 function effectiveFlea(loot) {
@@ -271,11 +282,11 @@ let mapResizeObs = null;
 // v2.20B: Maps layer toggles persist their own state (server config via
 // /api/settings); applied once from the first snapshot that carries them.
 let mapsLayerPrefsApplied = false;
-// v2.22: section collapse prefs persist through the same settings store
-// — Items Watch For (open by default) and the Maps BRING strip (shut by
-// default, a one-line summary in its place). Applied once, like the
-// layer prefs; after that the in-page toggles are the source of truth.
-let itemsWatchOpen = true;
+// v2.22: the Maps BRING strip collapse pref persists through the same
+// settings store (shut by default, a one-line summary in its place).
+// Applied once, like the layer prefs; after that the in-page toggle
+// is the source of truth. (The Items Watch For collapse pref went
+// away with the section itself in v2.23.)
 let mapsBringOpen = false;
 let collapsePrefsApplied = false;
 // v2.20B: pack-strip key highlight on Maps (quest keys whose pins light up).
@@ -1029,7 +1040,7 @@ async function load(url = "/api/snapshot", opts) {
       captureStatus = S.capture;
     }
     applySettingsFromSnapshot(S);
-    if (lootGroups.size > 0) {
+    if (lootGroups.size > 0 || lootNeedSets.size > 0) {
       try { await fetchFilteredLoot(); } catch { /* keep snapshot loot */ }
     }
     showError("");
@@ -1619,11 +1630,13 @@ function renderGlobalWatchFor() {
   el.innerHTML = "";
 }
 
-// v2.19: Needed Now is the Items page's top section and every entry
-// carries a source tag — active quest (FiR) or a target's closest-route
-// barter — so the player sees WHY an item is kept, not just that it
-// is. FIR badges appear only where found-in-raid is actually required
-// (quest FiR items; barter needs do not require FiR).
+// Needed Now derivation: every entry carries a source — active quest
+// (FiR) or a target's closest-route barter — so the player sees WHY
+// an item is kept, not just that it is. FIR flags appear only where
+// found-in-raid is actually required (quest FiR items; barter needs
+// do not require FiR). v2.19–v2.22 rendered this as the Items page's
+// top section; v2.23 keeps the derivation and makes it a loot filter
+// (computeLootNeedSets below).
 // v2.20A: hideout next-level needs no longer surface here.
 // v2.21: hideout levels are manual-only now (Hideout view pickers;
 // badge capture is gone), and this exclusion stands as scoped in
@@ -1677,6 +1690,128 @@ function computeNeededNowItems() {
   const order = { quest: 0, target: 1 };
   return out.sort((a, b) =>
     ((order[a.source] ?? 3) - (order[b.source] ?? 3)) || a.name.localeCompare(b.name));
+}
+
+// ---------- v2.23: need sets as loot filters ----------
+// The Watch For section is gone; the two sets it rendered now filter
+// the one loot list. Derivation is unchanged — Needed Now is
+// computeNeededNowItems() above (active quest FiR + target barter),
+// Coming Up is S.coming_up (future quests & keys) — only the
+// presentation changed: toggles in the filter bar, and each set's
+// per-item context (count, FiR, source) rendered on the rows/cards
+// while a filter is active.
+let lootNeedCacheFor = null;
+let lootNeedCache = null;
+
+function normItemName(s) {
+  return String(s || "").trim().toLowerCase();
+}
+
+// Build { now, up } context maps. Keys are loot row ids resolved
+// through the item index (name -> id); an item the index does not
+// carry falls back to a "name:<normalized>" key so a row can still
+// match it by name. Duplicate entries for one item merge: counts
+// add, FiR sticks, sources accumulate.
+function computeLootNeedSets() {
+  const idByName = new Map();
+  if (Array.isArray(S?.item_index)) {
+    for (const raw of S.item_index) {
+      const it = parseItemIndexEntry(raw);
+      if (it && it.name) idByName.set(normItemName(it.name), it.id);
+    }
+  }
+  const keyFor = (name) => idByName.get(normItemName(name)) || `name:${normItemName(name)}`;
+  const merge = (map, name, ctx) => {
+    if (!name) return null;
+    const key = keyFor(name);
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, ctx);
+      return ctx;
+    }
+    prev.count += ctx.count;
+    prev.fir = prev.fir || ctx.fir;
+    for (const s of ctx.sources) {
+      if (s && !prev.sources.includes(s)) prev.sources.push(s);
+    }
+    return prev;
+  };
+  const now = new Map();
+  for (const w of computeNeededNowItems()) {
+    merge(now, w.name, {
+      count: Number(w.count) > 0 ? Number(w.count) : 1,
+      fir: !!w.fir,
+      sources: [w.detail || (w.source === "target" ? "Target barter" : "Quest")],
+      alwaysQty: true,
+      dist: null,
+      isKey: false,
+    });
+  }
+  const up = new Map();
+  for (const c of Array.isArray(S?.coming_up) ? S.coming_up : []) {
+    const name = c?.name || c?.item;
+    if (!name) continue;
+    const dist = c?.distance != null && Number.isFinite(Number(c.distance)) ? Number(c.distance) : null;
+    const merged = merge(up, name, {
+      count: Number(c?.count) > 0 ? Number(c.count) : 1,
+      fir: !!c?.fir,
+      sources: [c?.quest || ""],
+      alwaysQty: false,
+      dist,
+      isKey: c?.kind === "key",
+    });
+    if (merged) {
+      if (dist != null && (merged.dist == null || dist < merged.dist)) merged.dist = dist;
+      merged.isKey = merged.isKey || c?.kind === "key";
+    }
+  }
+  return { now, up };
+}
+
+function lootNeedSetsCached() {
+  if (lootNeedCacheFor === S && lootNeedCache) return lootNeedCache;
+  lootNeedCache = computeLootNeedSets();
+  lootNeedCacheFor = S;
+  return lootNeedCache;
+}
+
+// The need context a loot row displays, or null when no need filter
+// is active or the row sits in no active set. Needed Now wins over
+// Coming Up when an item is in both (the more urgent claim); the
+// Coming Up sources still append so nothing is hidden.
+function lootNeedContextFor(row) {
+  if (!lootNeedSets.size || !row) return null;
+  const sets = lootNeedSetsCached();
+  const keys = [row.item, `name:${normItemName(row.name || row.item)}`];
+  const pick = (map) => {
+    for (const k of keys) {
+      if (k && map.has(k)) return map.get(k);
+    }
+    return null;
+  };
+  const nowCtx = lootNeedSets.has("now") ? pick(sets.now) : null;
+  const upCtx = lootNeedSets.has("up") ? pick(sets.up) : null;
+  if (nowCtx && upCtx) {
+    const sources = [...nowCtx.sources];
+    for (const s of upCtx.sources) {
+      if (s && !sources.includes(s)) sources.push(s);
+    }
+    return { ...nowCtx, sources };
+  }
+  return nowCtx || upCtx;
+}
+
+function renderLootNeedCtxHtml(ctx) {
+  if (!ctx) return "";
+  const parts = [];
+  if (ctx.alwaysQty || ctx.count > 1) parts.push(`<span class="num">×${ctx.count}</span>`);
+  if (ctx.fir) parts.push(`<span class="loot-need-fir">FIR</span>`);
+  if (ctx.isKey) parts.push("Key");
+  if (ctx.dist != null) parts.push(ctx.dist <= 1 ? "next" : `+${ctx.dist}`);
+  const src = (ctx.sources || []).filter(Boolean).join(", ");
+  if (src) parts.push(esc(src));
+  if (!parts.length) return "";
+  return `<span class="loot-need-ctx">${parts.join(" · ")}</span>`;
 }
 
 function fmtLootPrice(price, currency) {
@@ -1800,8 +1935,9 @@ function renderUnifiedTableHtml(rows, fleaOn) {
     const buyer = fleaWins ? "Flea Market" : (r?.sell_to || "—");
     const delta = fleaOn && tPps != null && fPps != null ? fPps - tPps : null;
     const offersNum = r?.offers != null && Number(r.offers) > 0 ? Number(r.offers) : null;
+    const needCtxHtml = renderLootNeedCtxHtml(lootNeedContextFor(r));
     return `<tr>
-      <td><span class="loot-item-cell">${renderItemIcon(r?.icon)}<span class="loot-item-name">${esc(name)}</span></span></td>
+      <td><span class="loot-item-cell">${renderItemIcon(r?.icon)}<span class="loot-item-main"><span class="loot-item-name">${esc(name)}</span>${needCtxHtml}</span></span></td>
       <td><span class="loot-verdict is-${verdict.cls}">${verdict.label}</span></td>
       <td class="num-col num faint">${slots}</td>
       <td class="num-col num loot-pps" title="Total ${esc(fmtLootPrice(bestTotal, r?.currency))}">${bestPps != null ? esc(fmtLootPrice(bestPps, r?.currency)) : "—"}</td>
@@ -1855,12 +1991,14 @@ function renderUnifiedGridHtml(rows, fleaOn) {
       const iconHtml = safeIcon
         ? `<img class="item-icon loot-card-icon" src="${esc(safeIcon)}" alt="" loading="lazy" decoding="async">`
         : `<span class="loot-card-icon-ph" aria-hidden="true"></span>`;
+      const needCtxHtml = renderLootNeedCtxHtml(lootNeedContextFor(r));
       return `<div class="loot-card is-${key}" title="${esc(name)} · Total ${esc(fmtLootPrice(bestTotal, r?.currency))}">
         <div class="loot-card-head">
           ${iconHtml}
           <div class="loot-card-name">${esc(name)}</div>
           <span class="loot-verdict is-${verdict.cls}">${verdict.label}</span>
         </div>
+        ${needCtxHtml ? `<div class="loot-card-need">${needCtxHtml}</div>` : ""}
         <div class="loot-card-pps num">${bestPps != null ? esc(fmtLootPrice(bestPps, r?.currency)) : "—"}<span class="loot-card-unit">/slot</span></div>
         <div class="loot-card-meta">
           <span class="loot-card-slots num">${slots}s</span>
@@ -2238,152 +2376,17 @@ function bindTargetDetailEvents(root, sel) {
   });
 }
 
-function classifyComingUp(c) {
-  if (c?.kind === "key") return "key";
-  const distNum = c?.distance != null && Number.isFinite(Number(c.distance)) ? Number(c.distance) : null;
-  if (distNum != null && distNum <= 1) return "next";
-  if (distNum != null && distNum <= 3) return "soon";
-  return "later";
-}
-
-function groupComingUp(comingUpRaw) {
-  const buckets = new Map(COMING_UP_GROUPS.map(([k]) => [k, []]));
-  for (const c of comingUpRaw) {
-    buckets.get(classifyComingUp(c)).push(c);
-  }
-  return COMING_UP_GROUPS
-    .map(([key, label, desc]) => {
-      const items = buckets.get(key) || [];
-      let effectiveLabel = label;
-      if (key === "later" && items.length > 0) {
-        const allDated = items.every((c) => c?.distance != null && Number.isFinite(Number(c.distance)));
-        effectiveLabel = allDated ? "Later (+4+)" : "Later";
-      }
-      const quests = new Set(items.map((c) => String(c?.quest_id || c?.quest || "")).filter(Boolean));
-      return { key, label: effectiveLabel, desc, items, questCount: quests.size };
-    })
-    .filter((g) => g.items.length > 0);
-}
-
-function renderComingUpChipHtml(c) {
-  const isKey = c?.kind === "key";
-  const distNum = c?.distance != null && Number.isFinite(Number(c.distance)) ? Number(c.distance) : null;
-  const distLabel = distNum != null ? (distNum <= 1 ? "next" : `+${distNum}`) : "";
-  const qty = Number(c?.count) > 1 ? `×${Number(c.count)}` : "";
-  const tipParts = [c?.quest || ""];
-  if (isKey) tipParts.push("Key");
-  if (c?.fir) tipParts.push("FiR");
-  if (distNum != null) tipParts.push(distNum <= 1 ? "Unlocks next / available now" : `Unlocks after ${distNum} quest steps`);
-  if (c?.craft?.station) tipParts.push(`Craftable: ${c.craft.station} Lv.${c.craft.level ?? "?"}`);
-  return `<span class="watch-chip is-coming-up${isKey ? " is-key" : ""}" title="${esc(tipParts.filter(Boolean).join(" · "))}">
-    ${renderItemIcon(c?.icon)}
-    <span class="watch-name">${esc(c?.name || c?.item || "")}</span>
-    ${qty ? `<span class="watch-qty num">${esc(qty)}</span>` : ""}
-    ${c?.quest ? `<span class="watch-quests">${esc(c.quest)}</span>` : ""}
-    ${distLabel ? `<span class="watch-dist">${esc(distLabel)}</span>` : ""}
-  </span>`;
-}
-
-function renderComingUpSectionHtml(comingUpRaw) {
-  const groups = groupComingUp(comingUpRaw);
-  const allOpen = groups.length > 0 && groups.every((g) => comingUpGroupOpen.has(g.key));
-  const openGroups = groups.filter((g) => comingUpGroupOpen.has(g.key));
-  const headSub = comingUpRaw.length
-    ? `<span class="num">${comingUpRaw.length}</span> · future quests &amp; keys`
-    : `<span class="num">0</span>`;
-  const toggleAllBtn = groups.length > 1
-    ? `<button type="button" class="watch-expand-all-btn" data-watch-toggle-all="${allOpen ? "collapse" : "expand"}">${allOpen ? "Collapse all" : "Expand all"}</button>`
-    : "";
-  if (!comingUpRaw.length) {
-    return `<div class="watch-tier-head">
-        <span class="watch-tier-label">Coming Up</span>
-        <span class="watch-tier-sub">${headSub}</span>
-      </div>
-      <div class="empty-msg" style="padding:4px 0">No upcoming quest items or keys right now.</div>`;
-  }
-  const summaryHtml = `<div class="watch-group-bar" role="group" aria-label="Coming up groups">${groups.map((g) => {
-    const isOpen = comingUpGroupOpen.has(g.key);
-    const questText = g.questCount ? ` across ${g.questCount} ${g.questCount === 1 ? "quest" : "quests"}` : "";
-    const tip = `${g.desc} — ${g.items.length} ${g.items.length === 1 ? "entry" : "entries"}${questText}. Click to ${isOpen ? "collapse" : "expand"}.`;
-    return `<button type="button" class="watch-group-btn${g.key === "key" ? " is-key" : ""}${isOpen ? " on" : ""}" data-watch-group="${esc(g.key)}" aria-expanded="${isOpen ? "true" : "false"}"${isOpen ? ` aria-controls="watch-coming-body"` : ""} title="${esc(tip)}">
-      <span class="watch-group-caret" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
-      <span class="watch-group-label">${esc(g.label)}</span>
-      <span class="watch-group-count num">${g.items.length}</span>
-    </button>`;
-  }).join("")}</div>`;
-  const bodyHtml = openGroups.length
-    ? `<div id="watch-coming-body" class="watch-coming-body">${openGroups.map((g) => {
-        const subMeta = g.questCount
-          ? `${g.items.length} ${g.items.length === 1 ? "entry" : "entries"} · ${g.questCount} ${g.questCount === 1 ? "quest" : "quests"}`
-          : `${g.items.length} ${g.items.length === 1 ? "entry" : "entries"}`;
-        return `<div class="watch-group-section${g.key === "key" ? " is-key" : ""}">
-          <div class="watch-group-section-head">
-            <span class="watch-group-section-title">${esc(g.label)}</span>
-            <span class="watch-group-section-meta num">${esc(subMeta)}</span>
-          </div>
-          <div class="watch-strip-items">${g.items.map(renderComingUpChipHtml).join("")}</div>
-        </div>`;
-      }).join("")}</div>`
-    : "";
-  return `<div class="watch-tier-head">
-      <div class="watch-tier-title-wrap">
-        <span class="watch-tier-label">Coming Up</span>
-        <span class="watch-tier-sub">${headSub}</span>
-      </div>
-      ${toggleAllBtn}
-    </div>
-    ${summaryHtml}
-    ${bodyHtml}`;
-}
-
-function bindComingUpEvents(container, comingUpRaw) {
-  if (!container) return;
-  container.querySelectorAll("[data-watch-group]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.dataset.watchGroup;
-      if (comingUpGroupOpen.has(key)) comingUpGroupOpen.delete(key);
-      else comingUpGroupOpen.add(key);
-      container.innerHTML = renderComingUpSectionHtml(comingUpRaw);
-      bindComingUpEvents(container, comingUpRaw);
-    });
-  });
-  const toggleAll = container.querySelector("[data-watch-toggle-all]");
-  if (toggleAll) {
-    toggleAll.addEventListener("click", () => {
-      if (toggleAll.dataset.watchToggleAll === "expand") {
-        for (const g of groupComingUp(comingUpRaw)) comingUpGroupOpen.add(g.key);
-      } else {
-        comingUpGroupOpen.clear();
-      }
-      container.innerHTML = renderComingUpSectionHtml(comingUpRaw);
-      bindComingUpEvents(container, comingUpRaw);
-    });
-  }
-}
-
 function renderItems() {
   const root = $("#items-body");
   if (!root || !S) return;
-  // v2.19 layout: Needed Now first (promoted, source-tagged), Coming Up
-  // as an expandable drawer under it, then ONE unified loot table. The
-  // old in-page Check Item panel is gone — the navbar input is the only
-  // item check (its verdict renders in the top bar).
-  const neededNow = computeNeededNowItems();
-  const srcLabels = { quest: "Quest", target: "Target" };
-  const neededHtml = neededNow.length
-    ? `<div class="watch-strip-items">${neededNow.map((w) => {
-        return `<span class="watch-chip" title="${esc(w.detail || "")}">
-          ${renderItemIcon(w.icon)}
-          <span class="watch-name">${esc(w.name)}</span>
-          <span class="watch-qty num">×${w.count}</span>
-          ${w.fir ? `<span class="watch-fir">FIR</span>` : ""}
-          <span class="watch-src is-${esc(w.source)}">${esc(srcLabels[w.source] || w.source)}</span>
-          ${w.detail ? `<span class="watch-quests">${esc(w.detail)}</span>` : ""}
-        </span>`;
-      }).join("")}</div>`
-    : `<div class="empty-msg" style="padding:4px 0">Nothing needed right now — no active quest FiR items or target barter items.</div>`;
-
-  const comingUpRaw = Array.isArray(S?.coming_up) ? S.coming_up : [];
+  // v2.23 layout: the loot panel is the whole page. No Watch For
+  // section — the need sets live in the filter bar as toggles
+  // (Needed now / Coming up, counts from the same derivations the
+  // old section rendered) and the list below is the page's only
+  // scroll region. Row/card need context appears while a need
+  // filter is active (see lootNeedContextFor).
+  const neededNowCount = computeNeededNowItems().length;
+  const comingUpCount = (Array.isArray(S?.coming_up) ? S.coming_up : []).length;
 
   const loot = S?.loot && typeof S.loot === "object" ? S.loot : null;
   const fleaOn = effectiveFlea(loot);
@@ -2393,6 +2396,13 @@ function renderItems() {
   const unifiedRows = filterLootRowsByName(loot?.unified);
   const groupCounts = (loot && typeof loot.group_counts === "object" && loot.group_counts) || {};
   const groupTotal = Object.values(groupCounts).reduce((a, b) => a + (Number(b) || 0), 0);
+  const needChipsHtml = [
+    ["now", "Needed now", neededNowCount, "Only items needed right now: FiR items for active quests and items for your closest target barters."],
+    ["up", "Coming up", comingUpCount, "Only items needed by future quests and upcoming keys."],
+  ].map(([key, label, n, tip]) => {
+    const isOn = lootNeedSets.has(key);
+    return `<button type="button" class="loot-chip need-chip${isOn ? " on" : ""}" data-need-set="${key}" aria-pressed="${isOn ? "true" : "false"}" title="${esc(tip)}">${esc(label)} <span class="num">${n}</span></button>`;
+  }).join("");
   const chipsHtml = LOOT_GROUP_LABELS.map(([code, label]) => {
     const n = code === "all" ? groupTotal : (Number(groupCounts[code]) || 0);
     const count = n ? ` <span class="num">${n}</span>` : "";
@@ -2406,28 +2416,6 @@ function renderItems() {
       : "";
 
   root.innerHTML = `<div class="items-stack">
-    <div class="panel items-panel items-watch-panel${itemsWatchOpen ? "" : " is-collapsed"}">
-      <div class="items-panel-head">
-        <h2>Watch For</h2>
-        <span class="items-head-right">
-          <span class="items-panel-sub"><span class="num">${neededNow.length}</span> needed now · <span class="num">${comingUpRaw.length}</span> coming up</span>
-          <button type="button" class="section-toggle-btn" data-watch-toggle aria-expanded="${itemsWatchOpen ? "true" : "false"}">${itemsWatchOpen ? "Collapse ▾" : "Expand ▸"}</button>
-        </span>
-      </div>
-      ${itemsWatchOpen ? `<div class="items-watch-body">
-        <div class="watch-tier">
-          <div class="watch-tier-head">
-            <span class="watch-tier-label${neededNow.length ? " is-needed" : ""}">Needed Now</span>
-            <span class="watch-tier-sub${neededNow.length ? " is-needed" : ""}"><span class="num">${neededNow.length}</span></span>
-          </div>
-          ${neededHtml}
-        </div>
-        <div id="watch-coming-up" class="watch-tier">
-          ${renderComingUpSectionHtml(comingUpRaw)}
-        </div>
-      </div>` : ""}
-    </div>
-
     <div class="panel items-panel items-loot-panel">
       <div class="items-panel-head">
         <h2>Loot — keep or sell</h2>
@@ -2439,7 +2427,7 @@ function renderItems() {
         </div>
       </div>
       <div class="loot-filter-bar">
-        <div class="loot-chips" role="group" aria-label="Loot categories">${chipsHtml}</div>
+        <div class="loot-chips" role="group" aria-label="Loot categories">${needChipsHtml}${chipsHtml}</div>
         <div class="loot-bar-right">
           ${!fleaOn ? `<button type="button" class="loot-chip${showPreFleaEst ? " on" : ""}" data-est-toggle aria-pressed="${showPreFleaEst ? "true" : "false"}" title="Show a muted pre-opening flea estimate column. Off by default; never displaces live trader value.">Pre-flea est.</button>` : ""}
           <div class="loot-view-toggle" role="group" aria-label="Loot view mode">
@@ -2454,15 +2442,23 @@ function renderItems() {
     </div>
   </div>`;
 
-  bindComingUpEvents(root.querySelector("#watch-coming-up"), comingUpRaw);
-  const watchToggleBtn = root.querySelector("[data-watch-toggle]");
-  if (watchToggleBtn) {
-    watchToggleBtn.addEventListener("click", () => {
-      itemsWatchOpen = !itemsWatchOpen;
-      persistCollapsePrefs();
-      renderItems();
+  root.querySelectorAll("[data-need-set]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.needSet;
+      if (lootNeedSets.has(key)) lootNeedSets.delete(key);
+      else lootNeedSets.add(key);
+      // Refetch either way: activating a set pulls the full priced
+      // list (see lootApiUrl), deactivating the last one returns to
+      // the standard top-200.
+      try {
+        await fetchFilteredLoot();
+        showError("");
+      } catch (err) {
+        showError(`Loot filter failed: ${err.message}`);
+      }
+      render();
     });
-  }
+  });
   root.querySelectorAll("[data-loot-group]").forEach((btn) => {
     btn.addEventListener("click", () => toggleLootGroup(btn.dataset.lootGroup));
   });
@@ -4660,12 +4656,9 @@ function applySettingsFromSnapshot(snap) {
       mapShowExtracts = snap.settings.maps_extracts_default;
     }
   }
-  // v2.22: same apply-once discipline for the collapse prefs.
+  // v2.22: same apply-once discipline for the BRING collapse pref.
   if (!collapsePrefsApplied) {
     collapsePrefsApplied = true;
-    if (typeof snap.settings.items_watch_open === "boolean") {
-      itemsWatchOpen = snap.settings.items_watch_open;
-    }
     if (typeof snap.settings.maps_bring_open === "boolean") {
       mapsBringOpen = snap.settings.maps_bring_open;
     }
@@ -4678,7 +4671,6 @@ async function persistCollapsePrefs() {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        items_watch_open: itemsWatchOpen,
         maps_bring_open: mapsBringOpen,
       }),
     });
@@ -6472,7 +6464,7 @@ $("#refresh").addEventListener("click", async () => {
       captureStatus = S.capture;
     }
     applySettingsFromSnapshot(S);
-    if (lootGroups.size > 0) {
+    if (lootGroups.size > 0 || lootNeedSets.size > 0) {
       try { await fetchFilteredLoot(); } catch { /* keep snapshot loot */ }
     }
     showError("");

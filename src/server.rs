@@ -320,19 +320,12 @@ fn save_maps_quests_default(
     save_maps_bool_default(config_path, cfg, "maps_quests_default", enabled)
 }
 
-// v2.22: section collapse prefs persist through the same settings store
-// — the Items Watch For section (open by default) and the Maps BRING
-// strip (summary by default). Same key-parameterized core as the Maps
-// layer prefs above; the pages own the toggles, Settings never shows
-// them.
-fn read_items_watch_open(config_path: &Path) -> bool {
-    read_maps_bool_default(config_path, "items_watch_open", true)
-}
-
-fn save_items_watch_open(config_path: &Path, cfg: &Config, enabled: bool) -> Result<(), String> {
-    save_maps_bool_default(config_path, cfg, "items_watch_open", enabled)
-}
-
+// v2.22: the Maps BRING strip collapse pref persists through the
+// same settings store (summary by default). Same key-parameterized
+// core as the Maps layer prefs above; the page owns the toggle,
+// Settings never shows it. (The Items Watch For key added alongside
+// it in v2.22 was retired in v2.23 with the section itself; a value
+// already sitting in config.json is simply ignored.)
 fn read_maps_bring_open(config_path: &Path) -> bool {
     read_maps_bool_default(config_path, "maps_bring_open", false)
 }
@@ -347,7 +340,6 @@ fn build_settings_json(cfg: &Config, runtime: &LogsRuntime, capture: &CaptureCon
         "capture_enabled": capture.status().enabled,
         "maps_extracts_default": read_maps_extracts_default(&runtime.config_path),
         "maps_quests_default": read_maps_quests_default(&runtime.config_path),
-        "items_watch_open": read_items_watch_open(&runtime.config_path),
         "maps_bring_open": read_maps_bring_open(&runtime.config_path),
         "port": cfg.port,
     })
@@ -903,7 +895,13 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
             (Method::Get, "/api/loot") => {
                 let limit = query_param(&raw_url, "limit")
                     .and_then(|s| s.parse::<usize>().ok())
-                    .map(|n| n.clamp(1, 500))
+                    // v2.23: the cap is generous because the Items
+                    // need filters ask for the full priced list — a
+                    // needed item must never be trimmed by the price
+                    // ranking. The rankings are computed in full
+                    // either way; the cap only trims the response,
+                    // and the dataset itself bounds the row count.
+                    .map(|n| n.clamp(1, 10_000))
                     .unwrap_or(100);
                 let snap = current_snapshot(&cfg);
                 let events = state::load_events(&cfg.data_dir);
@@ -1046,17 +1044,6 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                             continue;
                         }
                     };
-                    let watch_open_opt = match obj.get("items_watch_open") {
-                        None => None,
-                        Some(Value::Bool(b)) => Some(*b),
-                        Some(_) => {
-                            let _ = req.respond(json_response(
-                                400,
-                                &json!({ "error": "items_watch_open must be a boolean" }),
-                            ));
-                            continue;
-                        }
-                    };
                     let bring_open_opt = match obj.get("maps_bring_open") {
                         None => None,
                         Some(Value::Bool(b)) => Some(*b),
@@ -1092,19 +1079,6 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                         let save_res = {
                             let _cfg_guard = runtime.config_lock.lock();
                             save_maps_quests_default(&runtime.config_path, &cfg, enabled)
-                        };
-                        if let Err(e) = save_res {
-                            let _ = req.respond(json_response(
-                                500,
-                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
-                            ));
-                            continue;
-                        }
-                    }
-                    if let Some(enabled) = watch_open_opt {
-                        let save_res = {
-                            let _cfg_guard = runtime.config_lock.lock();
-                            save_items_watch_open(&runtime.config_path, &cfg, enabled)
                         };
                         if let Err(e) = save_res {
                             let _ = req.respond(json_response(
@@ -1301,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn v222_collapse_prefs_persist_with_their_defaults() {
+    fn v223_bring_collapse_pref_persists_with_default() {
         let cfg_path = temp_config_path("collapse");
         let dir = cfg_path.parent().unwrap().to_path_buf();
         let cfg = Config {
@@ -1311,27 +1285,22 @@ mod tests {
             utc_offset_minutes: Some(-300),
         };
 
-        // Defaults before anything is stored: Watch For open, BRING shut.
-        assert!(read_items_watch_open(&cfg_path));
+        // Default before anything is stored: BRING shut (summary line).
         assert!(!read_maps_bring_open(&cfg_path));
 
-        save_items_watch_open(&cfg_path, &cfg, false).unwrap();
         save_maps_bring_open(&cfg_path, &cfg, true).unwrap();
-        assert!(!read_items_watch_open(&cfg_path));
         assert!(read_maps_bring_open(&cfg_path));
 
-        // Saving one key preserves the other and the seed fields.
-        save_items_watch_open(&cfg_path, &cfg, true).unwrap();
+        // Saving the key preserves the seed fields, and the retired
+        // v2.22 items_watch_open key is never written back.
+        save_maps_bring_open(&cfg_path, &cfg, false).unwrap();
         let saved: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
         assert_eq!(saved.get("port").and_then(|v| v.as_u64()), Some(47812));
         assert_eq!(
-            saved.get("items_watch_open").and_then(|v| v.as_bool()),
-            Some(true)
-        );
-        assert_eq!(
             saved.get("maps_bring_open").and_then(|v| v.as_bool()),
-            Some(true)
+            Some(false)
         );
+        assert!(saved.get("items_watch_open").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4701,6 +4701,49 @@ th {
 .loot-verdict.is-sell { color: var(--muted); }
 .loot-delta-up { color: var(--green, #7bc47f); }
 .loot-est { color: var(--faint); }
+
+/* v2.23: need-set filter chips + per-row need context. The chips sit
+   with the category chips but read as personal filters (amber,
+   dashed until active). The context line rides under the item name
+   in table rows and under the head in grid cards, only while a need
+   filter is active. */
+.loot-chip.need-chip {
+  color: var(--amber);
+  border-style: dashed;
+}
+.loot-chip.need-chip.on {
+  color: var(--text);
+  border-style: solid;
+}
+.loot-item-main {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.loot-need-ctx {
+  display: block;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.loot-card-need {
+  margin-top: 4px;
+}
+.loot-card-need .loot-need-ctx {
+  white-space: normal;
+}
+.loot-need-fir {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
 .watch-fir {
   font-size: 9.5px;
   font-weight: 700;
@@ -5547,10 +5590,13 @@ th {
 }
 .hideout-stepper button:disabled:hover { background: transparent; }
 
-/* ---------- v2.22: full-viewport Items & Maps, collapsible sections ----------
+/* ---------- v2.22: full-viewport Items & Maps ----------
    Items and Maps pin the shell to the viewport (body.view-fill, set by
    renderTopBar) and scroll internally, so the loot list and the map get
-   every pixel the chrome doesn't need. Other views keep the page flow. */
+   every pixel the chrome doesn't need. Other views keep the page flow.
+   (v2.23: Items' collapsible Watch For section is deleted — the loot
+   list is the Items page's only scroll region now. The Maps BRING
+   collapse below is unchanged.) */
 body.view-fill {
   overflow: hidden;
 }
@@ -5595,7 +5641,9 @@ body.view-fill .view.on {
   flex-wrap: wrap;
 }
 
-/* Items: Watch For is a fixed-height guest, Loot takes the rest */
+/* Items: the loot panel is the whole page (v2.23 — the Watch For
+   section and its internal scroll are gone; the list below is the
+   page's only scroll region). */
 #items-body {
   display: flex;
   flex-direction: column;
@@ -5612,23 +5660,6 @@ body.view-fill .items-stack {
   flex: 1 1 auto;
   min-height: 0;
 }
-body.view-fill .items-watch-panel {
-  flex: 0 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-body.view-fill .items-watch-panel .items-panel-head {
-  flex: 0 0 auto;
-}
-body.view-fill .items-watch-body {
-  min-height: 0;
-  overflow-y: auto;
-  max-height: 44vh;
-}
-.items-watch-panel.is-collapsed .items-panel-head {
-  margin-bottom: 0;
-}
 body.view-fill .items-loot-panel {
   flex: 1 1 auto;
   min-height: 0;
@@ -5641,6 +5672,14 @@ body.view-fill #loot-unified-content {
   overflow: auto;
 }
 body.view-fill .loot-table-wrap {
+  max-height: none;
+  overflow: visible;
+}
+/* v2.23: the grid's tier wrap kept its own 480px cap + scrollbar in
+   fill mode — the nested scroll region behind the v2.22 grid
+   clipping. Lift it like the table wrap so #loot-unified-content
+   is the page's only scroller in both views. */
+body.view-fill .loot-tier-wrap {
   max-height: none;
   overflow: visible;
 }
