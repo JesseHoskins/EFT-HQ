@@ -158,8 +158,15 @@ def main():
                         })
             qitem_id = o.get("questItem")
             if isinstance(qitem_id, str) and qitem_id:
-                q_label = items_en.get(qitem_id) or item_name(qitem_id) or (desc[:80] if desc else qitem_id)
-                if (qitem_id, otype) not in seen_qi:
+                # Quest-item ids have no name table in the upstream datasets
+                # (they are not regular items). NEVER fall back to the
+                # objective description as the "name" — that leaked raw
+                # objective text into the app's Bring line (e.g. "Quest
+                # item: Locate and obtain the lab journal on Factory").
+                # Only emit the entry when a real item name resolves;
+                # curated override layers may still supply named entries.
+                q_label = items_en.get(qitem_id) or item_name(qitem_id)
+                if q_label and (qitem_id, otype) not in seen_qi:
                     seen_qi.add((qitem_id, otype))
                     quest_items.append({
                         "item": qitem_id,
@@ -167,6 +174,43 @@ def main():
                         "count": cnt,
                         "kind": otype or "questItem",
                     })
+            if otype == "shoot":
+                # Weapon requirements live in `usingWeapon`, NOT in
+                # items/item — build_quest previously dropped them, so a
+                # quest like One-Way Ticket (Steyr AUG) showed no kit
+                # requirement anywhere. A short variant list with a shared
+                # name family is a specific weapon ("Steyr AUG A1/A3/..."
+                # -> "Steyr AUG"); a long diverse list is a weapon CLASS
+                # (any bolt-action, any grenade) which the objective text
+                # already describes — skip those.
+                uw = [x for x in (o.get("usingWeapon") or []) if isinstance(x, str)]
+                if uw:
+                    wnames = [item_name(x) for x in uw]
+                    wnames = [n for n in wnames if n]
+                    fam = None
+                    if len(wnames) == 1:
+                        fam = wnames[0]
+                    elif wnames:
+                        pref = []
+                        for col in zip(*(n.split() for n in wnames)):
+                            if len(set(col)) == 1:
+                                pref.append(col[0])
+                            else:
+                                break
+                        if len(pref) >= 2:
+                            fam = " ".join(pref)
+                    if fam:
+                        wkey = (uw[0], "weapon", False, optional)
+                        if wkey not in seen_req:
+                            seen_req.add(wkey)
+                            required_items.append({
+                                "item": uw[0],
+                                "name": fam,
+                                "count": 1,
+                                "fir": False,
+                                "kind": "weapon",
+                                "optional": optional,
+                            })
             if otype in ("findItem", "giveItem") and names:
                 line = f"{'Find' if otype == 'findItem' else 'Hand over'} {' or '.join(names)} x{cnt}"
                 if fir:

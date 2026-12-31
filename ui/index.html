@@ -85,47 +85,43 @@
     </section>
 
     <section id="view-maps" class="view" aria-label="Quest maps">
-      <div class="dispatch-grid maps-grid">
-        <aside class="rail-col maps-rail-col" aria-label="Maps list and filters">
-          <div class="panel rail-panel maps-selector-panel">
-            <div class="rail-head">
-              <span>Maps</span>
-              <span class="rail-head-sub">Pins · Text-only</span>
+      <div class="maps-layout">
+        <div class="panel maps-toolbar-panel">
+          <div id="maps-switcher" class="maps-switcher" aria-label="Choose a map"></div>
+          <div class="maps-toolbar-row">
+            <div id="maps-filters" class="maps-filters-bar" aria-label="Map filters"></div>
+            <div class="maps-controls" role="group" aria-label="Map zoom controls">
+              <button type="button" id="map-zoom-out" class="map-ctrl-btn" title="Zoom out" aria-label="Zoom out">−</button>
+              <span id="map-zoom-readout" class="map-zoom-readout num">100%</span>
+              <button type="button" id="map-zoom-in" class="map-ctrl-btn" title="Zoom in" aria-label="Zoom in">+</button>
+              <button type="button" id="map-zoom-reset" class="map-ctrl-btn map-ctrl-reset" title="Reset view">Reset</button>
             </div>
-            <div id="maps-selector" class="map-list"></div>
           </div>
-          <div id="maps-filters" class="panel maps-filters-panel" aria-label="Map filters"></div>
-        </aside>
+        </div>
 
-        <section class="stage-col maps-stage-col" aria-label="Interactive map">
-          <div class="maps-workspace">
-            <div id="maps-canvas-panel" class="panel maps-canvas-panel">
-              <div class="maps-stage-head" id="maps-stage-head">
-                <div class="maps-stage-title">
-                  <h1 id="maps-title">Woods</h1>
-                  <span id="maps-meta" class="maps-meta num"></span>
-                </div>
-                <div class="maps-controls" role="group" aria-label="Map zoom controls">
-                  <button type="button" id="map-zoom-out" class="map-ctrl-btn" title="Zoom out" aria-label="Zoom out">−</button>
-                  <span id="map-zoom-readout" class="map-zoom-readout num">100%</span>
-                  <button type="button" id="map-zoom-in" class="map-ctrl-btn" title="Zoom in" aria-label="Zoom in">+</button>
-                  <button type="button" id="map-zoom-reset" class="map-ctrl-btn map-ctrl-reset" title="Reset view">Reset</button>
-                </div>
-              </div>
-              <div id="map-viewport" class="map-viewport" tabindex="-1">
-                <div id="map-stage" class="map-stage">
-                  <img id="map-base-img" class="map-base-img hidden" alt="" draggable="false">
-                  <div id="map-labels-layer" class="map-labels-layer" aria-hidden="true"></div>
-                  <div id="map-markers-layer" class="map-markers-layer"></div>
-                </div>
-                <div id="map-empty-state" class="map-empty-state hidden"></div>
-                <div id="map-tooltip" class="map-tooltip hidden" role="tooltip"></div>
+        <div id="maps-pack"></div>
+
+        <div class="maps-workspace">
+          <div id="maps-canvas-panel" class="panel maps-canvas-panel">
+            <div class="maps-stage-head" id="maps-stage-head">
+              <div class="maps-stage-title">
+                <h1 id="maps-title">Woods</h1>
+                <span id="maps-meta" class="maps-meta num"></span>
               </div>
             </div>
-
-            <aside id="maps-legend-panel" class="panel maps-legend-panel" aria-label="Map legend"></aside>
+            <div id="map-viewport" class="map-viewport" tabindex="-1">
+              <div id="map-stage" class="map-stage">
+                <img id="map-base-img" class="map-base-img hidden" alt="" draggable="false">
+                <div id="map-labels-layer" class="map-labels-layer" aria-hidden="true"></div>
+                <div id="map-markers-layer" class="map-markers-layer"></div>
+              </div>
+              <div id="map-empty-state" class="map-empty-state hidden"></div>
+              <div id="map-tooltip" class="map-tooltip hidden" role="tooltip"></div>
+            </div>
           </div>
-        </section>
+
+          <aside id="maps-legend-panel" class="panel maps-legend-panel" aria-label="Map quests by quest"></aside>
+        </div>
       </div>
     </section>
 

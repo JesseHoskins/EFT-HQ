@@ -3206,6 +3206,19 @@ pub fn build_snapshot_full_for_build(
                     .to_string(),
             );
         }
+        // v2.20B: Night Factory is Factory — tarkov.dev models the
+        // night variant as its own map, which split one quest pool
+        // across two near-identical rail rows. Fold it into Factory
+        // (the UI badges the night quests themselves) and dedupe, so a
+        // day+night quest counts once.
+        {
+            let mut seen: HashSet<String> = HashSet::new();
+            mps = mps
+                .into_iter()
+                .map(|mp| if mp == "Night Factory" { "Factory".to_string() } else { mp })
+                .filter(|mp| seen.insert(mp.clone()))
+                .collect();
+        }
         for mp in mps {
             let entry = map_acc.entry(mp).or_insert(MapAcc {
                 runnable: 0,
@@ -3236,6 +3249,7 @@ pub fn build_snapshot_full_for_build(
             r.get("map").and_then(|v| v.as_str()),
             r.get("start_utc").and_then(|v| v.as_str()),
         ) {
+            let mp = if mp == "Night Factory" { "Factory" } else { mp };
             if let Some(entry) = map_acc.get_mut(mp) {
                 if entry.last_raid_utc.is_none() {
                     entry.last_raid_utc = Some(ts.to_string());
@@ -3519,14 +3533,29 @@ pub fn build_snapshot_full_for_build(
         }
         let mut fir_out: Vec<Value> = Vec::new();
         let mut items_out: Vec<Value> = Vec::new();
+        let mut kit_out: Vec<Value> = Vec::new();
         let mut seen_fir: HashMap<String, usize> = HashMap::new();
         let mut seen_it: HashMap<String, usize> = HashMap::new();
+        let mut seen_kit: HashSet<String> = HashSet::new();
         if !qm.required_items.is_empty() {
             for ri in &qm.required_items {
                 if CURRENCY_IDS.contains(&ri.item.as_str()) {
                     continue;
                 }
                 let icon = meta.item_icon(&ri.item).or_else(|| meta.item_icon_by_name(&ri.name));
+                if ri.kind == "weapon" {
+                    // v2.20B: required weapons (shoot objectives' usingWeapon,
+                    // extracted by fetch_meta) are KIT, not pack items.
+                    if seen_kit.insert(ri.item.clone()) {
+                        kit_out.push(json!({
+                            "item": ri.item,
+                            "name": ri.name,
+                            "count": ri.count.max(1),
+                            "icon": icon,
+                        }));
+                    }
+                    continue;
+                }
                 if ri.fir {
                     if let Some(&idx) = seen_fir.get(&ri.item) {
                         let cur = fir_out[idx].get("count").and_then(|v| v.as_i64()).unwrap_or(1);
@@ -3597,6 +3626,7 @@ pub fn build_snapshot_full_for_build(
             "keys": keys_out,
             "fir_items": fir_out,
             "items": items_out,
+            "kit": kit_out,
             "quest_items": qitems_out,
         })
     };
@@ -7337,6 +7367,49 @@ mod tests {
         assert_eq!(active_q["bring"]["keys"][0]["name"], "Active Key");
         assert_eq!(active_q["bring"]["fir_items"][0]["name"], "Active FiR");
         assert_eq!(active_q["bring"]["quest_items"][0]["name"], "Bronze Pocket Watch");
+    }
+
+    #[test]
+    fn v220b_bring_kit_bucket_and_night_factory_fold() {
+        let dir = TestDir::new("v220b-bring-kit");
+        let meta_json = json!({
+            "version": 3,
+            "quests": {
+                "200000000000000000000001": {
+                    "name": "Night Shift Op",
+                    "trader": "Skier",
+                    "map": "Night Factory",
+                    "maps": ["Factory", "Night Factory"],
+                    "requires": [],
+                    "required_items": [
+                        {"item": "dddd00000000000000000001", "name": "Steyr AUG", "count": 1, "fir": false, "kind": "weapon", "optional": false},
+                        {"item": "dddd00000000000000000002", "name": "Toolset", "count": 1, "fir": false, "kind": "plantItem", "optional": false}
+                    ]
+                }
+            },
+            "items": {
+                "dddd00000000000000000001": "Steyr AUG A1 5.56x45 assault rifle",
+                "dddd00000000000000000002": "Toolset"
+            }
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let mut manual = Manual::default();
+        manual.quests.insert(
+            "200000000000000000000001".into(),
+            ManualQuest { state: Some("active".into()), ..Default::default() },
+        );
+        let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+        let q = snap["quests"].as_array().unwrap().iter().find(|q| q["name"] == "Night Shift Op").unwrap();
+        // Weapon requirement lands in kit, never in pack items.
+        assert_eq!(q["bring"]["kit"][0]["name"], "Steyr AUG");
+        let item_names: Vec<&str> = q["bring"]["items"].as_array().unwrap().iter().filter_map(|v| v["name"].as_str()).collect();
+        assert_eq!(item_names, vec!["Toolset"]);
+        // Night Factory folds into Factory in the snapshot map summary.
+        let maps = snap["maps"].as_array().unwrap();
+        assert!(maps.iter().all(|m| m["map"] != "Night Factory"), "no separate Night Factory row");
+        let factory = maps.iter().find(|m| m["map"] == "Factory").expect("Factory row exists");
+        assert_eq!(factory["runnable"], 1);
     }
 
     #[test]

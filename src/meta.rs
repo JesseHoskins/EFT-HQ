@@ -1438,6 +1438,7 @@ impl MapsMeta {
         struct LegendGroup {
             trader: String,
             quest_name: String,
+            leverage: Option<f64>,
             anchor_y: f64,
             anchor_x: f64,
             pins: Vec<ZonePin>,
@@ -1448,6 +1449,7 @@ impl MapsMeta {
             quest_name: String,
             trader: String,
             trader_slug: String,
+            leverage: Option<f64>,
             objectives: Vec<String>,
             note: Option<String>,
             multi_map: bool,
@@ -1511,6 +1513,9 @@ impl MapsMeta {
                 traders_set.insert(trader.clone());
             }
             let multi_map = task_opt.map(|t| !t.primary_map).unwrap_or(false);
+            // v2.20B: carry the quest's Dispatch leverage into the map
+            // view so the Maps rail can order and badge by it.
+            let q_leverage = q.get("leverage").and_then(|v| v.as_f64());
 
             // One pin per unique zone coordinate within this quest; co-located objectives
             // merge onto that single pin. Distinct zone pins that share an objective are
@@ -1655,6 +1660,7 @@ impl MapsMeta {
                     legend_groups.push(LegendGroup {
                         trader: trader.clone(),
                         quest_name: q_name.clone(),
+                        leverage: q_leverage,
                         anchor_y,
                         anchor_x,
                         pins: gpins,
@@ -1691,6 +1697,7 @@ impl MapsMeta {
                     quest_name: q_name,
                     trader,
                     trader_slug,
+                    leverage: q_leverage,
                     objectives: obj_texts,
                     note,
                     multi_map,
@@ -1698,10 +1705,18 @@ impl MapsMeta {
             }
         }
 
+        // v2.20B: leverage first (the Maps rail reads in Dispatch
+        // priority order); absent leverage degrades to the historical
+        // trader/name order so unleveraged fixtures are unchanged.
         legend_groups.sort_by(|a, b| {
-            a.trader
-                .to_ascii_lowercase()
-                .cmp(&b.trader.to_ascii_lowercase())
+            b.leverage
+                .unwrap_or(0.0)
+                .total_cmp(&a.leverage.unwrap_or(0.0))
+                .then_with(|| {
+                    a.trader
+                        .to_ascii_lowercase()
+                        .cmp(&b.trader.to_ascii_lowercase())
+                })
                 .then_with(|| {
                     a.quest_name
                         .to_ascii_lowercase()
@@ -1712,9 +1727,14 @@ impl MapsMeta {
         });
 
         unpinned.sort_by(|a, b| {
-            a.trader
-                .to_ascii_lowercase()
-                .cmp(&b.trader.to_ascii_lowercase())
+            b.leverage
+                .unwrap_or(0.0)
+                .total_cmp(&a.leverage.unwrap_or(0.0))
+                .then_with(|| {
+                    a.trader
+                        .to_ascii_lowercase()
+                        .cmp(&b.trader.to_ascii_lowercase())
+                })
                 .then_with(|| {
                     a.quest_name
                         .to_ascii_lowercase()
@@ -1772,6 +1792,7 @@ impl MapsMeta {
                     "zone_count": zone_count,
                     "quest_id": p.quest_id,
                     "quest_name": p.quest_name,
+                    "leverage": group.leverage,
                     "trader": p.trader,
                     "trader_slug": p.trader_slug,
                     "zone_id": p.zone_id,
@@ -1794,6 +1815,7 @@ impl MapsMeta {
                 serde_json::json!({
                     "quest_id": u.quest_id,
                     "quest_name": u.quest_name,
+                    "leverage": u.leverage,
                     "trader": u.trader,
                     "trader_slug": u.trader_slug,
                     "reason": "no_zone_data",

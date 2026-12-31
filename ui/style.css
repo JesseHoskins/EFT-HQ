@@ -763,6 +763,120 @@ summary:focus-visible {
   font-size: 11.5px;
   color: var(--muted);
 }
+
+/* v2.20B pack strip: grouped categories with per-chip quest attribution */
+.pack-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.pack-head .pack-label {
+  flex: 0 0 auto;
+  padding-top: 0;
+}
+
+.pack-scope {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pack-group-label {
+  flex: 0 0 64px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  padding-top: 5px;
+}
+
+.pack-quests {
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+
+.pack-chip.kind-items,
+.pack-chip.kind-kit {
+  color: var(--text);
+  border-color: var(--line);
+  background: var(--bg);
+}
+
+.pack-chip.kind-kit {
+  border-color: var(--amber-border, var(--line));
+}
+
+.pack-chip.is-button {
+  font: inherit;
+  text-align: left;
+}
+
+.pack-chip.is-highlighting {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 2px rgba(229, 169, 59, 0.35);
+}
+
+.pack-clear-highlight {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--amber);
+  background: transparent;
+  border: 1px solid var(--amber-border, var(--line));
+  border-radius: 999px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+/* v2.20B Dispatch tags */
+.tie-tag {
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.night-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #aebadd;
+  background: rgba(84, 101, 158, 0.28);
+  border: 1px solid rgba(140, 156, 205, 0.45);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.frict-night {
+  color: #aebadd;
+  font-weight: 600;
+}
+
+.open-map-btn {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--amber);
+  background: transparent;
+  border: 1px solid var(--amber-border, var(--line));
+  border-radius: 999px;
+  padding: 3px 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.open-map-btn:hover {
+  background: var(--amber-soft);
+}
 .watch-list {
   display: flex;
   flex-wrap: wrap;
@@ -2290,30 +2404,94 @@ th {
 }
 
 /* ---------- Maps View (Interactive quest & extract map) ---------- */
-.maps-grid {
-  grid-template-columns: minmax(218px, 248px) minmax(0, 1fr);
-}
-
-.maps-rail-col {
-  gap: 12px;
-}
-
-.maps-selector-panel {
-  flex: 0 1 auto;
-}
-
-.maps-filters-panel {
-  padding: 12px 14px;
+/* v2.20B: no permanent left rail — a slim toolbar (switcher pills,
+   layer toggles, trader filter, zoom) over a pack strip, then the
+   canvas at ~70% width beside the quest rail. */
+.maps-layout {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  flex-shrink: 0;
+  padding: 12px 16px 16px;
+  align-items: stretch;
+}
+
+.maps-toolbar-panel {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.maps-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.map-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--map-accent, var(--line));
+  border-radius: 999px;
+  background: var(--surf-2);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.map-pill:hover {
+  border-color: var(--muted);
+}
+
+.map-pill.on {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.map-pill.is-unavailable {
+  cursor: default;
+  color: var(--faint);
+  background: transparent;
+}
+
+.map-pill-name {
+  font-weight: 600;
+}
+
+.map-pill-count {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.maps-toolbar-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.maps-filters-bar {
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  align-items: center;
+  min-width: 0;
+}
+
+.maps-controls {
+  margin-left: auto;
 }
 
 .maps-filter-group {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
 }
 
 .maps-filter-label {
@@ -2326,8 +2504,9 @@ th {
 
 .maps-layer-toggles {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   gap: 5px;
+  flex-wrap: wrap;
 }
 
 .maps-layer-btn {
@@ -2476,7 +2655,7 @@ th {
 
 .maps-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 370px);
+  grid-template-columns: minmax(0, 7fr) minmax(300px, 3fr);
   gap: 12px;
   align-items: start;
 }
@@ -2694,6 +2873,18 @@ th {
 .map-pin.is-possible.is-selected {
   border-style: dashed;
   background: color-mix(in srgb, var(--pin-bg, #5f6672) 38%, #101114);
+}
+
+/* v2.20B: pack-strip key highlight — lit pins pop, the rest recede */
+.map-pin.is-dimmed {
+  opacity: 0.25;
+}
+
+.map-pin.is-highlighted {
+  z-index: 14;
+  border-color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(229, 169, 59, 0.55), 0 2px 8px rgba(0, 0, 0, 0.9);
+  transform: translate(-50%, -50%) scale(1.22);
 }
 
 .map-extract {
@@ -2927,6 +3118,102 @@ th {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* v2.20B: right rail grouped by quest */
+.legend-quest-group {
+  border-bottom: 1px solid var(--line);
+}
+
+.legend-quest-group:last-child {
+  border-bottom: 0;
+}
+
+.legend-quest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px 2px 11px;
+}
+
+.legend-quest-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.legend-quest-chevron {
+  color: var(--faint);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.legend-quest-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.legend-lev-chip {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.legend-lev-chip.is-hl {
+  color: var(--amber);
+}
+
+.legend-pin-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 14px 8px 29px;
+}
+
+.legend-pin-chip {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1.5px solid #e8eaee;
+  background: #77808d;
+  color: #ffffff;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.legend-pin-chip.is-hl {
+  background: var(--amber);
+  color: #191204;
+}
+
+.legend-pin-chip.is-selected {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 2px rgba(229, 169, 59, 0.4);
+}
+
+.legend-quest-group .legend-pin-row {
+  padding-left: 29px;
 }
 
 .legend-pin-top {
@@ -3886,7 +4173,6 @@ th {
   .tb-search { order: 3; flex: 1 1 100%; }
   .tb-search-wrap { flex: 1 1 60%; max-width: 65%; }
   .dispatch-grid { grid-template-columns: 1fr; }
-  .maps-grid { grid-template-columns: 1fr; }
   .rail-col { position: static; max-height: none; }
   .map-viewport { height: clamp(380px, 65vh, 620px); }
   .opp-row { grid-template-columns: minmax(0, 1fr) 68px; gap: 6px 10px; }
@@ -4284,6 +4570,13 @@ th {
 }
 .bring-fir {
   color: var(--muted);
+}
+.bring-item {
+  color: var(--text);
+}
+.bring-kit {
+  color: var(--amber);
+  font-weight: 600;
 }
 
 /* ---------- v2.5: Session Parser Health collapsible rows ---------- */

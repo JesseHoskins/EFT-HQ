@@ -268,6 +268,17 @@ const mapSvgCache = new Map();
 let mapWired = false;
 let mapDragState = null;
 let mapResizeObs = null;
+// v2.20B: Maps layer toggles persist their own state (server config via
+// /api/settings); applied once from the first snapshot that carries them.
+let mapsLayerPrefsApplied = false;
+// v2.20B: pack-strip key highlight on Maps (quest keys whose pins light up).
+const mapHighlightQuestKeys = new Set();
+let mapHighlightLabel = "";
+// v2.20B: right-rail quest groups collapsed by the user.
+const mapCollapsedQuests = new Set();
+// v2.20B: Dispatch "Open on Map" deep link target, resolved once the
+// maps list has loaded.
+let pendingMapName = "";
 const mapViewState = {
   scale: 1,
   minScale: 0.5,
@@ -515,6 +526,18 @@ function questMapNames(q) {
   return list.length ? list : [questMapName(q)];
 }
 
+// v2.20B: Night Factory is Factory. tarkov.dev models the night variant
+// as its own map, which split one quest pool across two near-identical
+// rows. Fold it everywhere a map name is consumed; the night quests
+// themselves stay identifiable via questIsNight().
+function normalizeQuestMapName(name) {
+  return name === "Night Factory" ? "Factory" : name;
+}
+
+function questIsNight(q) {
+  return Array.isArray(q?.maps) && q.maps.includes("Night Factory");
+}
+
 function questMilestone(q) {
   const slug = slugify(q.name);
   if (KAPPA_SLUGS.has(slug)) return "kappa";
@@ -652,7 +675,7 @@ function lastRaidByMap() {
     if (m.last_raid_utc) out.set(m.map, m.last_raid_utc);
   }
   for (const r of S?.raids || []) {
-    const m = r.map || "Any / Unknown";
+    const m = normalizeQuestMapName(r.map || "Any / Unknown");
     if (!r.start_utc) continue;
     const prev = out.get(m);
     if (!prev || r.start_utc > prev) out.set(m, r.start_utc);
@@ -686,7 +709,9 @@ function computeMaps() {
     if (!isLiveQuest(q)) continue;
     // Quarantined unidentified quests are excluded from all map counts/summaries.
     if (isUnidentifiedQuest(q)) continue;
-    for (const m of questMapNames(q)) {
+    // v2.20B: fold Night Factory into Factory (see normalizeQuestMapName);
+    // dedupe after folding so a day+night quest counts once.
+    for (const m of [...new Set(questMapNames(q).map(normalizeQuestMapName))]) {
       if (!byMap.has(m)) {
         byMap.set(m, {
           map: m,
@@ -699,6 +724,7 @@ function computeMaps() {
           firCount: 0,
           markerCount: 0,
           milestoneCount: 0,
+          nightCount: 0,
           last_raid_utc: recency.get(m) || null,
         });
       }
@@ -707,6 +733,7 @@ function computeMaps() {
         entry.blocked.push(q);
       } else {
         entry.runnable.push(q);
+        if (questIsNight(q)) entry.nightCount += 1;
         const u = unlockWeight(q);
         entry.unlock_sum += u;
         if (u > entry.unlock_max) entry.unlock_max = u;
@@ -1609,10 +1636,26 @@ function renderQuestBringLine(q) {
   const questItems = b && Array.isArray(b.quest_items)
     ? b.quest_items.map((f) => ({ name: String(f?.name || f?.item || ""), count: Number(f?.count) > 0 ? Number(f.count) : 1 })).filter((f) => f.name)
     : [];
-  if (!keys.length && !firs.length && !questItems.length) return "";
+  // v2.20B: bring.items (non-FiR required items — Toolsets and other
+  // plant/use items) and bring.kit (required weapons) were derived
+  // server-side but never rendered, so both silently vanished from
+  // every Bring line. They are first-class categories now.
+  const items = b && Array.isArray(b.items)
+    ? b.items.map((f) => ({ name: String(f?.name || f?.item || ""), count: Number(f?.count) > 0 ? Number(f.count) : 1 })).filter((f) => f.name)
+    : [];
+  const kit = b && Array.isArray(b.kit)
+    ? b.kit.map((f) => ({ name: String(f?.name || f?.item || "") })).filter((f) => f.name)
+    : [];
+  if (!keys.length && !firs.length && !questItems.length && !items.length && !kit.length) return "";
   const parts = [];
   if (keys.length) {
     parts.push(`<span class="bring-key">Keys: ${keys.map(esc).join(", ")}</span>`);
+  }
+  if (items.length) {
+    parts.push(`<span class="bring-item">Items: ${items.map((f) => `${esc(f.name)}${f.count > 1 ? ` ×<span class="num">${f.count}</span>` : ""}`).join(", ")}</span>`);
+  }
+  if (kit.length) {
+    parts.push(`<span class="bring-kit">Kit: ${kit.map((f) => esc(f.name)).join(", ")}</span>`);
   }
   if (firs.length) {
     parts.push(`<span class="bring-fir">FiR: ${firs.map((f) => `${esc(f.name)} ×<span class="num">${f.count}</span>`).join(", ")}</span>`);
@@ -3029,6 +3072,9 @@ function renderDispatch() {
     if (m.markerCount > 0) {
       frict.push(`<span class="frict-alert"><span class="num">${m.markerCount}</span> ${m.markerCount === 1 ? "marker" : "markers"}</span>`);
     }
+    if (m.nightCount > 0) {
+      frict.push(`<span class="frict-night" title="Quests with a Night Factory objective, folded into Factory">Night (<span class="num">${m.nightCount}</span>)</span>`);
+    }
     if (m.blocked.length > 0) {
       frict.push(`<span class="faint"><span class="num">${m.blocked.length}</span> blocked</span>`);
     }
@@ -3059,55 +3105,111 @@ function renderDispatch() {
   wireDispatchEvents();
 }
 
-function renderPackStrip(mapEntry) {
-  const qs = mapEntry.runnable;
-  const keyMap = new Map();
-  const markerMap = new Map();
+// v2.20B: ONE pack derivation for Dispatch's BRING strip and the Maps
+// pack strip, fed by the server-side per-quest `bring` object (the same
+// graph the quest cards use) — the two pages can never disagree again.
+// Groups: keys / items (non-FiR required: toolsets, plant & use items) /
+// kit (required weapons) / markers. Every entry carries the quests that
+// need it: attribution is part of the data, not an afterthought.
+function buildPackGroups(mapEntry) {
+  const buckets = { keys: new Map(), items: new Map(), kit: new Map(), markers: new Map() };
   const icons = S?.item_icons || {};
-
-  for (const q of qs) {
-    for (const k of q.keys || []) {
-      const label = String(k);
-      if (!keyMap.has(label)) keyMap.set(label, []);
-      keyMap.get(label).push(questDisplayName(q));
+  const add = (bucket, name, icon, count, q) => {
+    const label = String(name || "").trim();
+    if (!label) return;
+    let e = bucket.get(label);
+    if (!e) {
+      e = { name: label, icon: icon || "", count: 1, quests: [], questKeys: [] };
+      bucket.set(label, e);
     }
-    for (const mk of detectMarkers(q)) {
-      if (!markerMap.has(mk)) markerMap.set(mk, []);
-      markerMap.get(mk).push(questDisplayName(q));
+    if (Number(count) > e.count) e.count = Number(count);
+    if (!e.icon && icon) e.icon = icon;
+    const qn = questDisplayName(q);
+    if (!e.quests.includes(qn)) e.quests.push(qn);
+    if (q?.key && !e.questKeys.includes(q.key)) e.questKeys.push(q.key);
+    if (q?.id && !e.questKeys.includes(q.id)) e.questKeys.push(q.id);
+  };
+  for (const q of mapEntry?.runnable || []) {
+    const b = q.bring && typeof q.bring === "object" ? q.bring : null;
+    const bringKeys = b && Array.isArray(b.keys) ? b.keys : [];
+    if (bringKeys.length) {
+      for (const k of bringKeys) add(buckets.keys, k?.name || k?.item, k?.icon, 1, q);
+    } else {
+      for (const kn of q.keys || []) add(buckets.keys, kn, icons[String(kn)], 1, q);
     }
+    if (b) {
+      for (const it of b.items || []) add(buckets.items, it?.name || it?.item, it?.icon, it?.count, q);
+      for (const kt of b.kit || []) add(buckets.kit, kt?.name || kt?.item, kt?.icon, 1, q);
+    }
+    for (const mk of detectMarkers(q)) add(buckets.markers, mk, icons[mk], 1, q);
   }
+  const order = [
+    ["keys", "Keys"],
+    ["items", "Items"],
+    ["kit", "Kit"],
+    ["markers", "Markers"],
+  ];
+  return order
+    .map(([kind, label]) => ({
+      kind,
+      label,
+      entries: [...buckets[kind].values()].sort((a, b) => a.name.localeCompare(b.name)),
+    }))
+    .filter((g) => g.entries.length);
+}
 
-  const packChips = [];
-  for (const [k] of [...keyMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const pid = `${mapEntry.map}|key|${k}`;
-    const checked = packedItems.has(pid);
-    packChips.push(`<label class="pack-chip kind-key ${checked ? "checked" : ""}">
-      <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
-      ${renderItemIcon(icons[k])}
-      <span class="kind-tag">Key needed:</span>
-      <span>${esc(k)}</span>
-    </label>`);
-  }
-  for (const [mk] of [...markerMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const pid = `${mapEntry.map}|marker|${mk}`;
-    const checked = packedItems.has(pid);
-    packChips.push(`<label class="pack-chip kind-marker ${checked ? "checked" : ""}">
-      <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
-      ${renderItemIcon(icons[mk])}
-      <span class="kind-tag">Marker:</span>
-      <span>${esc(mk)}</span>
-    </label>`);
-  }
+function packQuestsLabel(e) {
+  const names = e.quests || [];
+  if (!names.length) return "";
+  const shown = names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2} more` : "");
+  return `<span class="pack-quests" title="${esc(names.join(", "))}">${esc(shown)}</span>`;
+}
 
-  const packHtml = packChips.length
-    ? packChips.join("")
-    : `<span class="faint">Nothing to bring</span>`;
+// opts.variant "maps": chips are display-only except keys, which toggle
+// pin highlighting for the quests that need them.
+function renderPackStrip(mapEntry, opts = {}) {
+  const groups = buildPackGroups(mapEntry);
+  const isMaps = opts.variant === "maps";
+  const total = groups.reduce((n, g) => n + g.entries.length, 0);
+  const questCount = (mapEntry?.runnable || []).length;
+  const scope = questCount
+    ? `For <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(mapEntry.map)}`
+    : "";
+  const groupHtml = groups.map((g) => {
+    const kindCls = g.kind === "keys" ? "key" : g.kind === "markers" ? "marker" : g.kind;
+    const chips = g.entries.map((e) => {
+      const icon = renderItemIcon(e.icon);
+      const qty = e.count > 1 ? `<span class="qty">×<span class="num">${e.count}</span></span>` : "";
+      const quests = packQuestsLabel(e);
+      if (isMaps) {
+        if (g.kind === "keys") {
+          const active = mapHighlightLabel === e.name && mapHighlightQuestKeys.size > 0;
+          return `<button type="button" class="pack-chip kind-key is-button ${active ? "is-highlighting" : ""}" data-map-pack-key="${esc(e.name)}" data-quest-keys="${esc(e.questKeys.join("|"))}" title="Highlight the pins for ${esc(e.quests.join(", "))}">
+            ${icon}<span>${esc(e.name)}</span>${quests}
+          </button>`;
+        }
+        return `<span class="pack-chip kind-${kindCls}">${icon}<span>${esc(e.name)}</span>${qty}${quests}</span>`;
+      }
+      const pid = `${mapEntry.map}|${kindCls}|${e.name}`;
+      const checked = packedItems.has(pid);
+      return `<label class="pack-chip kind-${kindCls} ${checked ? "checked" : ""}">
+        <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
+        ${icon}<span>${esc(e.name)}</span>${qty}${quests}
+      </label>`;
+    }).join("");
+    return `<div class="pack-row">
+      <div class="pack-group-label">${esc(g.label)}</div>
+      <div class="pack-items">${chips}</div>
+    </div>`;
+  }).join("");
 
   return `<div class="panel pack-strip">
-    <div class="pack-row">
-      <div class="pack-label ${keyMap.size || markerMap.size ? "alert" : ""}">Bring into raid</div>
-      <div class="pack-items">${packHtml}</div>
+    <div class="pack-head">
+      <span class="pack-label ${total ? "alert" : ""}">Bring into raid</span>
+      ${scope ? `<span class="pack-scope">${scope}</span>` : ""}
+      ${isMaps && mapHighlightLabel ? `<button type="button" class="pack-clear-highlight" data-map-pack-clear="1">Pins lit for ${esc(mapHighlightLabel)} — clear</button>` : ""}
     </div>
+    ${total ? groupHtml : `<div class="pack-row"><div class="pack-items"><span class="faint">Nothing to bring</span></div></div>`}
   </div>`;
 }
 
@@ -3138,6 +3240,9 @@ function renderHighLeverageRow(q) {
   const unlocksMeta = u > 0 && !/Opens \d+ quest/i.test(whyText)
     ? `<span class="hl-unlocks-meta">unlocks <span class="num">+${u}</span> ${u === 1 ? "quest" : "quests"}</span>`
     : "";
+  const tieNote = levTieNotes.get(q.key);
+  const tieTag = tieNote ? `<span class="tie-tag" title="Another quest on this map has the same LEV — the engine ranks ties by unlocks, then name">${esc(tieNote)}</span>` : "";
+  const nightTag = questIsNight(q) ? `<span class="night-tag" title="Has a Night Factory objective">Night</span>` : "";
 
   const noteHtml = isEditing
     ? `<form class="note-editor" data-note-form="${esc(q.key)}">
@@ -3159,8 +3264,10 @@ function renderHighLeverageRow(q) {
             <span class="hl-name">${esc(displayName)}</span>
             ${timerTag}
             ${msLabel}
+            ${nightTag}
             ${q.pct != null ? `<span class="hl-pct num">${esc(q.pct)}%</span>` : ""}
             ${unlocksMeta}
+            ${tieTag}
             ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
           </div>
           ${q.trader ? `<div class="hl-trader-name">${esc(q.trader)}</div>` : ""}
@@ -3223,7 +3330,10 @@ function renderOpportunisticRow(q) {
     metaItems.push(`<span class="opp-reason-tag">${esc(reason)}</span>`);
   }
   if (isMs) metaItems.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
+  if (questIsNight(q)) metaItems.push(`<span class="night-tag" title="Has a Night Factory objective">Night</span>`);
   if (u > 0) metaItems.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
+  const tieNote = levTieNotes.get(q.key);
+  if (tieNote) metaItems.push(`<span class="tie-tag" title="Another quest on this map has the same LEV — the engine ranks ties by unlocks, then name">${esc(tieNote)}</span>`);
   if (keys.length) metaItems.push(`<span class="flag-alert"><span class="num">${keys.length}</span> ${keys.length === 1 ? "key needed" : "keys needed"}</span>`);
   if (markers.length) metaItems.push(`<span class="flag-alert"><span class="num">${markers.length}</span> ${markers.length === 1 ? "marker" : "markers"}</span>`);
   if (firs.length) metaItems.push(`<span class="flag-muted"><span class="num">${firs.length}</span> found-in-raid</span>`);
@@ -3231,7 +3341,11 @@ function renderOpportunisticRow(q) {
 
   const traderDot = q.trader ? renderTraderPortrait(q.trader) : "";
 
-  const levBar = hasLeverageScore(q) && q.leverage > 0 ? renderLevBar(q) : "";
+  // v2.20B: Quick Wins show the LEV number only — the progress bar
+  // under it carried no extra information (bar length == the number).
+  const levBar = hasLeverageScore(q) && q.leverage > 0
+    ? `<span class="lev-cell lev-num-only" title="Leverage score"><span class="lev-cell-top"><span class="lev-cell-label">LEV</span><span class="lev-num num">${esc(fmtLeverage(q))}</span></span></span>`
+    : "";
   return `<div class="opp-item ${isMs ? "is-milestone" : ""} ${isPassive ? "is-passive" : ""} ${isExp ? "expanded" : ""}">
     <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
       <div class="opp-left">
@@ -3285,6 +3399,10 @@ function renderBackgroundRow(q) {
   </div>`;
 }
 
+// v2.20B: LEV tie notes for the current brief, keyed by quest key —
+// filled by renderRaidBrief, read by the row renderers.
+let levTieNotes = new Map();
+
 function renderRaidBrief(mapEntry) {
   const runnableNoTurnIn = mapEntry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q));
   const activeRun = runnableNoTurnIn.filter((q) => !isPassiveQuest(q));
@@ -3293,6 +3411,28 @@ function renderRaidBrief(mapEntry) {
   const leverage = sortedActive.slice(0, 3);
   const leverageKeys = new Set(leverage.map((q) => q.key));
   const opportunistic = runnableNoTurnIn.filter((q) => !leverageKeys.has(q.key)).sort(compareOpportunistic);
+  // v2.20B: identical LEV scores made the Top-3 cutoff look arbitrary.
+  // The engine's real order is LEV, then unlocks, then name — when a
+  // displayed quest ties on LEV with another displayed quest, surface
+  // the tiebreak factor that actually ranked it.
+  levTieNotes = new Map();
+  {
+    const byLev = new Map();
+    for (const q of [...leverage, ...opportunistic]) {
+      if (!hasLeverageScore(q)) continue;
+      if (!byLev.has(q.leverage)) byLev.set(q.leverage, []);
+      byLev.get(q.leverage).push(q);
+    }
+    for (const group of byLev.values()) {
+      if (group.length < 2) continue;
+      const unlocksDiffer = new Set(group.map((q) => unlockWeight(q))).size > 1;
+      for (const q of group) {
+        levTieNotes.set(q.key, unlocksDiffer
+          ? `LEV tie · ranked by +${unlockWeight(q)} unlocks`
+          : "LEV tie · ranked A–Z");
+      }
+    }
+  }
   const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const blocked = [...softBlocked, ...hardBlocked];
@@ -3317,6 +3457,7 @@ function renderRaidBrief(mapEntry) {
         ${mapEntry.unlock_sum > 0 ? `<span class="muted">unlocks <span class="num">+${mapEntry.unlock_sum}</span> ${mapEntry.unlock_sum === 1 ? "quest" : "quests"}</span>` : ""}
         ${softBlocked.length ? `<span class="alert"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
         ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
+        <button type="button" class="open-map-btn" data-open-map="${esc(mapEntry.map)}" title="Open this map in the Maps view">Open on Map ↗</button>
       </div>
     </div>
   </div>`;
@@ -3377,6 +3518,12 @@ function wireDispatchEvents() {
       editingNoteKey = null;
       openStateKey = null;
       renderDispatch();
+    });
+  });
+
+  document.querySelectorAll("#raid-brief [data-open-map]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openMapByName(btn.dataset.openMap);
     });
   });
 
@@ -4409,6 +4556,38 @@ function applySettingsFromSnapshot(snap) {
   if (!snap?.settings || typeof snap.settings !== "object") return;
   settingsData = { ...snap.settings };
   settingsLoaded = true;
+  // v2.20B: the Maps layer toggles own their persisted state now (the
+  // Settings-page extracts toggle was removed in v2.20A). Apply the
+  // stored values once per page load; after that the Maps toggles are
+  // the source of truth and write back through persistMapLayerPrefs().
+  if (!mapsLayerPrefsApplied) {
+    mapsLayerPrefsApplied = true;
+    if (typeof snap.settings.maps_quests_default === "boolean") {
+      mapShowQuests = snap.settings.maps_quests_default;
+    }
+    if (typeof snap.settings.maps_extracts_default === "boolean") {
+      mapShowExtracts = snap.settings.maps_extracts_default;
+    }
+  }
+}
+
+async function persistMapLayerPrefs() {
+  try {
+    const data = await fetchSnapshot("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        maps_quests_default: mapShowQuests,
+        maps_extracts_default: mapShowExtracts,
+      }),
+    });
+    if (data && typeof data === "object") {
+      settingsData = { ...settingsData, ...data };
+    }
+  } catch {
+    // Persistence is best-effort; the in-page toggle state still holds
+    // for this session.
+  }
 }
 
 function currentSettings() {
@@ -4702,10 +4881,6 @@ function invalidateMapsCache() {
   if (activeView === "maps") {
     ensureMapsLoaded(true);
   }
-}
-
-function mapTraderColor(trader) {
-  return (TRADER_META[trader] && TRADER_META[trader].color) || "#5f6672";
 }
 
 function mapPinKey(pin) {
@@ -5220,6 +5395,20 @@ async function ensureMapsLoaded(force = false) {
       mapsList = data;
       mapsListLoaded = true;
       const list = Array.isArray(data?.maps) ? data.maps : [];
+      // v2.20B: resolve a pending Dispatch deep link first.
+      if (pendingMapName) {
+        const target = list.find((m) => m.available !== false
+          && String(m.name || "").toLowerCase() === pendingMapName.toLowerCase());
+        pendingMapName = "";
+        if (target) {
+          mapSelectedId = target.id;
+          mapSelectedPinKey = null;
+          mapSelectedZoneIdx = 0;
+          mapSelectedExtractId = null;
+          mapViewState.fitted = false;
+          clearMapHighlight();
+        }
+      }
       const wantedExists = list.some((m) => m.id === mapSelectedId && m.available !== false);
       if (!wantedExists) {
         mapSelectedId = data?.default_map || list.find((m) => m.available !== false)?.id || "woods";
@@ -5268,66 +5457,121 @@ async function ensureMapDataLoaded(mapId, force = false) {
   }
 }
 
-function renderMapsSelector() {
-  const el = $("#maps-selector");
+function selectMap(id) {
+  if (!id || id === mapSelectedId) return;
+  mapSelectedId = id;
+  mapSelectedPinKey = null;
+  mapSelectedZoneIdx = 0;
+  mapSelectedExtractId = null;
+  mapViewState.fitted = false;
+  clearMapHighlight();
+  ensureMapDataLoaded(id);
+}
+
+// v2.20B: Dispatch deep link — land on Maps with the map preselected.
+function openMapByName(name) {
+  pendingMapName = normalizeQuestMapName(String(name || ""));
+  setView("maps");
+  ensureMapsLoaded();
+}
+
+function clearMapHighlight() {
+  mapHighlightQuestKeys.clear();
+  mapHighlightLabel = "";
+}
+
+// v2.20B: the permanent alphabetical rail is gone. The switcher is a
+// slim pill row ordered the way Dispatch ranks maps (computeMaps),
+// with Dispatch's ready counts; maps with no live quests follow in
+// name order with their active counts from the maps list.
+function renderMapsSwitcher() {
+  const el = $("#maps-switcher");
   if (!el) return;
   if (mapsListLoading && !mapsList) {
-    el.innerHTML = `<div class="legend-empty">Loading maps…</div>`;
+    el.innerHTML = `<span class="legend-empty">Loading maps…</span>`;
     return;
   }
   if (mapsListError) {
-    el.innerHTML = `<div class="legend-empty">${esc(mapsListError)}</div>`;
+    el.innerHTML = `<span class="legend-empty">${esc(mapsListError)}</span>`;
     return;
   }
-  const maps = Array.isArray(mapsList?.maps) ? mapsList.maps : [];
-  if (!maps.length) {
-    el.innerHTML = `<div class="legend-empty">No maps configured.</div>`;
+  const list = Array.isArray(mapsList?.maps) ? mapsList.maps : [];
+  if (!list.length) {
+    el.innerHTML = `<span class="legend-empty">No maps configured.</span>`;
     return;
   }
-  el.innerHTML = maps.map((m) => {
+  const byName = new Map(list.map((m) => [String(m.name || m.id), m]));
+  const seen = new Set();
+  const pills = [];
+  for (const e of computeMaps()) {
+    const m = byName.get(e.map);
+    if (!m || m.available === false || seen.has(m.id)) continue;
+    seen.add(m.id);
+    pills.push({ m, count: `<span class="num">${e.runnable.length}</span> ready`, night: e.nightCount || 0 });
+  }
+  const rest = list
+    .filter((m) => m.available !== false && !seen.has(m.id))
+    .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+  for (const m of rest) {
+    pills.push({ m, count: `<span class="num">${Number(m.active_quest_count || 0)}</span> active`, night: 0 });
+  }
+  const soon = list.filter((m) => m.available === false);
+  const pillHtml = pills.map(({ m, count, night }) => {
     const id = String(m.id || "");
     const name = String(m.name || id);
-    const available = m.available !== false;
     const isSel = id === mapSelectedId;
-    const art = MAP_ART[name];
-    const thumbHtml = art
-      ? `<span class="map-thumb${art.night ? " is-night" : ""}" style="background-image:url('${esc(art.src)}')" aria-hidden="true"></span>`
-      : `<span class="map-thumb map-thumb-neutral" aria-hidden="true"></span>`;
-    const pinnedCount = Number.isFinite(Number(m.pinned_count)) ? Number(m.pinned_count) : 0;
-    const unpinnedCount = Number.isFinite(Number(m.unpinned_count)) ? Number(m.unpinned_count) : 0;
-    const countHtml = available
-      ? `<span class="map-counts"><span class="map-ready">${pinnedCount}</span>${unpinnedCount > 0 ? `<span class="frict-alert">${unpinnedCount} txt</span>` : ""}</span>`
-      : `<span class="map-soon-tag">Soon</span>`;
-    const subLine = available
-      ? `${Number(m.extract_count || 0)} extracts · ${Number(m.active_quest_count || 0)} active`
-      : "Unavailable";
-    const cls = ["map-row", isSel ? "on" : "", !available ? "is-unavailable" : ""].filter(Boolean).join(" ");
-    return `<button type="button" class="${cls}" style="${mapAccentStyle(name)}" data-select-map="${esc(id)}" ${available ? "" : "disabled"}>
-      ${thumbHtml}
-      <span class="map-row-body">
-        <span class="map-line1">
-          <span class="map-name">${esc(name)}</span>
-          ${countHtml}
-        </span>
-        <span class="map-line2">
-          <span>${esc(subLine)}</span>
-        </span>
-      </span>
+    return `<button type="button" class="map-pill${isSel ? " on" : ""}" style="${mapAccentStyle(name)}" data-select-map="${esc(id)}" aria-pressed="${isSel ? "true" : "false"}">
+      <span class="map-pill-name">${esc(name)}</span>
+      <span class="map-pill-count">${count}</span>
+      ${night ? `<span class="night-tag" title="Includes Night Factory quests">Night (<span class="num">${night}</span>)</span>` : ""}
     </button>`;
   }).join("");
+  const soonHtml = soon.map((m) => {
+    const name = String(m.name || m.id);
+    return `<span class="map-pill is-unavailable"><span class="map-pill-name">${esc(name)}</span><span class="map-soon-tag">Soon</span></span>`;
+  }).join("");
+  el.innerHTML = pillHtml + soonHtml;
 
   el.querySelectorAll("[data-select-map]").forEach((btn) => {
+    btn.addEventListener("click", () => selectMap(btn.dataset.selectMap));
+  });
+}
+
+// v2.20B: the Maps pack strip — same shared derivation as Dispatch's
+// BRING (renderPackStrip/buildPackGroups), scoped to this map's quests.
+function renderMapsPack() {
+  const el = $("#maps-pack");
+  if (!el) return;
+  const data = currentMapData();
+  const name = String(data?.map?.name || "");
+  const entry = name ? computeMaps().find((m) => m.map === name) : null;
+  if (!entry || !entry.runnable.length) {
+    el.innerHTML = "";
+    return;
+  }
+  el.innerHTML = renderPackStrip(entry, { variant: "maps" });
+  el.querySelectorAll("[data-map-pack-key]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const id = btn.dataset.selectMap;
-      if (!id || id === mapSelectedId) return;
-      mapSelectedId = id;
-      mapSelectedPinKey = null;
-      mapSelectedZoneIdx = 0;
-      mapSelectedExtractId = null;
-      mapViewState.fitted = false;
-      ensureMapDataLoaded(id);
+      const label = btn.dataset.mapPackKey;
+      if (mapHighlightLabel === label) {
+        clearMapHighlight();
+      } else {
+        mapHighlightLabel = label;
+        mapHighlightQuestKeys.clear();
+        for (const k of String(btn.dataset.questKeys || "").split("|")) {
+          if (k) mapHighlightQuestKeys.add(k);
+        }
+      }
+      renderMaps();
     });
   });
+  const clearBtn = el.querySelector("[data-map-pack-clear]");
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      clearMapHighlight();
+      renderMaps();
+    });
+  }
 }
 
 function renderMapsFilters(data) {
@@ -5373,6 +5617,8 @@ function renderMapsFilters(data) {
         mapShowExtracts = !mapShowExtracts;
         if (!mapShowExtracts) mapSelectedExtractId = null;
       }
+      // v2.20B: the toggles persist their own state from here.
+      persistMapLayerPrefs();
       renderMapsContent(currentMapData());
     });
   });
@@ -5497,6 +5743,24 @@ function buildPinTooltipSub(pin) {
   return sub;
 }
 
+// v2.20B: the map's high-leverage quests — the same Top-3 split
+// Dispatch computes (compareLeverage over runnable, non-turn-in,
+// non-passive quests). Pins for these render amber; everything else
+// is muted slate. Keys cover both quest key and id so pin.quest_id
+// matches whichever the snapshot carried.
+function mapHighLeverageQuestKeys(mapName) {
+  const entry = computeMaps().find((m) => m.map === mapName);
+  if (!entry) return new Set();
+  const runnable = entry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q) && !isPassiveQuest(q));
+  const top = [...runnable].sort(compareLeverage).slice(0, 3);
+  const keys = new Set();
+  for (const q of top) {
+    if (q.key) keys.add(String(q.key));
+    if (q.id) keys.add(String(q.id));
+  }
+  return keys;
+}
+
 function renderMapMarkersAndLabels(data) {
   const labelsEl = $("#map-labels-layer");
   const markersEl = $("#map-markers-layer");
@@ -5529,6 +5793,12 @@ function renderMapMarkersAndLabels(data) {
     return `<button type="button" class="map-extract faction-${esc(faction)}${sel}" data-extract-id="${esc(id)}" data-nx="${x}" data-ny="${y}" aria-label="${esc(name)} extract (${esc(faction)})"></button>`;
   }).join("");
 
+  // v2.20B: pins are state-colored (amber = high-leverage quest,
+  // slate = opportunistic), not trader-colored — trader identity
+  // lives in the rail. A pack-strip key highlight lights its quests'
+  // pins and dims the rest.
+  const hlSet = mapHighLeverageQuestKeys(String(data?.map?.name || ""));
+  const hlActive = mapHighlightQuestKeys.size > 0;
   const pinHtml = pins.map((pin, idx) => {
     const x = Number(pin.x);
     const y = Number(pin.y);
@@ -5539,7 +5809,13 @@ function renderMapMarkersAndLabels(data) {
     const kindCls = pin.possible === true
       ? " is-possible"
       : (pin.location_kind === "mixed" ? " has-possible" : "");
-    const color = mapTraderColor(pin.trader);
+    const isHl = hlSet.has(String(pin.quest_id || ""));
+    const stateCls = isHl ? " is-hl" : " is-opp";
+    const color = isHl ? "#e5a93b" : "#77808d";
+    let hlCls = "";
+    if (hlActive) {
+      hlCls = mapHighlightQuestKeys.has(String(pin.quest_id || "")) ? " is-highlighted" : " is-dimmed";
+    }
     const zCount = Number(pin.zone_count) > 1 ? Number(pin.zone_count) : 1;
     const zIdx = Number(pin.zone_index) >= 1 ? Number(pin.zone_index) : 1;
     const zoneSuffix = zCount > 1 ? ` (${zIdx}/${zCount})` : "";
@@ -5547,7 +5823,7 @@ function renderMapMarkersAndLabels(data) {
       ? " (exact + possible spawn)"
       : (pin.possible === true ? " (possible spawn)" : "");
     const label = `#${num} ${pin.quest_name || "Quest"}${zoneSuffix}${kindSuffix}`;
-    return `<button type="button" class="map-pin${kindCls}${sel}" data-pin-key="${esc(key)}" data-pin-idx="${idx}" data-nx="${x}" data-ny="${y}" style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
+    return `<button type="button" class="map-pin${kindCls}${stateCls}${hlCls}${sel}" data-pin-key="${esc(key)}" data-pin-idx="${idx}" data-nx="${x}" data-ny="${y}" style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
   }).join("");
 
   markersEl.innerHTML = extractHtml + pinHtml;
@@ -5609,35 +5885,82 @@ function renderMapsLegend(data) {
   const unpinned = visibleMapUnpinned(data);
   const extracts = visibleMapExtracts(data);
 
+  // v2.20B: the rail groups pins BY QUEST (leverage order), each quest
+  // header carrying its pin numbers together — no more one row per
+  // objective with the quest name repeated.
+  const hlSet = mapHighLeverageQuestKeys(String(data?.map?.name || ""));
+  const questBuckets = new Map();
+  for (const g of pinGroups) {
+    const qid = String(g.pin.quest_id || g.pin.quest_name || "");
+    if (!questBuckets.has(qid)) {
+      questBuckets.set(qid, {
+        qid,
+        quest_name: g.pin.quest_name || "",
+        trader: g.pin.trader || "",
+        leverage: typeof g.pin.leverage === "number" ? g.pin.leverage : null,
+        groups: [],
+      });
+    }
+    questBuckets.get(qid).groups.push(g);
+  }
+  const questGroups = [...questBuckets.values()].sort((a, b) => {
+    const la = a.leverage ?? 0;
+    const lb = b.leverage ?? 0;
+    if (lb !== la) return lb - la;
+    return a.quest_name.localeCompare(b.quest_name);
+  });
+
   let pinsBody = "";
   if (!mapShowQuests) {
     pinsBody = `<div class="legend-empty">Quests layer is off.</div>`;
   } else if (!pinGroups.length) {
     pinsBody = `<div class="legend-empty">${mapTraderFilter === "all" ? "No pinned quest objectives on this map." : `No pinned quests for ${esc(mapTraderFilter)}.`}</div>`;
   } else {
-    pinsBody = pinGroups.map(({ key, pin, pins: groupPins }) => {
-      const sel = key === mapSelectedPinKey ? " is-selected" : "";
-      const color = mapTraderColor(pin.trader);
-      const objs = collectGroupObjectives(groupPins);
-      const objsHtml = objs.length > 1
-        ? `<ul class="legend-obj-list">${objs.map((o) => `<li>${esc(o.text || "")}</li>`).join("")}</ul>`
-        : (pin.objective_text ? `<div class="legend-obj-text">${esc(pin.objective_text)}</div>` : "");
-      const tags = buildLegendHonestyTags(groupPins, pin);
-      const tagsHtml = tags.length ? `<span class="legend-tag-row">${tags.join("")}</span>` : "";
-      const allPossible = groupPins.every((p) => p.possible === true);
-      const anyMixed = groupPins.some((p) => p.location_kind === "mixed") || (groupPins.some((p) => p.has_possible === true) && !allPossible);
-      const numCls = allPossible ? " is-possible" : (anyMixed ? " has-possible" : "");
-      return `<button type="button" class="legend-pin-row${sel}" data-pin-key="${esc(key)}">
-        <span class="legend-num${numCls}" style="--pin-bg:${color}">${esc(pin.legend_number)}</span>
-        <span class="legend-pin-body">
-          <span class="legend-pin-top">
-            <span class="legend-quest-name">${esc(pin.quest_name || "")}</span>
-            <span class="legend-trader">${esc(pin.trader || "")}</span>
+    pinsBody = questGroups.map((qg) => {
+      const isHl = hlSet.has(qg.qid);
+      const pinBg = isHl ? "#e5a93b" : "#77808d";
+      const collapseKey = `${mapSelectedId}:${qg.qid}`;
+      const collapsed = mapCollapsedQuests.has(collapseKey);
+      const chips = qg.groups.map(({ key, pin }) => {
+        const sel = key === mapSelectedPinKey ? " is-selected" : "";
+        return `<button type="button" class="legend-pin-chip${isHl ? " is-hl" : " is-opp"}${sel}" data-pin-chip="${esc(key)}" title="Pin ${esc(pin.legend_number)} — ${esc(qg.quest_name)}">${esc(pin.legend_number)}</button>`;
+      }).join("");
+      const levChip = qg.leverage != null
+        ? `<span class="legend-lev-chip${isHl ? " is-hl" : ""}" title="Leverage">LEV <span class="num">${qg.leverage.toFixed(1)}</span></span>`
+        : "";
+      const rows = collapsed ? "" : qg.groups.map(({ key, pin, pins: groupPins }) => {
+        const sel = key === mapSelectedPinKey ? " is-selected" : "";
+        const objs = collectGroupObjectives(groupPins);
+        const objsHtml = objs.length > 1
+          ? `<ul class="legend-obj-list">${objs.map((o) => `<li>${esc(o.text || "")}</li>`).join("")}</ul>`
+          : (pin.objective_text ? `<div class="legend-obj-text">${esc(pin.objective_text)}</div>` : "");
+        const tags = buildLegendHonestyTags(groupPins, pin);
+        const tagsHtml = tags.length ? `<span class="legend-tag-row">${tags.join("")}</span>` : "";
+        const allPossible = groupPins.every((p) => p.possible === true);
+        const anyMixed = groupPins.some((p) => p.location_kind === "mixed") || (groupPins.some((p) => p.has_possible === true) && !allPossible);
+        const numCls = allPossible ? " is-possible" : (anyMixed ? " has-possible" : "");
+        return `<button type="button" class="legend-pin-row${sel}" data-pin-key="${esc(key)}">
+          <span class="legend-num${numCls}" style="--pin-bg:${pinBg}">${esc(pin.legend_number)}</span>
+          <span class="legend-pin-body">
+            ${objsHtml}
+            ${tagsHtml}
           </span>
-          ${objsHtml}
-          ${tagsHtml}
-        </span>
-      </button>`;
+        </button>`;
+      }).join("");
+      return `<div class="legend-quest-group${isHl ? " is-hl" : ""}">
+        <div class="legend-quest-head">
+          <button type="button" class="legend-quest-toggle" data-quest-collapse="${esc(collapseKey)}" aria-expanded="${collapsed ? "false" : "true"}">
+            <span class="legend-quest-chevron">${collapsed ? "▸" : "▾"}</span>
+            <span class="legend-quest-name">${esc(qg.quest_name)}</span>
+          </button>
+          <span class="legend-quest-meta">
+            ${levChip}
+            <span class="legend-trader">${esc(qg.trader)}</span>
+          </span>
+        </div>
+        <div class="legend-pin-chips">${chips}</div>
+        ${rows}
+      </div>`;
     }).join("");
   }
 
@@ -5648,10 +5971,13 @@ function renderMapsLegend(data) {
           : "";
         const noteHtml = u.note ? `<div class="legend-note">${esc(u.note)}</div>` : "";
         const multiTag = u.multi_map ? `<span class="legend-multi-tag">Multi-map</span>` : "";
+        const levChip = typeof u.leverage === "number"
+          ? `<span class="legend-lev-chip" title="Leverage">LEV <span class="num">${u.leverage.toFixed(1)}</span></span>`
+          : "";
         return `<div class="legend-unpinned-row">
           <span class="legend-pin-top">
             <span class="legend-quest-name">${esc(u.quest_name || "")}</span>
-            <span class="legend-trader">${esc(u.trader || "")}</span>
+            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(u.trader || "")}</span></span>
           </span>
           <span class="legend-tag-row">
             <span class="legend-reason-tag">${esc(u.reason_label || "No zone position data")}</span>
@@ -5704,8 +6030,8 @@ function renderMapsLegend(data) {
 
   el.innerHTML = `<section class="legend-section">
       <div class="legend-head">
-        <span>Pinned objectives</span>
-        <span class="num">${mapShowQuests ? pinGroups.length : 0}</span>
+        <span>Pinned quests</span>
+        <span class="num">${mapShowQuests ? questGroups.length : 0}</span>
       </div>
       ${possibleKeyHtml}
       ${pinsBody}
@@ -5724,6 +6050,19 @@ function renderMapsLegend(data) {
   el.querySelectorAll(".legend-pin-row").forEach((btn) => {
     btn.addEventListener("click", () => {
       selectMapPin(btn.dataset.pinKey, { scrollLegend: false, centerMap: true, toggle: false, cycleZone: true });
+    });
+  });
+  el.querySelectorAll("[data-pin-chip]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectMapPin(btn.dataset.pinChip, { scrollLegend: false, centerMap: true, toggle: false, cycleZone: true });
+    });
+  });
+  el.querySelectorAll("[data-quest-collapse]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.questCollapse;
+      if (mapCollapsedQuests.has(key)) mapCollapsedQuests.delete(key);
+      else mapCollapsedQuests.add(key);
+      renderMapsLegend(currentMapData());
     });
   });
   el.querySelectorAll(".legend-extract-row").forEach((btn) => {
@@ -5769,6 +6108,12 @@ function renderMapsContent(data) {
   const visGroups = groupMapPinsByLegend(visPins);
   const visUnpinned = visibleMapUnpinned(data);
   const metaParts = [];
+  // v2.20B: the ready count shown here is the switcher pill's number —
+  // both come from the same computeMaps entry, so they always agree.
+  const dispatchEntry = computeMaps().find((m) => m.map === mapName);
+  if (dispatchEntry) {
+    metaParts.push(`${dispatchEntry.runnable.length} ${dispatchEntry.runnable.length === 1 ? "quest" : "quests"} ready`);
+  }
   if (mapShowQuests) {
     if (visGroups.length !== visPins.length) {
       metaParts.push(`${visGroups.length} ${visGroups.length === 1 ? "obj" : "objs"} · ${visPins.length} pins`);
@@ -5838,8 +6183,9 @@ function renderMapsContent(data) {
 
 function renderMaps() {
   wireMapViewportOnce();
-  renderMapsSelector();
+  renderMapsSwitcher();
   renderMapsContent(currentMapData());
+  renderMapsPack();
 }
 
 // ---------- Global wiring ----------

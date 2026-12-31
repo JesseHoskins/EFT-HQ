@@ -251,21 +251,20 @@ impl LogsRuntime {
     }
 }
 
-fn read_maps_extracts_default(config_path: &Path) -> bool {
+fn read_maps_bool_default(config_path: &Path, key: &str, fallback: bool) -> bool {
     let Ok(bytes) = std::fs::read(config_path) else {
-        return false;
+        return fallback;
     };
     let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-        return false;
+        return fallback;
     };
-    v.get("maps_extracts_default")
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false)
+    v.get(key).and_then(|x| x.as_bool()).unwrap_or(fallback)
 }
 
-fn save_maps_extracts_default(
+fn save_maps_bool_default(
     config_path: &Path,
     cfg: &Config,
+    key: &str,
     enabled: bool,
 ) -> Result<(), String> {
     let mut map: Map<String, Value> = match std::fs::read(config_path) {
@@ -284,7 +283,7 @@ fn save_maps_extracts_default(
         }
         Err(e) => return Err(e.to_string()),
     };
-    map.insert("maps_extracts_default".to_string(), json!(enabled));
+    map.insert(key.to_string(), json!(enabled));
     if let Some(parent) = config_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -294,11 +293,39 @@ fn save_maps_extracts_default(
     state::atomic_write(config_path, &encoded).map_err(|e| e.to_string())
 }
 
+fn read_maps_extracts_default(config_path: &Path) -> bool {
+    read_maps_bool_default(config_path, "maps_extracts_default", false)
+}
+
+fn save_maps_extracts_default(
+    config_path: &Path,
+    cfg: &Config,
+    enabled: bool,
+) -> Result<(), String> {
+    save_maps_bool_default(config_path, cfg, "maps_extracts_default", enabled)
+}
+
+// v2.20B: the Maps layer toggles persist their own state from the Maps
+// page itself (the Settings-page toggle was removed in v2.20A). The
+// extracts flag above is that same store; quests gets a sibling key.
+fn read_maps_quests_default(config_path: &Path) -> bool {
+    read_maps_bool_default(config_path, "maps_quests_default", true)
+}
+
+fn save_maps_quests_default(
+    config_path: &Path,
+    cfg: &Config,
+    enabled: bool,
+) -> Result<(), String> {
+    save_maps_bool_default(config_path, cfg, "maps_quests_default", enabled)
+}
+
 fn build_settings_json(cfg: &Config, runtime: &LogsRuntime, capture: &CaptureController) -> Value {
     json!({
         "start_with_windows": crate::tray::is_autostart_enabled(),
         "capture_enabled": capture.status().enabled,
         "maps_extracts_default": read_maps_extracts_default(&runtime.config_path),
+        "maps_quests_default": read_maps_quests_default(&runtime.config_path),
         "port": cfg.port,
     })
 }
@@ -985,6 +1012,17 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                             continue;
                         }
                     };
+                    let quests_opt = match obj.get("maps_quests_default") {
+                        None => None,
+                        Some(Value::Bool(b)) => Some(*b),
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "maps_quests_default must be a boolean" }),
+                            ));
+                            continue;
+                        }
+                    };
                     if let Some(enabled) = autostart_opt {
                         if let Err(e) = crate::tray::set_autostart_enabled(enabled) {
                             let status = if cfg!(windows) { 500 } else { 501 };
@@ -996,6 +1034,19 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                         let save_res = {
                             let _cfg_guard = runtime.config_lock.lock();
                             save_maps_extracts_default(&runtime.config_path, &cfg, enabled)
+                        };
+                        if let Err(e) = save_res {
+                            let _ = req.respond(json_response(
+                                500,
+                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(enabled) = quests_opt {
+                        let save_res = {
+                            let _cfg_guard = runtime.config_lock.lock();
+                            save_maps_quests_default(&runtime.config_path, &cfg, enabled)
                         };
                         if let Err(e) = save_res {
                             let _ = req.respond(json_response(
