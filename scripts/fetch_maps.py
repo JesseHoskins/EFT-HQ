@@ -264,6 +264,57 @@ def build_extracts(raw_extracts, maps_en, project, item_name_fn, raw_switches=No
     return merged
 
 
+def build_transits(raw_transits, maps_raw, maps_en, project):
+    """Build calibrated transit entries from json.tarkov.dev maps payload.
+
+    Never invents or estimates coordinates: transits without usable (x, z)
+    positions are skipped. Destination names resolve strictly from the
+    referenced destination map ID in maps_raw + maps_en.
+    """
+    out = []
+    for tr in raw_transits or []:
+        if not isinstance(tr, dict):
+            continue
+        pos = tr.get("position")
+        if not isinstance(pos, dict) or "x" not in pos or "z" not in pos:
+            continue
+        dest_id = tr.get("map") or ""
+        dest_raw = maps_raw.get(dest_id) if dest_id else None
+        if isinstance(dest_raw, dict):
+            dest_slug = (dest_raw.get("normalizedName") or "").strip().lower()
+            dest_name = (
+                maps_en.get(dest_raw.get("name"), dest_raw.get("nameId") or dest_slug)
+                or dest_slug
+            ).strip()
+        else:
+            dest_slug = ""
+            dest_name = ""
+        if not dest_name:
+            continue
+        raw_desc = (tr.get("description") or tr.get("name") or "").strip()
+        loc_desc = (maps_en.get(raw_desc) or "").strip() if raw_desc else ""
+        # When upstream leaves a localization key untranslated (e.g.
+        # "tr_woods_eol_01_DESC"), synthesize the readable display name
+        # strictly from the resolved destination map name rather than
+        # leaking an internal key.
+        if loc_desc and "_" not in loc_desc:
+            disp_name = loc_desc
+        else:
+            disp_name = f"Transit to {dest_name}"
+        u, v = project(pos["x"], pos["z"], clamp=True)
+        tid = str(tr.get("id") or f"{dest_slug or 'transit'}-{len(out) + 1}")
+        out.append({
+            "id": tid,
+            "name": disp_name,
+            "destination_map": dest_slug,
+            "destination_name": dest_name,
+            "x": u,
+            "y": v,
+        })
+    out.sort(key=lambda t: (t["destination_name"].lower(), t["id"]))
+    return out
+
+
 def format_objective_text(obj, t_en, item_name_fn):
     desc = t_en.get(obj.get("description", ""), "") if t_en else ""
     otype = obj.get("type", "")
@@ -507,6 +558,7 @@ def main():
             item_name,
             raw_switches=raw_map.get("switches"),
         )
+        transits = build_transits(raw_map.get("transits"), maps_raw, maps_en, project)
         tasks_map = build_map_tasks(tarkov_id, tasks_by_mode, project, trader_name, item_name)
 
         labels = []
@@ -537,13 +589,14 @@ def main():
             "transform": transform,
             "labels": labels,
             "extracts": extracts,
+            "transits": transits,
             "tasks": tasks_map,
         }
         if svg_bounds:
             out_maps[slug]["svg_bounds"] = svg_bounds
         print(
-            f"  {slug}: {len(extracts)} extracts, {len(labels)} labels, "
-            f"{len(tasks_map)} tasks ({pinned_tasks} with zone positions)"
+            f"  {slug}: {len(extracts)} extracts, {len(transits)} transits, "
+            f"{len(labels)} labels, {len(tasks_map)} tasks ({pinned_tasks} with zone positions)"
         )
 
     if not out_maps:
@@ -573,16 +626,46 @@ def main():
                 for m in existing.get("maps", {}).values()
             )
             new_total = sum(len(m.get("extracts", [])) for m in out_maps.values())
+            old_tasks = sum(
+                len(m.get("tasks", {}))
+                for m in existing.get("maps", {}).values()
+            )
+            new_tasks = sum(len(m.get("tasks", {})) for m in out_maps.values())
+            old_transits = sum(
+                len(m.get("transits", []))
+                for m in existing.get("maps", {}).values()
+            )
+            new_transits = sum(len(m.get("transits", [])) for m in out_maps.values())
             raw_names = [
                 e["name"]
                 for m in out_maps.values()
                 for e in m.get("extracts", [])
                 if "_" in e.get("name", "")
+            ] + [
+                t.get("name", "")
+                for m in out_maps.values()
+                for t in m.get("transits", [])
+                if "_" in t.get("name", "") or "_" in t.get("destination_name", "")
             ]
-            if new_total < old_total * 0.95 or raw_names:
+            bad_transits = [
+                t.get("id", "?")
+                for m in out_maps.values()
+                for t in m.get("transits", [])
+                if not t.get("destination_name")
+            ]
+            if (
+                new_total < old_total * 0.95
+                or (old_tasks > 0 and new_tasks < old_tasks * 0.95)
+                or (old_transits > 0 and new_transits < old_transits * 0.95)
+                or raw_names
+                or bad_transits
+            ):
                 print(
                     f"maps fetch REGRESSED: extracts {old_total} -> {new_total}, "
-                    f"raw internal names: {raw_names[:5]} — "
+                    f"tasks {old_tasks} -> {new_tasks}, "
+                    f"transits {old_transits} -> {new_transits}, "
+                    f"raw internal names: {raw_names[:5]}, "
+                    f"missing dest: {bad_transits[:5]} — "
                     "existing maps-meta.json preserved",
                     file=sys.stderr,
                 )

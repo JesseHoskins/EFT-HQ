@@ -274,6 +274,8 @@ let mapShowQuests = true;
 // v2.28: extracts default ON, matching the server-side fresh-settings
 // default (a stored pref still wins via applySettingsFromSnapshot).
 let mapShowExtracts = true;
+// Transits default ON, mirroring Quests and Extracts.
+let mapShowTransits = true;
 // v2.28: Factory floor selector + Reserve Bunkers toggle state. These
 // only restyle the shipped SVG's own groups — pins are never filtered
 // by floor (objectives carry no floor data).
@@ -282,6 +284,7 @@ let mapReserveBunkers = true;
 let mapSelectedPinKey = null;
 let mapSelectedZoneIdx = 0;
 let mapSelectedExtractId = null;
+let mapSelectedTransitId = null;
 let mapLoadedImageUrl = "";
 let mapActiveSvg = null;
 let mapActiveSvgViewBox = null;
@@ -320,6 +323,7 @@ const mapCollapsedClusters = new Set();
 const mapSkippedOpen = new Set();
 let mapRideBandOpen = false;
 let mapExtractsOpen = false;
+let mapTransitsOpen = true;
 // v2.20B: Dispatch "Open on Map" deep link target, resolved once the
 // maps list has loaded.
 let pendingMapName = "";
@@ -6383,6 +6387,9 @@ function applySettingsFromSnapshot(snap) {
     if (typeof snap.settings.maps_extracts_default === "boolean") {
       mapShowExtracts = snap.settings.maps_extracts_default;
     }
+    if (typeof snap.settings.maps_transits_default === "boolean") {
+      mapShowTransits = snap.settings.maps_transits_default;
+    }
   }
   // v2.22: same apply-once discipline for the BRING collapse pref.
   if (!collapsePrefsApplied) {
@@ -6446,6 +6453,7 @@ async function persistMapLayerPrefs() {
       body: JSON.stringify({
         maps_quests_default: mapShowQuests,
         maps_extracts_default: mapShowExtracts,
+        maps_transits_default: mapShowTransits,
       }),
     });
     if (data && typeof data === "object") {
@@ -6805,6 +6813,25 @@ function visibleMapExtracts(data) {
   return Array.isArray(data.extracts) ? data.extracts : [];
 }
 
+function visibleMapTransits(data) {
+  if (!data || !mapShowTransits) return [];
+  return Array.isArray(data.transits) ? data.transits : [];
+}
+
+function transitLabel(tr) {
+  const dest = String(tr?.destination_name || tr?.name || "").trim();
+  return dest ? `Transit → ${dest}` : "Transit";
+}
+
+function transitDetailNote(tr) {
+  const name = String(tr?.name || "").trim();
+  const dest = String(tr?.destination_name || "").trim();
+  if (!name || !dest) return "";
+  const canonical = `Transit to ${dest}`;
+  if (name.toLowerCase() === canonical.toLowerCase()) return "";
+  return name;
+}
+
 // v2.28: Season 2 extract classes, curated in season_overrides.json
 // (extract_classes) and joined server-side onto each map view. The
 // client only ever displays what that curation carries.
@@ -7134,13 +7161,21 @@ function fitMapToViewport(animate = false) {
   const vh = viewport.clientHeight;
   if (vw <= 0 || vh <= 0) return;
   const pad = 20;
+  let padTop = pad;
+  const flt = document.querySelector("#maps-filters");
+  if (flt && flt.offsetHeight > 0) {
+    const vpRect = viewport.getBoundingClientRect();
+    const fltRect = flt.getBoundingClientRect();
+    padTop = Math.max(pad, Math.ceil(fltRect.bottom - vpRect.top) + 18);
+  }
+  const padBottom = 26;
   const availW = Math.max(100, vw - pad * 2);
-  const availH = Math.max(100, vh - pad * 2);
+  const availH = Math.max(100, vh - padTop - padBottom);
   const fit = Math.min(availW / mapViewState.baseW, availH / mapViewState.baseH);
   mapViewState.minScale = Math.max(0.2, Math.min(0.5, fit * 0.85));
   const nextScale = mapClamp(fit, mapViewState.minScale, mapViewState.maxScale);
   const nextTx = (vw - mapViewState.baseW * nextScale) / 2;
-  const nextTy = (vh - mapViewState.baseH * nextScale) / 2;
+  const nextTy = padTop + (availH - mapViewState.baseH * nextScale) / 2;
   mapViewState.fitted = true;
   // v2.29: the declutter cluster math is anchored to this fitted
   // scale (see computePinClusters / applyMapTransform).
@@ -7202,7 +7237,8 @@ function showMapTooltip(anchorEl, title, sub, kind) {
   const viewport = $("#map-viewport");
   const tip = $("#map-tooltip");
   if (!viewport || !tip || !anchorEl) return;
-  tip.className = `map-tooltip${kind === "extract" ? " kind-extract" : ""}`;
+  const kindCls = kind === "extract" ? " kind-extract" : (kind === "transit" ? " kind-transit" : "");
+  tip.className = `map-tooltip${kindCls}`;
   tip.innerHTML = `<div class="map-tooltip-title">${esc(title)}</div>${sub ? `<div class="map-tooltip-sub">${esc(sub)}</div>` : ""}`;
   const vRect = viewport.getBoundingClientRect();
   const aRect = anchorEl.getBoundingClientRect();
@@ -7231,6 +7267,9 @@ function updateMapSelectionStyles() {
   document.querySelectorAll("#map-markers-layer .map-extract").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
   });
+  document.querySelectorAll("#map-markers-layer .map-transit").forEach((el) => {
+    el.classList.toggle("is-selected", el.dataset.transitId === mapSelectedTransitId);
+  });
   document.querySelectorAll("#maps-legend-panel .legend-target-row").forEach((el) => {
     const keys = (el.dataset.pinKeys || "").split(",");
     el.classList.toggle("is-selected", !!mapSelectedPinKey && keys.includes(mapSelectedPinKey));
@@ -7240,6 +7279,9 @@ function updateMapSelectionStyles() {
   });
   document.querySelectorAll("#maps-legend-panel .legend-extract-row").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
+  });
+  document.querySelectorAll("#maps-legend-panel .legend-transit-row").forEach((el) => {
+    el.classList.toggle("is-selected", el.dataset.transitId === mapSelectedTransitId);
   });
 }
 
@@ -7263,6 +7305,7 @@ function selectMapPin(key, opts = {}) {
   const next = samePin && opts.toggle ? null : key;
   mapSelectedPinKey = next;
   mapSelectedExtractId = null;
+  mapSelectedTransitId = null;
   const data = currentMapData();
   const groupPins = next ? visibleMapPins(data).filter((p) => mapPinKey(p) === next) : [];
   if (!next || !groupPins.length) {
@@ -7325,6 +7368,7 @@ function selectMapExtract(id, opts = {}) {
   const next = mapSelectedExtractId === id && opts.toggle ? null : id;
   mapSelectedExtractId = next;
   mapSelectedPinKey = null;
+  mapSelectedTransitId = null;
   updateMapSelectionStyles();
   if (!next) return;
   const data = currentMapData();
@@ -7339,11 +7383,37 @@ function selectMapExtract(id, opts = {}) {
   }
 }
 
+function selectMapTransit(id, opts = {}) {
+  const next = mapSelectedTransitId === id && opts.toggle ? null : id;
+  mapSelectedTransitId = next;
+  mapSelectedPinKey = null;
+  mapSelectedExtractId = null;
+  updateMapSelectionStyles();
+  if (!next) return;
+  const data = currentMapData();
+  const tr = visibleMapTransits(data).find((t) => String(t.id || "") === next);
+  if (!tr) return;
+  if (opts.scrollLegend) {
+    let needRailRender = false;
+    if (!mapTransitsOpen) {
+      mapTransitsOpen = true;
+      needRailRender = true;
+    }
+    if (needRailRender) renderMapsLegend(data);
+    const row = document.querySelector(`#maps-legend-panel .legend-transit-row[data-transit-id="${CSS.escape(next)}"]`);
+    if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  if (opts.centerMap) {
+    centerMapOn(Number(tr.x), Number(tr.y));
+  }
+}
+
 function clearMapSelection() {
-  if (!mapSelectedPinKey && !mapSelectedExtractId) return;
+  if (!mapSelectedPinKey && !mapSelectedExtractId && !mapSelectedTransitId) return;
   mapSelectedPinKey = null;
   mapSelectedZoneIdx = 0;
   mapSelectedExtractId = null;
+  mapSelectedTransitId = null;
   updateMapSelectionStyles();
 }
 
@@ -7367,7 +7437,7 @@ function wireMapViewportOnce() {
   // Never call setPointerCapture on pointerdown for these, because ancestor
   // pointer capture retargets pointerup/click away from the child button.
   const MAP_INTERACTIVE_SELECTOR =
-    ".map-pin, .map-extract, .map-cluster-badge, .map-float-filters, .map-zoom-float, .map-artwork-controls, .map-attribution, button, a, input, select, label";
+    ".map-pin, .map-extract, .map-transit, .map-cluster-badge, .map-float-filters, .map-zoom-float, .map-artwork-controls, .map-attribution, button, a, input, select, label";
 
   viewport.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -7474,6 +7544,7 @@ async function ensureMapsLoaded(force = false) {
           mapSelectedPinKey = null;
           mapSelectedZoneIdx = 0;
           mapSelectedExtractId = null;
+          mapSelectedTransitId = null;
           mapViewState.fitted = false;
           clearMapHighlight();
         }
@@ -7517,6 +7588,7 @@ async function ensureMapDataLoaded(mapId, force = false) {
     mapSelectedPinKey = null;
     mapSelectedZoneIdx = 0;
     mapSelectedExtractId = null;
+    mapSelectedTransitId = null;
     mapOpenCluster = null;
     mapViewState.fitted = false;
   } catch (err) {
@@ -7533,6 +7605,7 @@ function selectMap(id) {
   mapSelectedPinKey = null;
   mapSelectedZoneIdx = 0;
   mapSelectedExtractId = null;
+  mapSelectedTransitId = null;
   mapOpenCluster = null;
   mapViewState.fitted = false;
   clearMapHighlight();
@@ -7763,6 +7836,7 @@ function renderMapsFilters(data) {
   const traders = Array.isArray(data?.traders) ? data.traders : [];
   const pinCount = Array.isArray(data?.pins) ? data.pins.length : 0;
   const extractCount = Array.isArray(data?.extracts) ? data.extracts.length : 0;
+  const transitCount = Array.isArray(data?.transits) ? data.transits.length : 0;
   // v2.29: the v2.26 scope toggle is deleted — there is one scope
   // (the sweep). In its place the filters bar carries the run line:
   // how many quests the run holds and how many are skipped, so the
@@ -7793,6 +7867,10 @@ function renderMapsFilters(data) {
           <span class="maps-layer-left"><span class="maps-swatch maps-swatch-extract" aria-hidden="true"></span><span>Extracts (<span class="num">${extractCount}</span>)</span></span>
           <span class="maps-layer-state">${mapShowExtracts ? "On" : "Off"}</span>
         </button>
+        <button type="button" class="maps-layer-btn${mapShowTransits ? " on" : ""}" data-map-layer="transits" aria-pressed="${mapShowTransits ? "true" : "false"}">
+          <span class="maps-layer-left"><span class="maps-swatch maps-swatch-transit" aria-hidden="true"></span><span>Transits (<span class="num">${transitCount}</span>)</span></span>
+          <span class="maps-layer-state">${mapShowTransits ? "On" : "Off"}</span>
+        </button>
       </div>
     </div>
     ${scopeGroupHtml}
@@ -7810,6 +7888,9 @@ function renderMapsFilters(data) {
       } else if (layer === "extracts") {
         mapShowExtracts = !mapShowExtracts;
         if (!mapShowExtracts) mapSelectedExtractId = null;
+      } else if (layer === "transits") {
+        mapShowTransits = !mapShowTransits;
+        if (!mapShowTransits) mapSelectedTransitId = null;
       }
       // v2.20B: the toggles persist their own state from here.
       persistMapLayerPrefs();
@@ -8142,6 +8223,7 @@ function renderMapMarkersAndLabels(data) {
 
   const pins = visibleMapPins(data);
   const extracts = visibleMapExtracts(data);
+  const transits = visibleMapTransits(data);
 
   const extractHtml = extracts.map((ext) => {
     const x = Number(ext.x);
@@ -8154,6 +8236,16 @@ function renderMapMarkersAndLabels(data) {
     const sel = id === mapSelectedExtractId ? " is-selected" : "";
     const name = String(ext.name || "Extract");
     return `<button type="button" class="map-extract ext-${esc(type)}${sel}" data-extract-id="${esc(id)}" data-nx="${x}" data-ny="${y}" aria-label="${esc(name)} extract (${esc(EXTRACT_TYPES[type].label)})"></button>`;
+  }).join("");
+
+  const transitHtml = transits.map((tr) => {
+    const x = Number(tr.x);
+    const y = Number(tr.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return "";
+    const id = String(tr.id || tr.destination_map || tr.name || "");
+    const sel = id === mapSelectedTransitId ? " is-selected" : "";
+    const fullLabel = transitLabel(tr);
+    return `<button type="button" class="map-transit${sel}" data-transit-id="${esc(id)}" data-nx="${x}" data-ny="${y}" aria-label="${esc(fullLabel)}"><span class="map-transit-glyph" aria-hidden="true">⇄</span><span class="map-transit-label">${esc(fullLabel)}</span></button>`;
   }).join("");
 
   // v2.20B: pins are state-colored (amber = Lead quest, slate =
@@ -8207,7 +8299,7 @@ function renderMapMarkersAndLabels(data) {
     return `<button type="button" class="map-pin${kindCls}${stateCls}${hlCls}${sel}${skippedCls}" data-pin-key="${esc(key)}" data-pin-idx="${idx}" data-nx="${x}" data-ny="${y}"${clusterAttrs} style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
   }).join("");
 
-  markersEl.innerHTML = extractHtml + pinHtml + badgeHtml.join("");
+  markersEl.innerHTML = extractHtml + transitHtml + pinHtml + badgeHtml.join("");
 
   markersEl.querySelectorAll(".map-cluster-badge").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -8270,6 +8362,23 @@ function renderMapMarkersAndLabels(data) {
     });
     btn.addEventListener("pointerleave", hideMapTooltip);
   });
+
+  markersEl.querySelectorAll(".map-transit").forEach((btn) => {
+    const id = btn.dataset.transitId;
+    const tr = transits.find((x) => String(x.id || x.destination_map || x.name || "") === id);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectMapTransit(id, { scrollLegend: true, centerMap: false, toggle: false });
+    });
+    btn.addEventListener("pointerenter", () => {
+      if (!tr || mapDragState) return;
+      const title = transitLabel(tr);
+      const note = transitDetailNote(tr);
+      const sub = note ? `Map transit · ${note}` : "Map transit";
+      showMapTooltip(btn, title, sub, "transit");
+    });
+    btn.addEventListener("pointerleave", hideMapTooltip);
+  });
 }
 
 function renderMapsLegend(data) {
@@ -8315,6 +8424,7 @@ function renderMapsLegend(data) {
   const pinGroups = groupMapPinsByLegend(runPins);
   const unpinned = visibleMapUnpinned(data);
   const extracts = visibleMapExtracts(data);
+  const transits = visibleMapTransits(data);
 
   // The rail groups pins BY QUEST (leverage order), each quest
   // header carrying its pin numbers together (v2.20B anatomy).
@@ -8629,6 +8739,32 @@ function renderMapsLegend(data) {
     </section>`;
   }
 
+  let transitsSection = "";
+  if (mapShowTransits) {
+    const trRows = !mapTransitsOpen ? "" : (transits.length
+      ? transits.map((tr) => {
+          const id = String(tr.id || tr.destination_map || tr.name || "");
+          const sel = id === mapSelectedTransitId ? " is-selected" : "";
+          const note = transitDetailNote(tr);
+          return `<button type="button" class="legend-transit-row${sel}" data-transit-id="${esc(id)}">
+            <span class="legend-transit-icon" aria-hidden="true">⇄</span>
+            <span class="legend-transit-body">
+              <div class="legend-transit-name">${esc(transitLabel(tr))}</div>
+              ${note ? `<div class="legend-transit-note">${esc(note)}</div>` : ""}
+            </span>
+            <span class="legend-transit-pill">Transit</span>
+          </button>`;
+        }).join("")
+      : `<div class="legend-empty">No transits available for this map.</div>`);
+    transitsSection = `<section class="legend-section">
+      <button type="button" class="legend-head is-transit legend-band-toggle" data-transits-toggle aria-expanded="${mapTransitsOpen ? "true" : "false"}">
+        <span>Transits</span>
+        <span><span class="num">${transits.length}</span> ${mapTransitsOpen ? "▾" : "▸"}</span>
+      </button>
+      ${trRows}
+    </section>`;
+  }
+
   const meta = data.metadata || {};
   const metaParts = [];
   if (meta.source) metaParts.push(meta.source);
@@ -8662,6 +8798,7 @@ function renderMapsLegend(data) {
     ${blockedLine}
     ${rideSection}
     ${extractsSection}
+    ${transitsSection}
     ${metaParts.length ? `<div class="legend-meta-foot">${esc(metaParts.join(" · "))}</div>` : ""}`;
 
   el.querySelectorAll(".legend-target-row").forEach((btn) => {
@@ -8693,6 +8830,11 @@ function renderMapsLegend(data) {
   el.querySelectorAll(".legend-extract-row").forEach((btn) => {
     btn.addEventListener("click", () => {
       selectMapExtract(btn.dataset.extractId, { scrollLegend: false, centerMap: true, toggle: false });
+    });
+  });
+  el.querySelectorAll(".legend-transit-row").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectMapTransit(btn.dataset.transitId, { scrollLegend: false, centerMap: true, toggle: false });
     });
   });
   // v2.29: run controls — Skip / restore / reset, Conditional
@@ -8755,6 +8897,12 @@ function renderMapsLegend(data) {
       renderMapsLegend(currentMapData());
     });
   });
+  el.querySelectorAll("[data-transits-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mapTransitsOpen = !mapTransitsOpen;
+      renderMapsLegend(currentMapData());
+    });
+  });
 }
 
 function renderMapsContent(data) {
@@ -8814,6 +8962,7 @@ function renderMapsContent(data) {
   } else metaParts.push("quests hidden");
   if (visUnpinned.length) metaParts.push(`${visUnpinned.length} text-only`);
   if (mapShowExtracts) metaParts.push(`${visibleMapExtracts(data).length} extracts`);
+  if (mapShowTransits) metaParts.push(`${visibleMapTransits(data).length} transits`);
   if (mapTraderFilter !== "all") metaParts.push(mapTraderFilter);
   if (metaEl) metaEl.textContent = metaParts.join(" · ");
 

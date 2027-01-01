@@ -1424,6 +1424,19 @@ pub struct MapExtract {
     pub conditions: Vec<String>,
 }
 
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct MapTransit {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub destination_map: String,
+    #[serde(default)]
+    pub destination_name: String,
+    pub x: f64,
+    pub y: f64,
+}
+
 /// v2.28: one curated label addition (audit-driven POI labels the
 /// upstream label data does not carry). Ships in season_overrides.json
 /// under `map_label_additions`, which no fetcher ever writes, so
@@ -1553,6 +1566,8 @@ pub struct MapMeta {
     #[serde(default)]
     pub extracts: Vec<MapExtract>,
     #[serde(default)]
+    pub transits: Vec<MapTransit>,
+    #[serde(default)]
     pub tasks: HashMap<String, MapTaskMeta>,
 }
 
@@ -1676,6 +1691,7 @@ impl MapsMeta {
                 "height": m.height,
                 "aspect_ratio": m.aspect_ratio,
                 "extract_count": m.extracts.len(),
+                "transit_count": m.transits.len(),
                 "active_quest_count": active_q,
                 "pinned_count": pin_cnt,
                 "legend_entry_count": legend_cnt,
@@ -2202,6 +2218,22 @@ impl MapsMeta {
             })
             .collect();
 
+        let transits_json: Vec<serde_json::Value> = map
+            .transits
+            .iter()
+            .filter(|t| t.x.is_finite() && t.y.is_finite() && !t.destination_name.trim().is_empty())
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id,
+                    "name": t.name,
+                    "destination_map": t.destination_map,
+                    "destination_name": t.destination_name,
+                    "x": t.x.clamp(0.0, 1.0),
+                    "y": t.y.clamp(0.0, 1.0),
+                })
+            })
+            .collect();
+
         // v2.28: curated label additions append after the shipped
         // labels (never moving one); an addition whose text a shipped
         // label already carries is skipped so a future upstream
@@ -2464,6 +2496,7 @@ impl MapsMeta {
         let unpinned_count = unpinned_json.len();
         let active_quest_count = pinned_quest_count + unpinned_count;
         let extract_count = extracts_json.len();
+        let transit_count = transits_json.len();
         let traders: Vec<String> = traders_set.into_iter().collect();
 
         Some(serde_json::json!({
@@ -2484,6 +2517,7 @@ impl MapsMeta {
             "unpinned": unpinned_json,
             "quest_steps": quest_steps_map,
             "extracts": extracts_json,
+            "transits": transits_json,
             "traders": traders,
             "metadata": {
                 "source": self.source,
@@ -2494,6 +2528,7 @@ impl MapsMeta {
                 "legend_entry_count": legend_entry_count,
                 "unpinned_quest_count": unpinned_count,
                 "extract_count": extract_count,
+                "transit_count": transit_count,
                 // v2.28: the curation's per-map honesty note about
                 // unpublished per-extract seasonal gates (null when
                 // the curation carries none for this map).
@@ -3309,6 +3344,22 @@ mod tests {
                 let y = l["y"].as_f64().unwrap();
                 assert!(x.is_finite() && (0.0..=1.0).contains(&x), "{id} label x out of range: {x}");
                 assert!(y.is_finite() && (0.0..=1.0).contains(&y), "{id} label y out of range: {y}");
+            }
+            let transits = view["transits"].as_array().unwrap();
+            assert!(!transits.is_empty(), "{id}: expected transits to be present");
+            assert_eq!(
+                view["metadata"]["transit_count"].as_u64().unwrap(),
+                transits.len() as u64
+            );
+            for t in transits {
+                let x = t["x"].as_f64().unwrap();
+                let y = t["y"].as_f64().unwrap();
+                let dest = t["destination_name"].as_str().unwrap_or("");
+                let name = t["name"].as_str().unwrap_or("");
+                assert!(x.is_finite() && (0.0..=1.0).contains(&x), "{id} transit x out of range: {x}");
+                assert!(y.is_finite() && (0.0..=1.0).contains(&y), "{id} transit y out of range: {y}");
+                assert!(!dest.is_empty(), "{id} transit missing destination_name");
+                assert!(!name.contains('_'), "{id} transit leaked raw internal name: {name}");
             }
         }
 

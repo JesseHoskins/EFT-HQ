@@ -432,6 +432,18 @@ fn save_maps_quests_default(
     save_maps_bool_default(config_path, cfg, "maps_quests_default", enabled)
 }
 
+fn read_maps_transits_default(config_path: &Path) -> bool {
+    read_maps_bool_default(config_path, "maps_transits_default", true)
+}
+
+fn save_maps_transits_default(
+    config_path: &Path,
+    cfg: &Config,
+    enabled: bool,
+) -> Result<(), String> {
+    save_maps_bool_default(config_path, cfg, "maps_transits_default", enabled)
+}
+
 // v2.22: the Maps BRING strip collapse pref persists through the
 // same settings store (summary by default). Same key-parameterized
 // core as the Maps layer prefs above; the page owns the toggle,
@@ -452,6 +464,7 @@ fn build_settings_json(cfg: &Config, runtime: &LogsRuntime, capture: &CaptureCon
         "capture_enabled": capture.status().enabled,
         "maps_extracts_default": read_maps_extracts_default(&runtime.config_path),
         "maps_quests_default": read_maps_quests_default(&runtime.config_path),
+        "maps_transits_default": read_maps_transits_default(&runtime.config_path),
         "maps_bring_open": read_maps_bring_open(&runtime.config_path),
         "raid_stack": read_raid_stack(&runtime.config_path),
         "maps_show_all": read_maps_show_all(&runtime.config_path),
@@ -1160,6 +1173,17 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                             continue;
                         }
                     };
+                    let transits_opt = match obj.get("maps_transits_default") {
+                        None => None,
+                        Some(Value::Bool(b)) => Some(*b),
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "maps_transits_default must be a boolean" }),
+                            ));
+                            continue;
+                        }
+                    };
                     let bring_open_opt = match obj.get("maps_bring_open") {
                         None => None,
                         Some(Value::Bool(b)) => Some(*b),
@@ -1304,6 +1328,19 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                         let save_res = {
                             let _cfg_guard = runtime.config_lock.lock();
                             save_maps_quests_default(&runtime.config_path, &cfg, enabled)
+                        };
+                        if let Err(e) = save_res {
+                            let _ = req.respond(json_response(
+                                500,
+                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(enabled) = transits_opt {
+                        let save_res = {
+                            let _cfg_guard = runtime.config_lock.lock();
+                            save_maps_transits_default(&runtime.config_path, &cfg, enabled)
                         };
                         if let Err(e) = save_res {
                             let _ = req.respond(json_response(
