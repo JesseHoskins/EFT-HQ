@@ -6385,3 +6385,327 @@ body.view-fill .maps-legend-panel {
   white-space: nowrap;
 }
 .pack-more-btn:hover { color: var(--text); border-color: var(--muted); }
+
+/* ---------- v2.30 Targets: hero, path, record page ---------- */
+
+/* Glyph tiles (icon-less chain targets) */
+.target-glyph {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--glyph-bg, #5f6672);
+  color: #f2f4f6;
+  font-weight: 700;
+  font-size: 24px;
+  letter-spacing: 0.02em;
+}
+.target-glyph.is-card {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+/* Breadcrumb — topbar idiom, not a content chip */
+.target-crumb {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+.target-crumb-back {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--amber);
+  cursor: pointer;
+}
+.target-crumb-back:hover { text-decoration: underline; }
+.target-crumb-sep { color: var(--faint); }
+.target-crumb-cur { color: var(--muted); }
+
+/* Sticky detail header — the target stays visible while the
+   path scrolls; it cannot scroll off and leave the page
+   anchorless. */
+.target-detail-head {
+  position: sticky;
+  top: var(--topbar-h, 47px);
+  z-index: 40;
+  background: var(--surf);
+  margin: -16px -18px 14px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.target-detail-head .item-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 6px;
+}
+
+/* Seasonal hero */
+.target-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: 100%;
+  text-align: left;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+}
+.target-hero:hover { border-color: var(--muted); }
+.target-hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.target-hero-title {
+  font-size: 16px;
+  font-weight: 700;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.target-hero-prog { font-size: 13px; color: var(--amber); font-weight: 600; }
+.target-hero-sub { font-size: 12px; color: var(--muted); }
+.target-hero-path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.target-hero-path .tick {
+  width: 22px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--surf2);
+  border: 1px solid var(--line);
+}
+.target-hero-path .tick.done { background: var(--sell); border-color: var(--sell); }
+.target-hero-path .tick.active {
+  background: var(--amber);
+  border-color: var(--amber);
+  box-shadow: 0 0 0 2px rgba(229, 169, 59, 0.35);
+}
+.target-hero-path .tick.next {
+  background: transparent;
+  border: 1.5px solid var(--amber);
+}
+.target-hero-path .tick.nodocs {
+  background: transparent;
+  border: 1px dashed var(--faint);
+}
+.target-hero-frontier { font-size: 12.5px; color: var(--muted); }
+.target-hero-chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.target-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surf);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.target-chip:hover { border-color: var(--muted); }
+.target-chip-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  min-width: 0;
+}
+.target-chip-name .item-icon { width: 28px; height: 28px; border-radius: 3px; }
+.target-chip-meta { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+
+/* Variant panel (owned-case record page + paired pages) */
+.variant-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 4px 0 14px;
+  background: var(--bg);
+}
+.variant-panel-head {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.variant-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-soft);
+  font-size: 13px;
+}
+.variant-row:first-of-type { border-top: none; }
+.variant-face { display: inline-flex; }
+.variant-face .item-icon { width: 40px; height: 40px; border-radius: 4px; }
+.variant-name { font-weight: 600; }
+.variant-slots { color: var(--muted); }
+.variant-status { margin-left: auto; color: var(--muted); text-align: right; }
+.variant-have { color: var(--sell); font-weight: 600; }
+.variant-open {
+  margin-top: 8px;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 6px 10px;
+  color: var(--amber);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+}
+.variant-open:hover { border-color: var(--amber); }
+
+/* Acquisition routes demoted on the record page */
+.target-routes-disclosure { margin-top: 6px; }
+.target-routes-disclosure > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 6px 0;
+}
+.target-routes-disclosure > summary:hover { color: var(--text); }
+
+/* Route terminal node (case-route stepper) */
+.target-terminal {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 13px;
+}
+.target-terminal .item-icon { width: 28px; height: 28px; border-radius: 3px; }
+
+/* Step imagery */
+.step-portrait { display: inline-flex; flex-shrink: 0; }
+.step-portrait .hl-portrait-wrap { width: 30px; height: 30px; }
+.step-map-thumb {
+  width: 44px;
+  height: 30px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+/* Step badges: next / no-intel */
+.step-badge.next {
+  color: var(--amber);
+  border-color: rgba(229, 169, 59, 0.55);
+}
+.step-badge.nodocs {
+  color: var(--faint);
+  border-style: dashed;
+}
+
+/* The path: rail + node states */
+.target-steps.is-path {
+  position: relative;
+  margin-left: 8px;
+  padding-left: 22px;
+  border-left: 2px solid var(--line);
+}
+.target-steps.is-path > li { position: relative; }
+.target-steps.is-path > li::before {
+  content: "";
+  position: absolute;
+  left: -29px;
+  top: 14px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--surf2);
+  border: 2px solid var(--line);
+}
+.target-steps.is-path > li.is-done::before {
+  background: var(--sell);
+  border-color: var(--sell);
+}
+.target-steps.is-path > li.is-active::before {
+  background: var(--amber);
+  border-color: var(--amber);
+  box-shadow: 0 0 0 3px rgba(229, 169, 59, 0.3);
+}
+.target-steps.is-path > li.is-next::before {
+  background: transparent;
+  border-color: var(--amber);
+}
+.target-steps.is-path > li.is-nodocs {
+  border-style: dashed;
+  opacity: 0.75;
+}
+.target-steps.is-path > li.is-nodocs::before {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--faint);
+}
+.target-steps.is-path > li.path-divider::before { display: none; }
+
+/* Parallel fork unit */
+.path-fork {
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 4px 0;
+  background: var(--bg);
+}
+.path-fork-caption {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 4px 2px 2px;
+}
+.target-steps.is-fork-steps { margin: 0; padding: 0; }
+
+/* Segment divider (Beyond Vanguard) */
+.path-divider {
+  list-style: none;
+  margin: 10px 0 6px;
+  padding: 8px 10px;
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.path-divider strong { color: var(--text); }
+
+/* Branch spur */
+.path-spur { margin-top: 12px; }
+.path-spur-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin-bottom: 4px;
+}

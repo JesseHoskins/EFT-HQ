@@ -2042,6 +2042,26 @@ fn target_display_name(token: &str) -> Option<&'static str> {
 /// the dataset's own objective wording for that objective —
 /// objective_texts[i] pairs with objs[i] (fetch_meta appends both
 /// in the same pass). A raw bot-role key never reaches the digest.
+/// v2.30: may a zone string print in a digest? obj_struct zones
+/// are dataset IDs (`Killnewoil`, `quest_zone_hide_2st_mech`, …)
+/// and v2.27 established no zone display-name source exists, so
+/// the digest used to append them raw ("Visit
+/// NosQuests_5_Flaer"). Only a string that already reads as a
+/// human name (multi-word, no underscores, no digits) may print;
+/// anything else is stripped — a raw zone ID never reaches the
+/// digest.
+fn digest_zone_name(z: &str) -> Option<&str> {
+    let z = z.trim();
+    if z.contains(' ')
+        && !z.contains('_')
+        && !z.chars().any(|c| c.is_ascii_digit())
+    {
+        Some(z)
+    } else {
+        None
+    }
+}
+
 pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> String {
     // (stem, full text, optional) — mark/plant objectives for the
     // same item aggregate into one part with a summed count.
@@ -2057,6 +2077,9 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
     let find_items: Vec<&ObjStruct> = objs.iter().filter(|o| o.otype == "findItem").collect();
     for (oi, o) in objs.iter().enumerate() {
         let zone = o.zones.first().cloned();
+        // v2.30: the printable form of the zone (None when the
+        // dataset carries only a raw zone ID).
+        let zone_name = zone.as_deref().and_then(digest_zone_name);
         match o.otype.as_str() {
             "findItem" | "giveItem" => {
                 if o.items.is_empty() {
@@ -2078,10 +2101,22 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
             "findQuestItem" => {
                 if let Some(qi) = &o.quest_item {
                     let mut text = format!("Obtain {}", qi);
-                    if let Some(z) = &zone {
+                    if let Some(z) = zone_name {
                         text.push_str(&format!(" @ {}", z));
                     }
                     push_part(format!("qi:{}", qi), text, o.optional, 0, &mut parts);
+                } else {
+                    // v2.30: an unresolved quest item (v2.27's
+                    // unnamed templates) used to vanish from the
+                    // digest entirely. Surface it as an unnamed-item
+                    // line — present, honest, never invisible.
+                    push_part(
+                        "qi:unnamed".to_string(),
+                        "Obtain quest item — name not published yet".to_string(),
+                        o.optional,
+                        0,
+                        &mut parts,
+                    );
                 }
             }
             "giveQuestItem" => {
@@ -2092,6 +2127,20 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                     if !objs.iter().any(|x| x.otype == "findQuestItem" && x.quest_item.as_deref() == Some(qi.as_str())) {
                         push_part(format!("qi:{}", qi), format!("Hand over {}", qi), o.optional, 0, &mut parts);
                     }
+                } else if !objs
+                    .iter()
+                    .any(|x| x.otype == "findQuestItem" && x.quest_item.is_none())
+                {
+                    // v2.30: unnamed hand-over, same treatment as the
+                    // unnamed find above (a paired unnamed find
+                    // already covers it).
+                    push_part(
+                        "qi:unnamed-give".to_string(),
+                        "Hand over quest item — name not published yet".to_string(),
+                        o.optional,
+                        0,
+                        &mut parts,
+                    );
                 }
             }
             "shoot" => {
@@ -2103,7 +2152,7 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                 if let Some(w) = &o.weapon {
                     suffix.push_str(&format!(" · {}", w));
                 }
-                if let Some(z) = &zone {
+                if let Some(z) = zone_name {
                     suffix.push_str(&format!(" @ {}", z));
                 }
                 let text = if o.targets.is_empty() {
@@ -2148,8 +2197,23 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                 push_part(format!("shoot:{}", text), text, o.optional, 0, &mut parts);
             }
             "visit" => {
-                if let Some(z) = &zone {
+                if let Some(z) = zone_name {
                     push_part(format!("visit:{}", z), format!("Visit {}", z), o.optional, 0, &mut parts);
+                } else if zone.is_some() {
+                    // v2.30: the zone is a raw dataset ID with no
+                    // display name — fall back to the objective's
+                    // own wording instead of printing the ID.
+                    if let Some(wording) =
+                        objective_texts.get(oi).map(|s| s.trim()).filter(|s| !s.is_empty())
+                    {
+                        push_part(
+                            format!("visit-text:{}", wording),
+                            wording.to_string(),
+                            o.optional,
+                            0,
+                            &mut parts,
+                        );
+                    }
                 }
             }
             "mark" => {
@@ -2169,7 +2233,7 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                 if let Some(it) = item {
                     let n = o.count.max(1);
                     let mut text = format!("Plant {}", it);
-                    if let Some(z) = &zone {
+                    if let Some(z) = zone_name {
                         text.push_str(&format!(" @ {}", z));
                     }
                     push_part(format!("plant:{}", it), text, o.optional, n, &mut parts);
@@ -5048,6 +5112,23 @@ fn path_status_summary(
     }
 }
 
+/// v2.30: quest names as they may print in target step lists.
+/// The dataset suffixes variant quests with ` [PVP ZONE]` /
+/// ` [PVE ZONE]` tags (46 quests) — internal tagging that read as
+/// a raw leak wherever a step list rendered the name verbatim.
+/// Only the trailing tag is stripped; the name itself is the
+/// dataset's.
+fn display_quest_name(name: &str) -> String {
+    let n = name.trim_end();
+    let upper = n.to_uppercase();
+    for tag in ["[PVP ZONE]", "[PVE ZONE]"] {
+        if upper.ends_with(tag) {
+            return n[..n.len() - tag.len()].trim_end().to_string();
+        }
+    }
+    name.to_string()
+}
+
 pub fn compute_targets(
     meta: &Meta,
     quest_list: &[Value],
@@ -5152,7 +5233,7 @@ pub fn compute_targets(
         let wiki = qm.wiki.clone().or(p_wiki);
         json!({
             "id": id,
-            "name": qm.name,
+            "name": display_quest_name(&qm.name),
             "trader": qm.trader,
             "maps": quest_maps(qm),
             "state": state_of(id, &qm.name),
@@ -5161,6 +5242,14 @@ pub fn compute_targets(
             "either": either,
             "optional": optional,
             "objectives": objectives,
+            // v2.30: explicit documentation stamp. Every dataset
+            // quest carries objective text, so an empty list means
+            // no source publishes this quest's objectives (the 9
+            // post-Vanguard UNTAR steps) — stated in the payload
+            // instead of an absence the UI had to guess at (the
+            // field used to never be emitted at all, so the
+            // "not documented" line could never render).
+            "objectives_documented": !objectives.is_empty(),
             "wiki": wiki,
             "pct": pct,
             "blocked": blocked,
@@ -5251,7 +5340,12 @@ pub fn compute_targets(
                     let (objs, wiki, pct, blocked) = player_extra(Some(id), id);
                     steps.push(json!({
                         "id": id,
-                        "name": id,
+                        // v2.30: was the raw quest id printed as
+                        // the step's name. The id stays in `id`;
+                        // the name is the honest placeholder (the
+                        // step already carries the Not in dataset
+                        // badge via `missing`).
+                        "name": "Unknown step",
                         "trader": Value::Null,
                         "maps": [],
                         "state": "unknown",
@@ -5261,6 +5355,7 @@ pub fn compute_targets(
                         "optional": false,
                         "missing": true,
                         "objectives": objs,
+                        "objectives_documented": !objs.is_empty(),
                         "wiki": wiki,
                         "pct": pct,
                         "blocked": blocked,
@@ -5271,14 +5366,18 @@ pub fn compute_targets(
         steps
     };
 
-    let chain_steps = |names: &[String], either_names: &[String], optional_names: &[String]| -> Vec<Value> {
+    let chain_steps = |names: &[String],
+                       either_names: &[String],
+                       optional_names: &[String],
+                       group_map: &HashMap<String, (String, Option<String>)>|
+     -> Vec<Value> {
         names
             .iter()
             .map(|n| {
                 let nk = normalize_quest_name(n);
                 let either = either_names.iter().any(|e| normalize_quest_name(e) == nk);
                 let optional = optional_names.iter().any(|e| normalize_quest_name(e) == nk);
-                match by_name.get(&nk) {
+                let mut st = match by_name.get(&nk) {
                     Some((id, qm)) => step(id, qm, either, optional),
                     None => {
                         let (objs, wiki, pct, blocked) = player_extra(None, n);
@@ -5294,12 +5393,24 @@ pub fn compute_targets(
                             "optional": optional,
                             "missing": true,
                             "objectives": objs,
+                            "objectives_documented": !objs.is_empty(),
                             "wiki": wiki,
                             "pct": pct,
                             "blocked": blocked,
                         })
                     }
+                };
+                // v2.30: stamp parallel-group membership (the
+                // UNTAR fork). The chain itself stays a flat name
+                // list; the group is presentation structure the
+                // renderer forks on.
+                if let Some((gid, gnote)) = group_map.get(&nk) {
+                    if let Some(o) = st.as_object_mut() {
+                        o.insert("group".into(), json!(gid));
+                        o.insert("group_note".into(), json!(gnote));
+                    }
                 }
+                st
             })
             .collect()
     };
@@ -5314,6 +5425,20 @@ pub fn compute_targets(
             .and_then(|c| meta.target_chain(c))
             .cloned()
             .unwrap_or_default();
+        // v2.30: parallel groups for this chain, keyed by
+        // normalized member name -> (group id, join note).
+        let mut group_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+        if let Some(c) = chain_opt {
+            for (gi, g) in meta.target_chain_groups(c).iter().enumerate() {
+                let gid = format!("{}#{}", c, gi);
+                for m in &g.members {
+                    group_map.insert(
+                        normalize_quest_name(m),
+                        (gid.clone(), g.note.clone()),
+                    );
+                }
+            }
+        }
         if let Some(until) = until_opt {
             let uk = normalize_quest_name(until);
             let mut names: Vec<String> = Vec::new();
@@ -5326,7 +5451,7 @@ pub fn compute_targets(
                     break;
                 }
             }
-            (chain_steps(&names, &[], &[]), !matched)
+            (chain_steps(&names, &[], &[], &group_map), !matched)
         } else if let Some(ub) = until_before_opt {
             let uk = normalize_quest_name(ub);
             let mut names: Vec<String> = Vec::new();
@@ -5339,11 +5464,11 @@ pub fn compute_targets(
                 }
             }
             names.extend(either.iter().cloned());
-            (chain_steps(&names, either, &[]), !matched)
+            (chain_steps(&names, either, &[], &group_map), !matched)
         } else {
             let mut names = chain;
             names.extend(optional.iter().cloned());
-            (chain_steps(&names, &[], optional), false)
+            (chain_steps(&names, &[], optional, &group_map), false)
         }
     };
 
@@ -5378,6 +5503,7 @@ pub fn compute_targets(
                                     "optional": false,
                                     "missing": true,
                                     "objectives": objs,
+                                    "objectives_documented": !objs.is_empty(),
                                     "wiki": wiki,
                                     "pct": pct,
                                     "blocked": blocked,
@@ -5487,20 +5613,32 @@ pub fn compute_targets(
                         let steps = match tu {
                             Some(qid) if by_id.contains_key(qid) => closure_route(qid),
                             Some(qid) => {
-                                let uname = o.task_unlock_name.as_deref().unwrap_or(qid);
-                                let (objs, wiki, pct, blocked) = player_extra(Some(qid), uname);
+                                // v2.30: was `.unwrap_or(qid)` — a
+                                // dataset-external unlock with no
+                                // shipped name printed its 24-hex
+                                // quest ID as the step's name. The
+                                // honest placeholder instead (the
+                                // step carries the Not in dataset
+                                // badge via `missing`).
+                                let uname = o
+                                    .task_unlock_name
+                                    .as_deref()
+                                    .map(display_quest_name)
+                                    .unwrap_or_else(|| "Unknown step".to_string());
+                                let (objs, wiki, pct, blocked) = player_extra(Some(qid), &uname);
                                 vec![json!({
                                     "id": qid,
                                     "name": uname,
                                     "trader": Value::Null,
                                     "maps": [],
-                                    "state": state_of(qid, uname),
+                                    "state": state_of(qid, &uname),
                                     "min_level": Value::Null,
                                     "exp": 0,
                                     "either": false,
                                     "optional": false,
                                     "missing": true,
                                     "objectives": objs,
+                                    "objectives_documented": !objs.is_empty(),
                                     "wiki": wiki,
                                     "pct": pct,
                                     "blocked": blocked,
@@ -5588,20 +5726,27 @@ pub fn compute_targets(
                         let steps = match tu {
                             Some(qid) if by_id.contains_key(qid) => closure_route(qid),
                             Some(qid) => {
-                                let uname = b.task_unlock_name.as_deref().unwrap_or(qid);
-                                let (objs, wiki, pct, blocked) = player_extra(Some(qid), uname);
+                                // v2.30: same raw-ID fallback as the
+                                // trader-offer builder above.
+                                let uname = b
+                                    .task_unlock_name
+                                    .as_deref()
+                                    .map(display_quest_name)
+                                    .unwrap_or_else(|| "Unknown step".to_string());
+                                let (objs, wiki, pct, blocked) = player_extra(Some(qid), &uname);
                                 vec![json!({
                                     "id": qid,
                                     "name": uname,
                                     "trader": Value::Null,
                                     "maps": [],
-                                    "state": state_of(qid, uname),
+                                    "state": state_of(qid, &uname),
                                     "min_level": Value::Null,
                                     "exp": 0,
                                     "either": false,
                                     "optional": false,
                                     "missing": true,
                                     "objectives": objs,
+                                    "objectives_documented": !objs.is_empty(),
                                     "wiki": wiki,
                                     "pct": pct,
                                     "blocked": blocked,
@@ -5911,6 +6056,16 @@ pub fn compute_targets(
                 def.kind.as_str()
             };
 
+            // v2.30: an achieved case is OWNED — its primary status
+            // stops pitching acquisition. The old payload said
+            // achieved: true next to "Available to barter", and the
+            // detail header pitched "Closest: … — Ready now" on an
+            // item already in the stash.
+            let (p_status, p_summary) = if achieved {
+                ("owned", "In your stash")
+            } else {
+                (p_status, p_summary)
+            };
             out.push(json!({
                 "id": def.id,
                 "title": def.title,
@@ -5928,6 +6083,8 @@ pub fn compute_targets(
                 "achieved": achieved,
                 "primary_status": p_status,
                 "primary_status_summary": p_summary,
+                "variant_of": def.variant_of,
+                "slots": def.slots,
                 "paths_count": path_values.len(),
                 "paths": path_values,
             }));
@@ -5954,6 +6111,7 @@ pub fn compute_targets(
                             "optional": false,
                             "missing": true,
                             "objectives": objs,
+                            "objectives_documented": !objs.is_empty(),
                             "wiki": wiki,
                             "pct": pct,
                             "blocked": blocked,
@@ -6011,6 +6169,8 @@ pub fn compute_targets(
             "steps_done": done_count,
             "route_exp": route_exp,
             "achieved": total > 0 && done_count >= total && gates_met,
+            "variant_of": def.variant_of,
+            "slots": def.slots,
         }));
     }
     out
@@ -7190,6 +7350,322 @@ mod tests {
         // Legacy leaderboards remain for other consumers.
         assert_eq!(loot["best_trader"].as_array().unwrap().len(), 2);
         assert_eq!(loot["best_flea"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    #[test]
+    fn v230_digest_zones_and_unnamed_quest_items() {
+        // Raw zone IDs never print: a shoot objective zoned to a
+        // dataset ID reads as a plain kill line.
+        let mut s = os("shoot");
+        s.targets = vec!["assaultGroup".into(), "Marksman".into(), "Savage".into()];
+        s.count = 5;
+        s.zones = vec!["Killnewoil".into()];
+        assert_eq!(build_quest_digest(&[s], &[]), "Kill Scavs ×5");
+        // A zone string that already reads as a human name prints.
+        let mut s2 = os("shoot");
+        s2.targets = vec!["Any".into()];
+        s2.count = 3;
+        s2.zones = vec!["Health Resort".into()];
+        assert_eq!(
+            build_quest_digest(&[s2], &[]),
+            "Kill any target ×3 @ Health Resort"
+        );
+        // findQuestItem with a named item + ID zone: no @ suffix.
+        let mut f = os("findQuestItem");
+        f.quest_item = Some("Mysterious Case".into());
+        f.zones = vec!["quest_zone_hide_2st_mech".into()];
+        assert_eq!(build_quest_digest(&[f], &[]), "Obtain Mysterious Case");
+        // Unresolved quest items surface as unnamed-item lines
+        // instead of vanishing from the digest.
+        let unnamed = os("findQuestItem");
+        assert_eq!(
+            build_quest_digest(&[unnamed], &[]),
+            "Obtain quest item — name not published yet"
+        );
+        let unnamed_give = os("giveQuestItem");
+        assert_eq!(
+            build_quest_digest(&[unnamed_give], &[]),
+            "Hand over quest item — name not published yet"
+        );
+        // A visit to an ID-only zone falls back to the objective's
+        // own wording…
+        let mut v = os("visit");
+        v.zones = vec!["prapor_hq_area_check_1".into()];
+        let wording = vec!["Visit Prapor's office in the command bunker".to_string()];
+        assert_eq!(
+            build_quest_digest(&[v], &wording),
+            "Visit Prapor's office in the command bunker"
+        );
+        // …and with no wording available, produces no part — the
+        // client falls back to the objective text. Never the raw ID.
+        let mut v2 = os("visit");
+        v2.zones = vec!["prapor_hq_area_check_1".into()];
+        assert_eq!(build_quest_digest(&[v2], &[]), "");
+    }
+
+    #[test]
+    fn v230_targets_owned_status_variant_and_stamps() {
+        let dir = TestDir::new("v230-targets");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "quests": {
+                    "aaaa14001f3b0c00000000aa": { "name": "Radio Silence", "trader": "Peacekeeper", "objectives": [] },
+                    "aaaa13e179f59dfc4a9f698e": { "name": "Peace Begins with Me", "trader": "Peacekeeper", "objectives": ["Do the thing"] }
+                },
+                "target_chains": { "untar": ["Peace Begins with Me", "Radio Silence"] },
+                "targets": [
+                    { "id": "medkit-case", "title": "Medkit Case", "item_id": "item1", "derive_paths": true,
+                      "variant_of": "untar-medkit-case", "slots": 64 },
+                    { "id": "untar-line-t", "title": "Line", "kind": "chain", "chain": "untar" },
+                    { "id": "zoned-t", "title": "Zoned", "kind": "root", "root": "Zoned Quest [PVP ZONE]" }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": {},
+                "items": { "item1": "Medkit Case" },
+                "quests": {
+                    "qzone": { "name": "Zoned Quest [PVP ZONE]", "trader": "Prapor", "experience": 100, "requires": [], "objectives": ["Objective text"] }
+                },
+                "barters": [
+                    { "item": "item1", "trader": "Therapist", "level": 1, "requires": [] }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let mut manual = Manual::default();
+        manual.trader_state.insert(
+            "Therapist".to_string(),
+            TraderState { ll: Some(1), rep: None, captured_utc: None },
+        );
+        let targets = compute_targets(&meta, &[], &manual, 20);
+        assert_eq!(targets.len(), 3);
+
+        // The barter is open (Therapist LL1 held, no steps) -> the
+        // target is achieved and its primary status says OWNED,
+        // not "Available to barter".
+        let case = &targets[0];
+        assert_eq!(case["achieved"], true);
+        assert_eq!(case["primary_status"], "owned");
+        assert_eq!(case["primary_status_summary"], "In your stash");
+        assert_eq!(case["variant_of"], "untar-medkit-case");
+        assert_eq!(case["slots"], 64);
+
+        // Chain steps carry the explicit documentation stamp: the
+        // override quest WITH objectives is documented; the one
+        // with an empty list (the post-Vanguard shape) is stamped
+        // false instead of leaving the field absent.
+        let line = &targets[1];
+        let steps = line["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0]["objectives_documented"], true);
+        assert_eq!(steps[1]["name"], "Radio Silence");
+        assert_eq!(steps[1]["objectives_documented"], false);
+
+        // [PVP ZONE] dataset tags never reach step lists.
+        let zoned = &targets[2];
+        assert_eq!(zoned["steps"][0]["name"], "Zoned Quest");
+        assert_eq!(zoned["steps"][0]["objectives_documented"], true);
+    }
+
+    #[test]
+    fn v230_chain_groups_stamp_fork_and_bad_nests_are_dropped() {
+        let write_meta = |dir: &TestDir, groups: serde_json::Value| {
+            fs::write(
+                dir.0.join("season_overrides.json"),
+                serde_json::json!({
+                    "quests": {
+                        "g1": { "name": "Alpha", "trader": "Prapor", "objectives": ["a"] },
+                        "g2": { "name": "Beta", "trader": "Prapor", "objectives": ["b"] },
+                        "g3": { "name": "Gamma", "trader": "Prapor", "objectives": ["c"] },
+                        "g4": { "name": "Delta", "trader": "Prapor", "objectives": ["d"] }
+                    },
+                    "target_chains": { "untar": ["Alpha", "Beta", "Gamma", "Delta"] },
+                    "target_chain_groups": groups,
+                    "targets": [
+                        { "id": "line-t", "title": "Line", "kind": "chain", "chain": "untar" }
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                dir.0.join("tarkov-meta.json"),
+                serde_json::json!({ "traders": {}, "items": {}, "quests": {} }).to_string(),
+            )
+            .unwrap();
+        };
+
+        // Well-formed group stamps both members with a shared id +
+        // the join note; single-member and empty-name groups are
+        // dropped at load and stamp nothing.
+        let dir = TestDir::new("v230-groups");
+        write_meta(
+            &dir,
+            serde_json::json!({ "untar": [
+                { "members": ["Beta", "Gamma"], "note": "Both required before Delta" },
+                { "members": ["Delta"] },
+                { "members": ["", "Alpha"] }
+            ] }),
+        );
+        let meta = Meta::load(&dir.0);
+        let targets = compute_targets(&meta, &[], &Manual::default(), 20);
+        let steps = targets[0]["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 4);
+        assert!(steps[0].get("group").is_none(), "Alpha ungrouped");
+        assert_eq!(steps[1]["group"], "untar#0");
+        assert_eq!(steps[2]["group"], "untar#0");
+        assert_eq!(steps[1]["group_note"], "Both required before Delta");
+        assert!(steps[3].get("group").is_none(), "Delta ungrouped");
+
+        // A malformed groups payload (wrong type entirely) fails
+        // only the lenient side parse: targets and steps still
+        // load, ungrouped — the main overrides parse is untouched.
+        let dir2 = TestDir::new("v230-groups-bad");
+        write_meta(&dir2, serde_json::json!({ "untar": "notalist" }));
+        let meta2 = Meta::load(&dir2.0);
+        let targets2 = compute_targets(&meta2, &[], &Manual::default(), 20);
+        assert_eq!(targets2.len(), 1);
+        let steps2 = targets2[0]["steps"].as_array().unwrap();
+        assert_eq!(steps2.len(), 4);
+        assert!(steps2.iter().all(|s| s.get("group").is_none()));
+    }
+
+    #[test]
+    fn v230_dataset_external_unlock_without_name_is_unknown_step() {
+        let dir = TestDir::new("v230-unknown-step");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            serde_json::json!({
+                "quests": {},
+                "targets": [
+                    { "id": "case-t", "title": "Case", "item_id": "item1", "derive_paths": true }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            serde_json::json!({
+                "traders": {},
+                "items": { "item1": "Some Case" },
+                "quests": {},
+                "barters": [
+                    { "item": "item1", "trader": "Mechanic", "level": 1,
+                      "task_unlock": "deadbeefdeadbeefdeadbeef", "requires": [] }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let targets = compute_targets(&meta, &[], &Manual::default(), 20);
+        let paths = targets[0]["paths"].as_array().unwrap();
+        let qb = paths
+            .iter()
+            .find(|p| p["kind"] == "quest_barter")
+            .expect("quest-unlock barter path");
+        let st = &qb["steps"][0];
+        assert_eq!(st["name"], "Unknown step", "never the raw quest id");
+        assert_eq!(st["missing"], true);
+        assert_eq!(st["id"], "deadbeefdeadbeefdeadbeef", "the id itself is preserved");
+    }
+
+    #[test]
+    fn v230_shipped_overrides_carry_no_machine_tokens() {
+        // Data lint over the SHIPPED season_overrides.json: no
+        // hand-authored objective or quest name may carry a machine
+        // token — an `eol_` zone id pasted as a parenthetical, a
+        // raw bot key, or a 24-hex quest ID. (The dataset is clean;
+        // these leaks were ours, in the curated file.)
+        fn paren_contents(t: &str) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut depth = 0usize;
+            let mut cur = String::new();
+            for ch in t.chars() {
+                match ch {
+                    '(' => {
+                        depth += 1;
+                        if depth > 1 {
+                            cur.push(ch);
+                        }
+                    }
+                    ')' => {
+                        if depth == 1 {
+                            out.push(cur.clone());
+                            cur.clear();
+                        } else if depth > 1 {
+                            cur.push(ch);
+                        }
+                        depth = depth.saturating_sub(1);
+                    }
+                    _ => {
+                        if depth >= 1 {
+                            cur.push(ch);
+                        }
+                    }
+                }
+            }
+            out
+        }
+        fn has_camel_hump(s: &str) -> bool {
+            let cs: Vec<char> = s.chars().collect();
+            cs.windows(2).any(|w| w[0].is_lowercase() && w[1].is_uppercase())
+        }
+        fn has_hex24(t: &str) -> bool {
+            let cs: Vec<char> = t.chars().collect();
+            let mut run = 0usize;
+            for c in cs.iter().chain(std::iter::once(&' ')) {
+                if c.is_ascii_hexdigit() {
+                    run += 1;
+                } else {
+                    if run == 24 {
+                        return true;
+                    }
+                    run = 0;
+                }
+            }
+            false
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/data/season_overrides.json");
+        let raw = fs::read_to_string(path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let quests = v["quests"].as_object().unwrap();
+        let mut checked = 0usize;
+        for (qid, q) in quests {
+            let mut texts: Vec<&str> = Vec::new();
+            if let Some(n) = q["name"].as_str() {
+                texts.push(n);
+            }
+            if let Some(objs) = q["objectives"].as_array() {
+                texts.extend(objs.iter().filter_map(|o| o.as_str()));
+            }
+            for t in texts {
+                checked += 1;
+                assert!(
+                    !t.contains("eol_") && !t.contains("_eol"),
+                    "eol machine token in {qid}: {t}"
+                );
+                assert!(!has_hex24(t), "24-hex id in {qid}: {t}");
+                for c in paren_contents(t) {
+                    let single_token = !c.contains(' ');
+                    assert!(
+                        !single_token || (!c.contains('_') && !has_camel_hump(&c)),
+                        "machine parenthetical ({c}) in {qid}: {t}"
+                    );
+                }
+            }
+        }
+        assert!(checked > 100, "lint actually covered the file ({checked} strings)");
     }
 
     #[test]

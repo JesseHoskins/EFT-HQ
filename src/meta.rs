@@ -544,6 +544,38 @@ pub struct TargetDef {
     pub ll_gates: HashMap<String, i64>,
     #[serde(default)]
     pub fence_rep_gate: Option<f64>,
+    /// v2.30: id of the sibling target this item is a variant of
+    /// (regular case <-> UNTAR case). An explicit curated pair —
+    /// never derived by string matching. Unknown to pre-v2.30 code,
+    /// which ignores the key (data-first push safety).
+    #[serde(default)]
+    pub variant_of: Option<String>,
+    /// v2.30: container slot count for case targets (the regular
+    /// Medicine Case's 64 vs the UNTAR variant's 80, etc.), shown
+    /// in the variant panel.
+    #[serde(default)]
+    pub slots: Option<i64>,
+}
+
+/// v2.30: one parallel group inside a target chain — steps that
+/// run side by side and rejoin (the UNTAR line's Decapitate the
+/// Hydra + In and Out pair before Full Disclosure). Members are
+/// quest names as they appear in `target_chains`.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct TargetChainGroup {
+    #[serde(default)]
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// v2.30: lenient side-parse of season_overrides.json for the
+/// `target_chain_groups` key only (see the Meta field doc for why
+/// this is a sibling key rather than a nested chain array).
+#[derive(Deserialize, Default)]
+struct ChainGroupsFile {
+    #[serde(default)]
+    target_chain_groups: HashMap<String, Vec<TargetChainGroup>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -828,6 +860,16 @@ pub struct Meta {
     key_item_ids: HashSet<String>,
     targets: Vec<TargetDef>,
     target_chains: HashMap<String, Vec<String>>,
+    /// v2.30: parallel step groups per chain (the UNTAR fork),
+    /// from the `target_chain_groups` key of season_overrides.json.
+    /// A sibling key, NOT a nested array inside `target_chains`:
+    /// pre-v2.30 code parses `target_chains` as Vec<String>, so a
+    /// nested array would fail its whole OverridesFile parse and
+    /// silently drop every override (verified by probe). The
+    /// sibling key is ignored by old code and parsed leniently
+    /// here, separately, so a malformed group can never take the
+    /// main overrides parse down with it.
+    target_chain_groups: HashMap<String, Vec<TargetChainGroup>>,
     night_only_quests: HashSet<String>,
     hideout_stations: Vec<HideoutStationMeta>,
     hideout_source: Option<String>,
@@ -1053,6 +1095,25 @@ impl Meta {
                     .collect();
                 m.targets = f.targets;
                 m.target_chains = f.target_chains;
+                // v2.30: parallel chain groups parse separately and
+                // leniently from the same bytes (see the field doc).
+                if let Ok(gf) = serde_json::from_slice::<ChainGroupsFile>(&b) {
+                    m.target_chain_groups = gf
+                        .target_chain_groups
+                        .into_iter()
+                        .map(|(chain, groups)| {
+                            let kept: Vec<TargetChainGroup> = groups
+                                .into_iter()
+                                .filter(|g| {
+                                    g.members.len() >= 2
+                                        && g.members.iter().all(|m| !m.trim().is_empty())
+                                })
+                                .collect();
+                            (chain, kept)
+                        })
+                        .filter(|(_, groups)| !groups.is_empty())
+                        .collect();
+                }
                 m.night_only_quests = f
                     .night_only_quests
                     .into_iter()
@@ -1247,6 +1308,15 @@ impl Meta {
 
     pub fn target_chain(&self, name: &str) -> Option<&Vec<String>> {
         self.target_chains.get(name)
+    }
+
+    /// v2.30: the parallel groups declared for a chain (empty when
+    /// the chain has none or the data was malformed).
+    pub fn target_chain_groups(&self, chain: &str) -> &[TargetChainGroup] {
+        self.target_chain_groups
+            .get(chain)
+            .map(|g| g.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn craft_for(&self, item_id: &str) -> Option<&CraftMeta> {

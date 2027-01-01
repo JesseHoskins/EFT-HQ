@@ -2243,7 +2243,7 @@ function targetStepMetaParts(st) {
   return meta;
 }
 
-function targetStepBadgesHtml(st) {
+function targetStepBadgesHtml(st, extra = "") {
   const state = String(st.state || "");
   const pct = typeof st.pct === "number" && Number.isFinite(st.pct) ? Math.round(st.pct) : null;
   const badges = [
@@ -2262,10 +2262,34 @@ function targetStepBadgesHtml(st) {
   const wikiHtml = wiki
     ? `<a class="step-wiki" href="${esc(wiki)}" target="_blank" rel="noopener" title="Open this quest on the Escape from Tarkov wiki">Wiki ↗</a>`
     : "";
-  return `${badges}${wikiHtml}`;
+  return `${badges}${extra}${wikiHtml}`;
 }
 
-function renderTargetStepFullHtml(st, i, toggleKey) {
+// v2.30: branch (optional) steps carry no sequence number — the
+// header count (which excludes them server-side) and the numbered
+// rows now count the same steps. The Branch badge + spur styling
+// carry the distinction instead.
+function stepIdxHtml(st, i) {
+  return st.optional ? "" : String(i + 1);
+}
+
+// v2.30: steps show the imagery the app already ships — the
+// trader's portrait and, for single-map steps, the map thumbnail.
+// Multi-map steps get no thumbnail: the override schema's single
+// map field can't hold them all, and a guessed map is worse than
+// none (their names stay in the meta text).
+function stepImageryHtml(st) {
+  const portrait = st.trader
+    ? `<span class="step-portrait">${renderTraderPortrait(st.trader)}</span>`
+    : "";
+  const art = Array.isArray(st.maps) && st.maps.length === 1 ? MAP_ART[st.maps[0]] : null;
+  const thumb = art
+    ? `<img class="step-map-thumb" src="${esc(art.src)}" alt="" loading="lazy" title="${esc(st.maps[0])}">`
+    : "";
+  return { portrait, thumb };
+}
+
+function renderTargetStepFullHtml(st, i, toggleKey, opts = {}) {
   const state = String(st.state || "");
   const meta = targetStepMetaParts(st);
   const objs = Array.isArray(st.objectives)
@@ -2277,33 +2301,88 @@ function renderTargetStepFullHtml(st, i, toggleKey) {
       ? `<div class="step-nodocs">Objectives not documented yet.</div>`
       : "");
   const nameAttrs = toggleKey ? ` data-step-toggle="${esc(toggleKey)}" role="button" tabindex="0" title="Collapse"` : "";
-  return `<li class="target-step${state === "completed" ? " is-done" : ""}">
-    <span class="step-idx num">${i + 1}</span>
+  const { portrait, thumb } = stepImageryHtml(st);
+  return `<li class="target-step${state === "completed" ? " is-done" : ""}${opts.extraClass ? ` ${opts.extraClass}` : ""}">
+    <span class="step-idx num">${stepIdxHtml(st, i)}</span>
+    ${portrait}
     <span class="step-main"><span class="step-name"${nameAttrs}>${esc(st.name)}</span>
     ${meta.length ? `<span class="step-meta">${meta.join(" · ")}</span>` : ""}${objsHtml}</span>
-    <span class="step-badges">${targetStepBadgesHtml(st)}</span>
+    ${thumb}
+    <span class="step-badges">${targetStepBadgesHtml(st, opts.extraBadges || "")}</span>
   </li>`;
 }
 
-function renderTargetStepLineHtml(st, i, toggleKey) {
+function renderTargetStepLineHtml(st, i, toggleKey, opts = {}) {
   const state = String(st.state || "");
   const maps = Array.isArray(st.maps) && st.maps.length ? st.maps.join(", ") : "";
   const attrs = toggleKey ? ` data-step-toggle="${esc(toggleKey)}" role="button" tabindex="0" title="Expand step"` : "";
-  return `<li class="target-step is-line${state === "completed" ? " is-done" : ""}"${attrs}>
-    <span class="step-idx num">${i + 1}</span>
+  const { portrait, thumb } = stepImageryHtml(st);
+  return `<li class="target-step is-line${state === "completed" ? " is-done" : ""}${opts.extraClass ? ` ${opts.extraClass}` : ""}"${attrs}>
+    <span class="step-idx num">${stepIdxHtml(st, i)}</span>
+    ${portrait}
     <span class="step-line-name">${toggleKey ? "▸ " : ""}${esc(st.name)}</span>
     ${maps ? `<span class="step-line-map">${esc(maps)}</span>` : ""}
-    <span class="step-badges">${targetStepBadgesHtml(st)}</span>
+    ${thumb}
+    <span class="step-badges">${targetStepBadgesHtml(st, opts.extraBadges || "")}</span>
   </li>`;
 }
 
-function renderStepperHtml(steps, routeKey) {
-  if (!Array.isArray(steps) || !steps.length) return "";
+// v2.30 frontier: where the player actually stands in a step
+// list. Active/turn-in steps are the frontier; "next" is the
+// first not-started step AFTER the last completed/active one
+// (never a claim about unlock order — a step the game already
+// shows active outranks sequence). Branch (optional) steps are
+// a spur, never the frontier. The old rule — first 3 unfinished
+// in chain order — expanded three not-started quests while the
+// player's one active step sat collapsed below them.
+function stepFrontier(steps) {
+  const main = steps.map((st, i) => [st, i]).filter(([st]) => !st.optional);
+  const actives = main.filter(([st]) => st.state === "active" || st.state === "turnin");
+  let lastProgress = -1;
+  for (const [st, i] of main) {
+    if (st.state === "completed" || st.state === "active" || st.state === "turnin") {
+      lastProgress = Math.max(lastProgress, i);
+    }
+  }
+  let next = null;
+  for (const [st, i] of main) {
+    if (i > lastProgress && (st.state === "not_started" || st.state === "available")) {
+      next = i;
+      break;
+    }
+  }
+  if (next === null && !main.length) next = null;
+  return {
+    activeIdx: new Set(actives.map(([, i]) => i)),
+    activeNames: actives.map(([st]) => st.name),
+    nextIdx: next,
+    nextName: next !== null ? steps[next].name : null,
+  };
+}
+
+function renderTerminalNodeHtml(route, icon) {
+  if (!route) return "";
+  const terminalKinds = ["barter", "quest_barter", "trader_purchase", "craft", "quest_reward"];
+  if (!terminalKinds.includes(String(route.kind || ""))) return "";
+  return `<div class="target-terminal">
+    ${icon ? renderItemIcon(icon) : ""}
+    <span class="target-terminal-main"><strong>${esc(route.label || route.kind)}</strong>${route.price_label ? ` · <span class="num">${esc(route.price_label)}</span>` : ""}${route.status_summary ? ` — ${esc(route.status_summary)}` : ""}</span>
+  </div>`;
+}
+
+function renderStepperHtml(steps, routeKey, route = null, icon = null) {
+  if (!Array.isArray(steps) || !steps.length) return renderTerminalNodeHtml(route, icon);
   const indexed = steps.map((st, i) => [st, i]);
   const doneSteps = indexed.filter(([st]) => st.state === "completed");
   const openSteps = indexed.filter(([st]) => st.state !== "completed");
-  const frontier = openSteps.slice(0, 3);
-  const downstream = openSteps.slice(3);
+  // v2.30: the frontier is the player's position — active steps
+  // and the next step render in full; everything else collapses
+  // to a line (click to expand, as before).
+  const fr = stepFrontier(steps);
+  const isFrontier = (st, i) =>
+    st.state === "active" || st.state === "turnin" || i === fr.nextIdx;
+  const frontier = openSteps.filter(([st, i]) => isFrontier(st, i));
+  const downstream = openSteps.filter(([st, i]) => !isFrontier(st, i));
   let html = "";
   if (doneSteps.length) {
     const doneKey = `${routeKey}|done`;
@@ -2323,6 +2402,105 @@ function renderStepperHtml(steps, routeKey) {
         ? renderTargetStepFullHtml(st, i, key)
         : renderTargetStepLineHtml(st, i, key);
     }).join("")}</ol>`;
+  }
+  html += renderTerminalNodeHtml(route, icon);
+  return html;
+}
+
+// v2.30: chain targets render as a PATH, not a list — a rail with
+// state-drawn nodes, the completed run compressed into the rail,
+// parallel groups drawn as a fork, branch steps as a spur, and
+// the undocumented tail as a named segment of dashed no-intel
+// nodes. Step states render exactly as the data reports them:
+// the fork's join never draws a lock the game contradicts (Full
+// Disclosure is already active while In and Out still runs).
+function renderChainPathHtml(steps, routeKey, target) {
+  if (!Array.isArray(steps) || !steps.length) return "";
+  const indexed = steps.map((st, i) => [st, i]);
+  // A completed fork member whose partner is still open renders
+  // in the fork, not in the completed run — the rail must not
+  // visually restart past the branch.
+  const groupHasOpen = new Map();
+  for (const st of steps) {
+    if (st.group && st.state !== "completed") groupHasOpen.set(st.group, true);
+  }
+  const inLiveFork = (st) => Boolean(st.group && groupHasOpen.get(st.group));
+  const doneSteps = indexed.filter(([st]) => st.state === "completed" && !inLiveFork(st));
+  const flow = indexed.filter(([st]) => !(st.state === "completed" && !inLiveFork(st)));
+  const mainFlow = flow.filter(([st]) => !st.optional);
+  const spurFlow = flow.filter(([st]) => st.optional);
+  const fr = stepFrontier(steps);
+  const isNoIntel = (st) => st.objectives_documented === false && st.state === "not_started";
+  const rowOpts = (st, i) => {
+    const o = {};
+    const cls = [];
+    if (st.state === "active" || st.state === "turnin") cls.push("is-active");
+    if (i === fr.nextIdx) {
+      cls.push("is-next");
+      o.extraBadges = `<span class="step-badge next">Next in line</span>`;
+    }
+    if (isNoIntel(st)) {
+      cls.push("is-nodocs");
+      o.extraBadges = `<span class="step-badge nodocs">No intel yet</span>`;
+    }
+    if (cls.length) o.extraClass = cls.join(" ");
+    return o;
+  };
+  const renderRow = (st, i) => {
+    const key = `${routeKey}|${i}`;
+    const full =
+      st.state === "active" || st.state === "turnin" || i === fr.nextIdx;
+    if (full) return renderTargetStepFullHtml(st, i, null, rowOpts(st, i));
+    return targetStepsOpen.has(key)
+      ? renderTargetStepFullHtml(st, i, key, rowOpts(st, i))
+      : renderTargetStepLineHtml(st, i, key, rowOpts(st, i));
+  };
+  let html = "";
+  if (doneSteps.length) {
+    const doneKey = `${routeKey}|done`;
+    const open = targetStepsOpen.has(doneKey);
+    const first = doneSteps[0][0];
+    const last = doneSteps[doneSteps.length - 1][0];
+    const range = doneSteps.length > 1
+      ? ` — ${esc(first.name)} → ${esc(last.name)}`
+      : ` — ${esc(first.name)}`;
+    html += `<div class="step-done-block path-done">
+      <button type="button" class="step-done-toggle" data-done-toggle="${esc(doneKey)}">${open ? "▾" : "▸"} ✓ <span class="num">${doneSteps.length}</span> completed${range}</button>
+      ${open ? `<ol class="target-steps is-compact">${doneSteps.map(([st, i]) => renderTargetStepLineHtml(st, i, null)).join("")}</ol>` : ""}
+    </div>`;
+  }
+  // Units: consecutive same-group steps fork; the UNTAR tail of
+  // undocumented steps opens with a segment divider (UNTAR-only
+  // copy — the wiki's coverage ending at Vanguard is a fact
+  // about this chain, not a generic claim).
+  let units = "";
+  let dividerShown = false;
+  for (let k = 0; k < mainFlow.length; k++) {
+    const [st, i] = mainFlow[k];
+    if (
+      target.id === "untar-line" && !dividerShown && isNoIntel(st)
+    ) {
+      units += `<li class="path-divider"><span><strong>Beyond Vanguard</strong> — names and order are confirmed; objectives for these steps are not published anywhere yet. The official wiki's UNTAR coverage ends at Vanguard.</span></li>`;
+      dividerShown = true;
+    }
+    if (st.group) {
+      const members = [[st, i]];
+      while (k + 1 < mainFlow.length && mainFlow[k + 1][0].group === st.group) {
+        k++;
+        members.push(mainFlow[k]);
+      }
+      const note = members[0][0].group_note;
+      units += `<li class="path-fork"><ol class="target-steps is-fork-steps">${members
+        .map(([mst, mi]) => renderRow(mst, mi))
+        .join("")}</ol>${note ? `<div class="path-fork-caption">${esc(note)}</div>` : ""}</li>`;
+      continue;
+    }
+    units += renderRow(st, i);
+  }
+  html += `<ol class="target-steps is-path">${units}</ol>`;
+  if (spurFlow.length) {
+    html += `<div class="path-spur"><div class="path-spur-label">Branches</div>
+      <ol class="target-steps is-compact">${spurFlow.map(([st, i]) => renderRow(st, i)).join("")}</ol></div>`;
   }
   return html;
 }
@@ -2347,8 +2525,14 @@ function renderRouteSummaryHtml(route) {
     .sort((a, b) => b[1] - a[1])
     .map(([m, n]) => `<span class="route-map-pill">${esc(m)} ×<span class="num">${n}</span></span>`)
     .join("");
+  // v2.30: a route with no steps has no progress figure — the
+  // old unconditional lead-in rendered "0/0 steps · 0%", a summary
+  // of nothing that read as broken.
+  const progressHtml = total > 0
+    ? `<span class="route-sum-progress"><span class="num">${done}/${total}</span> steps · <span class="num">${pct}%</span></span>`
+    : "";
   return `<div class="route-summary">
-    <span class="route-sum-progress"><span class="num">${done}/${total}</span> steps · <span class="num">${pct}%</span></span>
+    ${progressHtml}
     ${xpLeft ? `<span class="route-sum-xp">≈<span class="num">${xpLeft.toLocaleString()}</span> XP left</span>` : ""}
     ${unmet.length
       ? `<span class="route-sum-gates">${unmet.map(targetGateChip).join("")}</span>`
@@ -2403,6 +2587,96 @@ function targetOverviewRemaining(t) {
   return Math.max(0, (Number(t.steps_total) || 0) - (Number(t.steps_done) || 0));
 }
 
+// v2.30: glyph tiles for the icon-less chain targets — no target
+// header is text-only again. Colors sit in the trader-dot palette
+// family; the UNTAR tile is UNTAR blue.
+const TARGET_GLYPHS = {
+  "untar-line": { text: "UN", bg: "#2e5f8a" },
+  "guiding-hand": { text: "GH", bg: "#6a5687" },
+  "kappa": { text: "κ", bg: "#77612f" },
+  "lightkeeper": { text: "LK", bg: "#44685a" },
+};
+
+function targetGlyphHtml(t, size = "") {
+  const fallback = String(t.title || "?")
+    .trim()
+    .split(/\s+/)
+    .map((w) => w[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+  const g = TARGET_GLYPHS[t.id] || { text: fallback || "?", bg: "#5f6672" };
+  return `<span class="target-glyph${size ? ` is-${size}` : ""}" style="--glyph-bg:${g.bg}" aria-hidden="true">${esc(g.text)}</span>`;
+}
+
+// v2.30: the frontier line for a chain target, derived purely
+// from step states — activity claims, never sequence claims.
+function targetFrontierLine(steps) {
+  const fr = stepFrontier(Array.isArray(steps) ? steps : []);
+  const parts = [];
+  if (fr.activeNames.length) parts.push(`Active: ${fr.activeNames.join(" · ")}`);
+  if (fr.nextName) parts.push(`Next: ${fr.nextName}`);
+  return parts.join(" — ");
+}
+
+// v2.30: the variant panel — the achieved case page's one job.
+// The pairing is the explicit `variant_of` data link, never
+// string matching; slot counts are data too.
+function variantPanelHtml(sel, targets) {
+  if (!sel.variant_of) return "";
+  const v = targets.find((t) => t.id === sel.variant_of);
+  if (!v) return "";
+  const statusFor = (t) => {
+    if (t.achieved) return `<span class="variant-have">You have this</span>`;
+    const p = Array.isArray(t.paths) && t.paths.length ? t.paths[0] : null;
+    const total = p ? Number(p.steps_total) || 0 : Number(t.steps_total) || 0;
+    const done = p ? Number(p.steps_done) || 0 : Number(t.steps_done) || 0;
+    const gate = (Array.isArray(t.gates) ? t.gates : []).find((g) => !g.met);
+    const bits = [];
+    if (total > 0) bits.push(`${done}/${total} chain steps`);
+    if (gate) bits.push(String(gate.label));
+    return `Not yet${bits.length ? ` — ${esc(bits.join(" · "))}` : ""}`;
+  };
+  const rowFor = (t) => `<div class="variant-row">
+      <span class="variant-face">${t.icon ? renderItemIcon(t.icon) : targetGlyphHtml(t, "card")}</span>
+      <span class="variant-name">${esc(t.title)}</span>
+      <span class="variant-slots num">${t.slots ? `${Number(t.slots)} slots` : ""}</span>
+      <span class="variant-status">${statusFor(t)}</span>
+    </div>`;
+  return `<div class="variant-panel">
+    <div class="variant-panel-head">Variants — separate items, not interchangeable</div>
+    ${rowFor(sel)}
+    ${rowFor(v)}
+    <button type="button" class="variant-open" data-target-open="${esc(v.id)}">Open the ${esc(v.title)} target</button>
+  </div>`;
+}
+
+function targetCrumbHtml(sel) {
+  return `<div class="target-crumb">
+    <button type="button" class="target-crumb-back" id="target-back">‹ Targets</button>
+    <span class="target-crumb-sep">/</span>
+    <span class="target-crumb-cur">${esc(sel.title)}</span>
+  </div>`;
+}
+
+// v2.30: one sticky header for every target detail — icon or
+// glyph tile at 64px, state badge, and ONE derived next-action
+// line, so every detail page answers "what do I do about this?"
+// in the same place.
+function targetHeadHtml(sel, actionLineHtml) {
+  const isCase = Array.isArray(sel.paths) && sel.paths.length > 0;
+  const badge = sel.achieved
+    ? ` <span class="target-done-badge">${isCase ? "Owned" : "Achieved"}</span>`
+    : "";
+  return `<div class="target-detail-head">
+    ${sel.icon ? renderItemIcon(sel.icon) : targetGlyphHtml(sel)}
+    <div class="target-detail-title">
+      <h2>${esc(sel.title)}${badge}</h2>
+      ${actionLineHtml ? `<div class="target-detail-best">${actionLineHtml}</div>` : ""}
+    </div>
+  </div>`;
+}
+
 function renderTargets() {
   const root = $("#targets-body");
   if (!root) return;
@@ -2418,9 +2692,17 @@ function renderTargets() {
       (targetOverviewRank(a) - targetOverviewRank(b))
       || (targetOverviewRemaining(a) - targetOverviewRemaining(b))
       || String(a.title || "").localeCompare(String(b.title || ""));
+    // v2.30: the UNTAR line is the page's spine — a full-width
+    // seasonal hero on top, its four cases as chips beneath it
+    // (they leave the Cases band; no target appears twice), then
+    // the regular Cases and Endgame & Story bands.
+    const hero = targets.find((t) => t.id === "untar-line") || null;
+    const chipTargets = targets.filter(
+      (t) => t.item_id && /^untar-/.test(t.id) && t !== hero
+    );
     const bands = [
-      ["Cases", targets.filter((t) => t.item_id)],
-      ["Endgame & Story", targets.filter((t) => !t.item_id)],
+      ["Cases", targets.filter((t) => t.item_id && !chipTargets.includes(t))],
+      ["Endgame & Story", targets.filter((t) => !t.item_id && t !== hero)],
     ].filter(([, list]) => list.length > 0);
     const cardHtml = (t) => {
       const total = Number(t.steps_total) || 0;
@@ -2432,9 +2714,15 @@ function renderTargets() {
       const pathCount = hasPaths ? t.paths.length : (Number(t.paths_count) || 0);
       const pStatus = String(t.primary_status || "");
       const pSummary = String(t.primary_status_summary || "");
-      // Achieved cards stay quiet: progress only, no gate warnings.
+      // v2.30: an achieved case card is a signpost, not a dimmed
+      // hunt — its meta names the one useful fact.
+      const variant = t.variant_of ? targets.find((x) => x.id === t.variant_of) : null;
       const gateLine = t.achieved
-        ? ""
+        ? hasPaths
+          ? variant && !variant.achieved
+            ? `<span class="target-gates-ok">Owned — ${/^untar-/.test(variant.id) ? "UNTAR variant" : esc(variant.title)} still open</span>`
+            : `<span class="target-gates-ok">Owned</span>`
+          : ""
         : hasPaths && pSummary
           ? `<span class="${pStatus === "available" ? "target-gates-ok" : "target-gates-open"}">${esc(pSummary)}</span>`
           : !gates.length
@@ -2449,13 +2737,63 @@ function renderTargets() {
           ? `<span class="num">${done}/${total}</span> steps · `
           : "";
       return `<button type="button" class="target-card${t.achieved ? " is-achieved" : ""}" data-target="${esc(t.id)}">
-        <span class="target-card-title">${t.icon ? renderItemIcon(t.icon) : ""}<span>${esc(t.title)}</span>${t.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</span>
+        <span class="target-card-title">${t.icon ? renderItemIcon(t.icon) : targetGlyphHtml(t, "card")}<span>${esc(t.title)}</span>${t.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</span>
         ${t.subtitle ? `<span class="target-card-sub">${esc(t.subtitle)}</span>` : ""}
         ${total > 0 ? `<span class="target-progress"><span class="target-progress-fill" style="width:${pct}%"></span></span>` : ""}
         <span class="target-card-meta">${metaPrefix}${gateLine}</span>
       </button>`;
     };
-    root.innerHTML = bands.map(([label, list]) => `
+    const chipHtml = (t) => {
+      const p = Array.isArray(t.paths) && t.paths.length ? t.paths[0] : null;
+      const total = p ? Number(p.steps_total) || 0 : Number(t.steps_total) || 0;
+      const done = p ? Number(p.steps_done) || 0 : Number(t.steps_done) || 0;
+      const gate = (Array.isArray(t.gates) ? t.gates : []).find((g) => !g.met);
+      const bits = [];
+      if (t.achieved) bits.push("Owned");
+      else if (total > 0 && done >= total) bits.push("chain done");
+      else if (total > 0) bits.push(`${done}/${total}`);
+      if (gate) bits.push(String(gate.label));
+      return `<button type="button" class="target-chip" data-target="${esc(t.id)}">
+        <span class="target-chip-name">${t.icon ? renderItemIcon(t.icon) : ""}<span>${esc(t.title)}</span></span>
+        <span class="target-chip-meta">${esc(bits.join(" · "))}</span>
+      </button>`;
+    };
+    let heroHtml = "";
+    if (hero) {
+      const hSteps = Array.isArray(hero.steps) ? hero.steps : [];
+      const fr = stepFrontier(hSteps);
+      const hTotal = Number(hero.steps_total) || 0;
+      const hDone = Number(hero.steps_done) || 0;
+      const hPct = hTotal ? Math.round((hDone / hTotal) * 100) : 0;
+      const ticks = hSteps
+        .map((st, i) => {
+          if (st.optional) return "";
+          const cls =
+            st.state === "completed" ? "done"
+            : st.state === "active" || st.state === "turnin" ? "active"
+            : i === fr.nextIdx ? "next"
+            : st.objectives_documented === false ? "nodocs"
+            : "todo";
+          return `<span class="tick ${cls}" title="${esc(st.name)}"></span>`;
+        })
+        .join("");
+      const frontierLine = targetFrontierLine(hSteps);
+      heroHtml = `<div class="target-band target-hero-band">
+        <div class="target-band-head"><span>Seasonal</span></div>
+        <button type="button" class="target-hero" data-target="${esc(hero.id)}">
+          ${targetGlyphHtml(hero)}
+          <span class="target-hero-main">
+            <span class="target-hero-title">${esc(hero.title)} <span class="target-hero-prog num">${hDone}/${hTotal} · ${hPct}%</span></span>
+            ${hero.subtitle ? `<span class="target-hero-sub">${esc(hero.subtitle)}</span>` : ""}
+            <span class="target-progress"><span class="target-progress-fill" style="width:${hPct}%"></span></span>
+            <span class="target-hero-path">${ticks}</span>
+            ${frontierLine ? `<span class="target-hero-frontier">${esc(frontierLine)}</span>` : ""}
+          </span>
+        </button>
+        ${chipTargets.length ? `<div class="target-hero-chips">${[...chipTargets].sort(byProximity).map(chipHtml).join("")}</div>` : ""}
+      </div>`;
+    }
+    root.innerHTML = heroHtml + bands.map(([label, list]) => `
       <div class="target-band">
         <div class="target-band-head"><span>${esc(label)}</span><span class="num">${list.length}</span></div>
         <div class="target-grid">${[...list].sort(byProximity).map(cardHtml).join("")}</div>
@@ -2463,7 +2801,12 @@ function renderTargets() {
     root.querySelectorAll("[data-target]").forEach((b) => {
       b.addEventListener("click", () => {
         targetSel = b.dataset.target;
-        render();
+        // v2.30: target-local navigation re-renders Targets only
+        // (a full render() rebuilds all 8 views per click — the
+        // heaviest frame the app produces, and the route-switch
+        // ghosting suspect).
+        renderTargets();
+        syncStickyOffsets();
       });
     });
     return;
@@ -2477,8 +2820,15 @@ function renderTargets() {
     const selPath = paths.find((p) => p.id === targetRouteSel[sel.id]) || paths[0];
     const pickerHtml = paths.map((p) => {
       const isSel = p.id === selPath.id;
+      // v2.30: the Curated badge's tooltip names THIS path's own
+      // gate (from its subtitle) — the old fixed title named the
+      // UNTAR Ammo Case gate on every curated path, including
+      // the Medicine/Plate/Magazine barters.
+      const curatedTitle = p.subtitle
+        ? `Curated route — ${p.subtitle}`
+        : "Curated route (owner-confirmed pattern)";
       return `<button type="button" class="route-row${isSel ? " is-selected" : ""}" data-route="${esc(p.id)}" title="${esc(p.status_summary || "")}">
-        <span class="route-row-main">${esc(p.label || p.kind)}${p.price_label ? ` · <span class="num">${esc(p.price_label)}</span>` : ""}${p.curated ? ` <span class="step-badge" title="Curated pattern applied from owner-confirmed UNTAR Ammo Case gate">Curated</span>` : ""}</span>
+        <span class="route-row-main">${esc(p.label || p.kind)}${p.price_label ? ` · <span class="num">${esc(p.price_label)}</span>` : ""}${p.curated ? ` <span class="step-badge" title="${esc(curatedTitle)}">Curated</span>` : ""}</span>
         <span class="route-row-dist">${routeDistanceHtml(p)}</span>
       </button>`;
     }).join("");
@@ -2486,45 +2836,62 @@ function renderTargets() {
     const reqsHtml = pReqs.length
       ? `<div class="target-path-reqs"><span class="faint">Requires:</span> ${pReqs.map((r) => `<span class="target-req-chip">${esc(r.name || r.item)} <span class="num">×${esc(fmtReqCount(r.count))}</span></span>`).join("")}</div>`
       : "";
-    const best = paths[0];
-    root.innerHTML = `<div class="panel target-detail">
-      <div class="target-detail-head">
-        <button type="button" class="loot-chip" id="target-back">← All targets</button>
-        ${sel.icon ? renderItemIcon(sel.icon) : ""}
-        <div class="target-detail-title">
-          <h2>${esc(sel.title)}${sel.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</h2>
-          <div class="target-detail-best">Closest: ${esc(best.label || best.kind)}${best.price_label ? ` · ${esc(best.price_label)}` : ""} — ${routeDistanceHtml(best)}</div>
-        </div>
-      </div>
-      ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
-      <div class="target-md">
+    const mdHtml = `<div class="target-md">
         <div class="target-routes">${pickerHtml}</div>
         <div class="target-route-detail">
           ${renderRouteSummaryHtml(selPath)}
           ${selPath.subtitle ? `<div class="target-path-sub">${esc(selPath.subtitle)}</div>` : ""}
           ${reqsHtml}
-          ${renderStepperHtml(selPath.steps, `${sel.id}|${selPath.id}`)}
+          ${renderStepperHtml(selPath.steps, `${sel.id}|${selPath.id}`, selPath, sel.icon)}
           ${selPath.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
           ${selPath.note ? `<div class="target-note">${esc(selPath.note)}</div>` : ""}
         </div>
-      </div>
+      </div>`;
+    if (sel.achieved) {
+      // v2.30: an achieved case's detail is a record page, not a
+      // hunt — Owned header, the variant panel as its one job,
+      // and the acquisition routes demoted to a closed
+      // disclosure at the bottom.
+      root.innerHTML = `${targetCrumbHtml(sel)}
+      <div class="panel target-detail">
+        ${targetHeadHtml(sel, "In your stash")}
+        ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
+        ${variantPanelHtml(sel, targets)}
+        <details class="target-routes-disclosure">
+          <summary>Other ways this is obtained</summary>
+          ${mdHtml}
+        </details>
+      </div>`;
+      bindTargetDetailEvents(root, sel);
+      return;
+    }
+    const best = paths[0];
+    const actionLine = `Closest: ${esc(best.label || best.kind)}${best.price_label ? ` · ${esc(best.price_label)}` : ""} — ${routeDistanceHtml(best)}`;
+    root.innerHTML = `${targetCrumbHtml(sel)}
+    <div class="panel target-detail">
+      ${targetHeadHtml(sel, actionLine)}
+      ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
+      ${variantPanelHtml(sel, targets)}
+      ${mdHtml}
     </div>`;
     bindTargetDetailEvents(root, sel);
     return;
   }
 
   const steps = Array.isArray(sel.steps) ? sel.steps : [];
-  root.innerHTML = `<div class="panel target-detail">
-    <div class="target-detail-head">
-      <button type="button" class="loot-chip" id="target-back">← All targets</button>
-      ${sel.icon ? renderItemIcon(sel.icon) : ""}
-      <div class="target-detail-title">
-        <h2>${esc(sel.title)}${sel.achieved ? ` <span class="target-done-badge">Achieved</span>` : ""}</h2>
-        ${sel.subtitle ? `<div class="target-detail-best">${esc(sel.subtitle)}</div>` : ""}
-      </div>
-    </div>
+  const frontierLine = targetFrontierLine(steps);
+  const actionLine = frontierLine
+    ? esc(frontierLine)
+    : sel.achieved
+      ? "Complete"
+      : sel.subtitle
+        ? esc(sel.subtitle)
+        : "";
+  root.innerHTML = `${targetCrumbHtml(sel)}
+  <div class="panel target-detail">
+    ${targetHeadHtml(sel, actionLine)}
     ${renderRouteSummaryHtml(sel)}
-    ${renderStepperHtml(steps, sel.id)}
+    ${renderChainPathHtml(steps, sel.id, sel)}
     ${sel.boundary_missing ? `<div class="target-note target-boundary-warn">Chain boundary not found in the shipped chain data — showing the full chain. The target data needs a fix.</div>` : ""}
     ${sel.note ? `<div class="target-note">${esc(sel.note)}</div>` : ""}
   </div>`;
@@ -2532,24 +2899,37 @@ function renderTargets() {
 }
 
 function bindTargetDetailEvents(root, sel) {
+  // v2.30: every handler here re-renders the Targets view only —
+  // the full-app render() on each route click / step toggle was
+  // the heaviest frame in the app (see renderTargets).
+  const rerender = () => {
+    renderTargets();
+    syncStickyOffsets();
+  };
   const back = root.querySelector("#target-back");
   if (back) {
     back.addEventListener("click", () => {
       targetSel = null;
-      render();
+      rerender();
     });
   }
+  root.querySelectorAll("[data-target-open]").forEach((b) => {
+    b.addEventListener("click", () => {
+      targetSel = b.dataset.targetOpen;
+      rerender();
+    });
+  });
   root.querySelectorAll("[data-route]").forEach((b) => {
     b.addEventListener("click", () => {
       targetRouteSel[sel.id] = b.dataset.route;
-      render();
+      rerender();
     });
   });
   const toggle = (key) => {
     if (!key) return;
     if (targetStepsOpen.has(key)) targetStepsOpen.delete(key);
     else targetStepsOpen.add(key);
-    render();
+    rerender();
   };
   root.querySelectorAll("[data-step-toggle]").forEach((el) => {
     el.addEventListener("click", () => toggle(el.dataset.stepToggle));
