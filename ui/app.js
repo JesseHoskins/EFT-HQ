@@ -1749,18 +1749,35 @@ function renderPreRaidStrip() {
   });
 }
 
+// v2.30.1: the navbar health chip ignores network-kind parse
+// errors — structural noise from the game's network-connection
+// logs (malformed headers, stray channels, empty messages),
+// accumulated over every parsed raid. Settings diagnostics
+// still shows the full count by kind; this scopes only what
+// the pill counts. Falls back to the total when by-kind data
+// is absent.
+function pillParseErrorCount(h) {
+  const total = Number(h?.parse_errors || 0);
+  const byKind = h?.parse_errors_by_kind;
+  if (!byKind || typeof byKind !== "object") return total;
+  return Math.max(0, total - Number(byKind.network || 0));
+}
+
 function renderHealthChip() {
   const el = $("#health-chip");
   if (!el) return;
   const h = S?.health || {};
-  const parseErrors = Number(h.parse_errors || 0);
+  const parseErrors = pillParseErrorCount(h);
   const unidCount = Array.isArray(h.unknown_template_ids)
     ? h.unknown_template_ids.length
     : unidentifiedQuests().length;
   const lastEv = h.last_event_utc ? fmtAgo(h.last_event_utc) : "";
   const dotCls = parseErrors > 0 ? "bad" : unidCount > 0 ? "warn" : "ok";
   const parts = [];
-  const parseErrorDetails = Array.isArray(h.parse_error_details) ? h.parse_error_details : [];
+  // The pill's tooltip lists the same errors the pill counts:
+  // network-kind details stay in Settings diagnostics only.
+  const parseErrorDetails = (Array.isArray(h.parse_error_details) ? h.parse_error_details : [])
+    .filter((d) => d.kind !== "network");
   const parseErrorTip = parseErrorDetails.length
     ? parseErrorDetails.map((d) => `${d.kind}: ${d.reason}${d.template ? ` — ${d.template}` : ""} (×${d.count})`).join("\n")
     : "";
