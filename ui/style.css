@@ -5959,6 +5959,34 @@ th {
 .timeline-nested-item.is-accepted { color: var(--muted); }
 .timeline-nested-item.is-failed { color: var(--alert); }
 .timeline-nested-item.is-level { color: var(--amber); }
+
+/* v2.31: Session plan-vs-outcome block under a timeline raid. */
+.plan-block {
+  flex-basis: 100%;
+  padding-left: 132px;
+  margin-top: 2px;
+}
+.plan-head {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.plan-rows { padding-left: 0; margin-top: 2px; }
+.plan-none { color: var(--muted); opacity: 0.75; }
+.plan-armed {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--amber);
+  border: 1px solid var(--amber);
+  border-radius: 3px;
+  padding: 0 4px;
+  margin-left: 4px;
+}
+.plan-heldout { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .foot-wallet { white-space: nowrap; }
 
 /* v2.21: Hideout manual level pickers (slim rows, stepper only) */

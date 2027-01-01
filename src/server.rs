@@ -148,6 +148,9 @@ pub fn rebuild_snapshot_for_build(cfg: &Config, build_version: Option<&str>) -> 
     let anchors = Anchors::load(&cfg.data_dir);
     let cursor = state::load_cursor(&cfg.data_dir);
     let candidates = crate::meta::load_quest_candidates(&cfg.data_dir);
+    // v2.31: stored raid plans ride into every rebuild so Session's
+    // plan-vs-outcome survives non-digest snapshot rebuilds too.
+    let raid_plans = state::load_raid_plans(&cfg.data_dir);
     let snap = state::build_snapshot_full_for_build(
         &events,
         &manual,
@@ -155,6 +158,7 @@ pub fn rebuild_snapshot_for_build(cfg: &Config, build_version: Option<&str>) -> 
         &cursor,
         &anchors,
         &candidates.candidates,
+        &raid_plans,
         build_version,
     );
     let _ = state::write_snapshot(&cfg.data_dir, &snap);

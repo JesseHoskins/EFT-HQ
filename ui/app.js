@@ -5393,6 +5393,19 @@ function buildRaidTimeline(activity) {
     .filter((ev) => ev && ev.ts_utc && !Number.isNaN(Date.parse(ev.ts_utc)))
     .slice()
     .sort((a, b) => Date.parse(a.ts_utc) - Date.parse(b.ts_utc));
+  // v2.31: plan-vs-outcome records ride on the snapshot's raid
+  // records; the timeline's raids are rebuilt from activity, so the
+  // two are joined on (map, start instant) — both derive from the
+  // same raid.started events, so the join is exact. A timeline raid
+  // with no matching plan (predates the feature, or its start
+  // scrolled out of the snapshot's raid window) renders as before:
+  // outcome only, no fabricated plan.
+  const planByRaid = new Map();
+  for (const r of Array.isArray(S?.raids) ? S.raids : []) {
+    if (r && r.plan && r.start_utc) {
+      planByRaid.set(`${r.map}|${Date.parse(r.start_utc)}`, r.plan);
+    }
+  }
   const raids = [];
   const loose = [];
   let cur = null;
@@ -5400,7 +5413,7 @@ function buildRaidTimeline(activity) {
   for (const ev of events) {
     const ts = Date.parse(ev.ts_utc);
     if (ev.type === "raid.started") {
-      cur = { startTs: ts, startUtc: ev.ts_utc, endTs: null, endUtc: null, map: ev.map || "Unknown", durationS: null, nested: [] };
+      cur = { startTs: ts, startUtc: ev.ts_utc, endTs: null, endUtc: null, map: ev.map || "Unknown", durationS: null, nested: [], plan: planByRaid.get(`${ev.map || "Unknown"}|${ts}`) || null };
       raids.push(cur);
       continue;
     }
@@ -5413,14 +5426,16 @@ function buildRaidTimeline(activity) {
         // Unmatched end (start scrolled out of the activity window):
         // synthesize a raid from the end event alone.
         const dur = ev.duration_s != null && Number.isFinite(Number(ev.duration_s)) ? Number(ev.duration_s) : null;
+        const synthStartTs = dur != null ? ts - dur * 1000 : ts;
         raids.push({
-          startTs: dur != null ? ts - dur * 1000 : ts,
-          startUtc: dur != null ? new Date(ts - dur * 1000).toISOString() : ev.ts_utc,
+          startTs: synthStartTs,
+          startUtc: dur != null ? new Date(synthStartTs).toISOString() : ev.ts_utc,
           endTs: ts,
           endUtc: ev.ts_utc,
           map: ev.map || "Unknown",
           durationS: dur,
           nested: [],
+          plan: planByRaid.get(`${ev.map || "Unknown"}|${synthStartTs}`) || null,
         });
         cur = raids[raids.length - 1];
       }
@@ -5459,6 +5474,46 @@ function describeNestedEvent(ev) {
     default:
       return "";
   }
+}
+
+// v2.31: plan-vs-outcome block under a timeline raid. The plan is
+// the persisted snapshot of the run in force when the raid began
+// (server-side, data/raid_plans.json); outcomes are per-QUEST state
+// changes inside the raid's window — finished / failed / started —
+// or no recorded change. Nothing here is inferred: a quest with no
+// event in the window reads "no progress", and the raid's end is
+// the signal the logs carry (match over / disconnect), never an
+// extracted/died guess.
+function renderPlanBlock(plan) {
+  if (!plan || !Array.isArray(plan.run)) return "";
+  const run = plan.run;
+  const done = run.filter((q) => q.outcome === "finished").length;
+  const acted = run.filter((q) => q.outcome).length;
+  const endTxt = plan.end
+    ? (plan.end.signal === "match_over" ? "ended: match over" : "ended: disconnect")
+    : "end not recorded";
+  const head = `<div class="plan-head">Plan vs outcome — <span class="num">${esc(run.length)}</span> ${run.length === 1 ? "quest" : "quests"} planned · <span class="num">${esc(done)}</span> completed · <span class="num">${esc(acted - done)}</span> other progress · <span class="num">${esc(run.length - acted)}</span> no progress · ${esc(endTxt)}</div>`;
+  const rows = run.map((q) => {
+    const armed = q.armed ? ` <span class="plan-armed">Armed</span>` : "";
+    switch (q.outcome) {
+      case "finished":
+        return `<span class="timeline-nested-item is-done">✓ ${esc(q.name)}${armed}</span>`;
+      case "failed":
+        return `<span class="timeline-nested-item is-failed">✗ ${esc(q.name)}${armed}</span>`;
+      case "started":
+        return `<span class="timeline-nested-item is-accepted">+ ${esc(q.name)}${armed}</span>`;
+      default:
+        return `<span class="timeline-nested-item plan-none">— ${esc(q.name)}${armed}</span>`;
+    }
+  }).join("");
+  const held = [];
+  if (Array.isArray(plan.skipped) && plan.skipped.length) {
+    held.push(`<div class="plan-heldout">Held out (skipped): ${plan.skipped.map((q) => esc(q.name)).join(", ")}</div>`);
+  }
+  if (Array.isArray(plan.conditional_out) && plan.conditional_out.length) {
+    held.push(`<div class="plan-heldout">Held out (not armed): ${plan.conditional_out.map((q) => esc(q.name)).join(", ")}</div>`);
+  }
+  return `<div class="plan-block">${head}<div class="timeline-nested plan-rows">${rows}</div>${held.join("")}</div>`;
 }
 
 function computeTodayStats(activity) {
@@ -5528,11 +5583,13 @@ function renderRaidTimeline(activity) {
         const nestedHtml = r.nested.length
           ? `<div class="timeline-nested">${r.nested.map(describeNestedEvent).filter(Boolean).join("")}</div>`
           : "";
+        const planHtml = r.plan ? renderPlanBlock(r.plan) : "";
         return `<div class="timeline-raid">
           <span class="timeline-range num">${esc(range)}</span>
           <span class="timeline-map">${esc(r.map)}</span>
           <span class="timeline-dur num">${esc(dur)}</span>
           ${nestedHtml}
+          ${planHtml}
         </div>`;
       }
       const desc = describeActivityEvent(en.ev);

@@ -977,6 +977,444 @@ pub fn save_manual(data_dir: &Path, m: &Manual) -> std::io::Result<()> {
     atomic_write(&data_dir.join("manual.json"), &serde_json::to_vec_pretty(m).unwrap())
 }
 
+// ---------- v2.31: raid plan snapshots (Session plan-vs-outcome) ----------
+//
+// When the digest first ingests a raid.started event, the run plan in
+// force at that moment is persisted here and NEVER recomputed: the
+// sweep pool for the raid's map (from the snapshot built in the same
+// digest run), partitioned by the standing raid_skip / raid_armed
+// configuration, with quest liveness judged as of the raid's start
+// timestamp from the event history (so a quest the raid itself
+// completed still belongs to its plan). Later Skip/Arm edits apply
+// to future raids only. The outcome side is NOT stored — it is
+// derived at snapshot build time from the stored plan plus the quest
+// events inside the raid's window, so it stays current as logs
+// arrive while the plan itself stays frozen.
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct RaidPlanQuest {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub armed: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RaidPlan {
+    pub map: String,
+    pub start_ts: i64,
+    pub start_utc: String,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub short_id: Option<String>,
+    pub captured_utc: String,
+    #[serde(default)]
+    pub run: Vec<RaidPlanQuest>,
+    #[serde(default)]
+    pub skipped: Vec<RaidPlanQuest>,
+    #[serde(default)]
+    pub conditional_out: Vec<RaidPlanQuest>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RaidPlanStore {
+    #[serde(default)]
+    pub plans: BTreeMap<String, RaidPlan>,
+}
+
+pub fn load_raid_plans(data_dir: &Path) -> RaidPlanStore {
+    read_json_with_warning::<RaidPlanStore>(&data_dir.join("raid_plans.json")).0
+}
+
+pub fn save_raid_plans(data_dir: &Path, store: &RaidPlanStore) -> std::io::Result<()> {
+    atomic_write(
+        &data_dir.join("raid_plans.json"),
+        &serde_json::to_vec_pretty(store).unwrap(),
+    )
+}
+
+/// The raid identity the snapshot pairing dedupes by (see the raids
+/// derivation in build_snapshot_full_for_build): the game's short_id
+/// when the start event carries one, else session + start + map.
+pub fn raid_plan_key(
+    session: Option<&str>,
+    start_ts: i64,
+    norm_map: &str,
+    short_id: Option<&str>,
+) -> String {
+    match short_id.filter(|s| !s.is_empty()) {
+        Some(sid) => format!("id:{}", sid),
+        None => format!("fb:{}|{}|{}", session.unwrap_or(""), start_ts, norm_map),
+    }
+}
+
+/// The settings store (raid_skip / raid_armed live in config.json,
+/// which the server owns) read from the digest side. In the shipped
+/// layout config.json sits beside the data dir (exe_dir/config.json,
+/// data_dir = exe_dir/data); a config.json inside the data dir wins
+/// when present (dev layouts). Lenient like the server's readers:
+/// anything unparseable reads as no configuration.
+fn settings_config_for(data_dir: &Path) -> Value {
+    let mut candidates = vec![data_dir.join("config.json")];
+    if let Some(parent) = data_dir.parent() {
+        candidates.push(parent.join("config.json"));
+    }
+    for path in candidates {
+        if let Ok(bytes) = fs::read(&path) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                if v.is_object() {
+                    return v;
+                }
+            }
+        }
+    }
+    json!({})
+}
+
+/// One map's quest-key set from a raid_skip / raid_armed config value
+/// ({ "<map name>": ["<quest key>", ...] }), server shape rules.
+fn config_quest_set(cfg: &Value, key: &str, map: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if let Some(arr) = cfg
+        .get(key)
+        .and_then(|v| v.get(map))
+        .and_then(|v| v.as_array())
+    {
+        for x in arr {
+            if let Some(s) = x.as_str() {
+                out.insert(s.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Latest quest state event kind at or before `at_ts` ("started" /
+/// "failed" / "finished"), or None when the quest had no state event
+/// by then. Mirrors the QuestAcc latest-event-wins derivation,
+/// restricted to a point in time.
+fn quest_state_at<'a>(events: &'a [Event], quest: &str, at_ts: i64) -> Option<&'a str> {
+    let mut best: Option<(i64, &str)> = None;
+    for e in events {
+        if e.ts > at_ts {
+            continue;
+        }
+        let kind = match e.kind.as_str() {
+            "quest.started" => "started",
+            "quest.failed" => "failed",
+            "quest.finished" => "finished",
+            _ => continue,
+        };
+        if e.data.get("quest").and_then(|v| v.as_str()) != Some(quest) {
+            continue;
+        }
+        if best.map(|(ts, _)| e.ts >= ts).unwrap_or(true) {
+            best = Some((e.ts, kind));
+        }
+    }
+    best.map(|(_, k)| k)
+}
+
+/// JSON-level mirror of the client's questRequiresNight (app.js):
+/// the server-stamped night_only flag, an explicit night condition
+/// in the objective text, or a clock window that wraps midnight /
+/// starts in the evening / ends in the early morning. "Night
+/// Factory" availability mentions never count.
+fn quest_requires_night_json(q: &Value) -> bool {
+    if q.get("night_only").and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    let Some(objs) = q.get("objectives").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    for raw in objs {
+        let Some(text) = raw.as_str() else { continue };
+        let lowered = text.to_lowercase().replace("night factory", " ");
+        if lowered.contains("night-time")
+            || lowered.contains("night time")
+            || lowered.contains("at night")
+            || lowered.contains("during the night")
+        {
+            return true;
+        }
+        // Clock windows "HH:MM-HH:MM" (also en/em dashes, like the
+        // client): collect the H:MM tokens; a window is a pair of
+        // tokens separated only by spaces and dashes.
+        let chars: Vec<char> = lowered.chars().collect();
+        let mut tokens: Vec<(usize, usize, f64)> = Vec::new(); // (start, end, hours)
+        let mut i = 0usize;
+        while i < chars.len() {
+            if chars[i].is_ascii_digit() {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == ':') {
+                    i += 1;
+                }
+                let tok: String = chars[start..i].iter().collect();
+                let mut parts = tok.split(':');
+                if let (Some(h), Some(m)) = (parts.next(), parts.next()) {
+                    if let (Ok(hv), Ok(mv)) = (h.parse::<f64>(), m.parse::<f64>()) {
+                        tokens.push((start, i, hv + mv / 60.0));
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        for pair in tokens.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let between: String = chars[a.1..b.0].iter().collect();
+            let sep_only = between
+                .chars()
+                .all(|c| c == ' ' || c == '-' || c == '–' || c == '—');
+            if sep_only && (b.2 <= a.2 || a.2 >= 18.0 || b.2 <= 7.0) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// JSON-level mirror of the client's questConflict (app.js), as a
+/// boolean: a transit that starts on another map, a night-only
+/// requirement, or a kit/armor condition in the quest's structured
+/// objectives or BRING kit. Conditional quests enter a run only
+/// when armed.
+fn quest_conflict_json(q: &Value, map: &str) -> bool {
+    let objs: &[Value] = q
+        .get("obj_struct")
+        .and_then(|v| v.as_array())
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    for o in objs {
+        if o.get("type").and_then(|v| v.as_str()) == Some("extract")
+            && o.get("transit").and_then(|v| v.as_bool()) == Some(true)
+        {
+            if let Some(dep) = o
+                .get("maps")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+            {
+                if dep != map {
+                    return true;
+                }
+            }
+        }
+    }
+    if quest_requires_night_json(q) {
+        return true;
+    }
+    if q.get("bring")
+        .and_then(|b| b.get("kit"))
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let mut wearing_any = false;
+    let mut not_wearing: Vec<&str> = Vec::new();
+    for o in objs {
+        if let Some(w) = o.get("wearing").and_then(|v| v.as_array()) {
+            if !w.is_empty() {
+                wearing_any = true;
+            }
+        }
+        if let Some(nw) = o.get("not_wearing").and_then(|v| v.as_array()) {
+            for x in nw {
+                if let Some(s) = x.as_str() {
+                    if !not_wearing.contains(&s) {
+                        not_wearing.push(s);
+                    }
+                }
+            }
+        }
+    }
+    if wearing_any {
+        return true;
+    }
+    // Any non-empty not_wearing list yields a kit label client-side
+    // (a >=5 all-armor list is "no armor"; anything else is
+    // "no <item>") — both mark the quest conditional.
+    if !not_wearing.is_empty() {
+        return true;
+    }
+    false
+}
+
+/// Capture plan snapshots for newly ingested raid starts. The pool
+/// mirrors the client's computeMaps + sweepSplit partition over the
+/// snapshot quest list built in the same digest run: live (as of
+/// the raid's start), identified, mapped to the raid's map, not
+/// blocked, not a turn-in — then split by the standing skip/armed
+/// configuration. Existing plans are never touched. Returns how
+/// many plans were captured.
+pub fn capture_raid_plans(
+    data_dir: &Path,
+    events: &[Event],
+    snap_quests: &[Value],
+    new_starts: &[Event],
+    store: &mut RaidPlanStore,
+) -> usize {
+    if new_starts.is_empty() {
+        return 0;
+    }
+    let settings = settings_config_for(data_dir);
+    let mut captured = 0usize;
+    for start in new_starts {
+        let raw_map = start
+            .data
+            .get("map")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown");
+        let norm_map = parser::normalize_location(raw_map);
+        if norm_map == "Unknown" {
+            continue; // no map: no plan can be established — outcome only
+        }
+        let short_id = start
+            .data
+            .get("short_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let key = raid_plan_key(
+            start.session.as_deref(),
+            start.ts,
+            &norm_map,
+            short_id,
+        );
+        if store.plans.contains_key(&key) {
+            continue; // first capture wins — never rewritten
+        }
+        let skip_set = config_quest_set(&settings, "raid_skip", &norm_map);
+        let armed_set = config_quest_set(&settings, "raid_armed", &norm_map);
+        let mut run: Vec<(RaidPlanQuest, f64)> = Vec::new();
+        let mut skipped: Vec<(RaidPlanQuest, f64)> = Vec::new();
+        let mut conditional_out: Vec<(RaidPlanQuest, f64)> = Vec::new();
+        for q in snap_quests {
+            let Some(qkey) = q.get("key").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let name = q.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            // Unidentified quests are quarantined from all map
+            // populations client-side; same here.
+            if q.get("unidentified").and_then(|v| v.as_bool()) == Some(true)
+                || q.get("unmapped_seasonal").and_then(|v| v.as_bool()) == Some(true)
+                || parser::is_24hex(name)
+            {
+                continue;
+            }
+            // Liveness as of the raid's start, from the event history.
+            let state_at = quest_state_at(events, qkey, start.ts);
+            if !matches!(state_at, Some("started") | Some("failed")) {
+                continue;
+            }
+            // Blocked at start (client isBlockedQuest, judged on the
+            // as-of state): a failed quest the snapshot marks blocked
+            // was not runnable.
+            if state_at == Some("failed")
+                && (q.get("tstate").and_then(|v| v.as_str()) == Some("blocked")
+                    || matches!(
+                        q.get("blocked_kind").and_then(|v| v.as_str()),
+                        Some("hard") | Some("soft")
+                    ))
+            {
+                continue;
+            }
+            // Map membership (client questMapNames + Night Factory fold).
+            let mut names: Vec<String> = q
+                .get("maps")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                if let Some(m) = q.get("map").and_then(|v| v.as_str()) {
+                    names.push(m.to_string());
+                }
+            }
+            if names.is_empty() {
+                names.push("Anywhere".to_string());
+            }
+            let names: Vec<String> = names
+                .into_iter()
+                .map(|n| {
+                    if n == "Night Factory" {
+                        "Factory".to_string()
+                    } else {
+                        n
+                    }
+                })
+                .collect();
+            if names.iter().all(|n| n == "Anywhere") {
+                continue; // mapless — never part of a map's run
+            }
+            if !names.iter().any(|n| n == &norm_map) {
+                continue;
+            }
+            // Turn-ins are a trader pass, not this raid (sweepSplit).
+            if matches!(
+                q.get("tstate").and_then(|v| v.as_str()),
+                Some("turnin") | Some("turn_in")
+            ) {
+                continue;
+            }
+            let lev = q
+                .get("leverage")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let entry = RaidPlanQuest {
+                key: qkey.to_string(),
+                name: name.to_string(),
+                armed: false,
+            };
+            if skip_set.contains(qkey) {
+                skipped.push((entry, lev));
+            } else if quest_conflict_json(q, &norm_map) {
+                if armed_set.contains(qkey) {
+                    let mut e = entry;
+                    e.armed = true;
+                    run.push((e, lev));
+                } else {
+                    conditional_out.push((entry, lev));
+                }
+            } else {
+                run.push((entry, lev));
+            }
+        }
+        let by_lev = |a: &(RaidPlanQuest, f64), b: &(RaidPlanQuest, f64)| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.name.cmp(&b.0.name))
+        };
+        run.sort_by(by_lev);
+        skipped.sort_by(by_lev);
+        conditional_out.sort_by(by_lev);
+        let strip = |v: Vec<(RaidPlanQuest, f64)>| {
+            v.into_iter().map(|(e, _)| e).collect::<Vec<_>>()
+        };
+        store.plans.insert(
+            key,
+            RaidPlan {
+                map: norm_map.clone(),
+                start_ts: start.ts,
+                start_utc: timeutil::iso(start.ts),
+                session: start.session.clone(),
+                short_id: short_id.map(|s| s.to_string()),
+                captured_utc: timeutil::iso(timeutil::now()),
+                run: strip(run),
+                skipped: strip(skipped),
+                conditional_out: strip(conditional_out),
+            },
+        );
+        captured += 1;
+    }
+    captured
+}
+
 pub fn normalize_quest_name(name: &str) -> String {
     let mut out = String::new();
     let mut last_space = false;
@@ -1023,6 +1461,8 @@ pub struct DigestReport {
     pub unrecognized_line_details: Vec<ParseErrorDetail>,
     pub by_kind: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
+    /// v2.31: raid plan snapshots captured by this digest run.
+    pub raid_plans_captured: usize,
 }
 
 fn header_hash(bytes: &[u8]) -> String {
@@ -1082,6 +1522,9 @@ pub fn run_digest_for_build(
         parse_errors: cursor.parse_errors,
         ..Default::default()
     };
+    // v2.31: raid.started events first ingested by this run — each
+    // gets a plan snapshot captured after the snapshot build below.
+    let mut new_raid_starts: Vec<Event> = Vec::new();
     if let Some(w) = cursor_warn {
         report.warnings.push(w);
     }
@@ -1302,6 +1745,9 @@ pub fn run_digest_for_build(
                 if known.insert(e.id.clone()) {
                     *report.by_kind.entry(e.kind.clone()).or_default() += 1;
                     report.new_events += 1;
+                    if e.kind == "raid.started" {
+                        new_raid_starts.push(e.clone());
+                    }
                     batch.push(e);
                 }
             }
@@ -1331,15 +1777,55 @@ pub fn run_digest_for_build(
     }
     let anchors = Anchors::load(&cfg.data_dir);
     let candidates = crate::meta::load_quest_candidates(&cfg.data_dir);
-    let snap = build_snapshot_full_for_build(
+    // v2.31: stored raid plans ride into the build (outcome side is
+    // derived there); plans for raids first ingested by THIS run are
+    // captured from the built snapshot's quest list, persisted, and
+    // the snapshot is rebuilt once so a just-finished raid already
+    // shows its plan-vs-outcome.
+    let mut raid_plans = load_raid_plans(&cfg.data_dir);
+    let mut snap = build_snapshot_full_for_build(
         &events,
         &manual,
         &meta,
         &cursor,
         &anchors,
         &candidates.candidates,
+        &raid_plans,
         build_version,
     );
+    if !new_raid_starts.is_empty() {
+        let snap_quests: Vec<Value> = snap
+            .get("quests")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let captured = capture_raid_plans(
+            &cfg.data_dir,
+            &events,
+            &snap_quests,
+            &new_raid_starts,
+            &mut raid_plans,
+        );
+        if captured > 0 {
+            report.raid_plans_captured = captured;
+            if let Err(e) = save_raid_plans(&cfg.data_dir, &raid_plans) {
+                report
+                    .warnings
+                    .push(format!("raid plans: failed to persist: {}", e));
+            } else {
+                snap = build_snapshot_full_for_build(
+                    &events,
+                    &manual,
+                    &meta,
+                    &cursor,
+                    &anchors,
+                    &candidates.candidates,
+                    &raid_plans,
+                    build_version,
+                );
+            }
+        }
+    }
     write_snapshot(&cfg.data_dir, &snap).map_err(|e| e.to_string())?;
     Ok(report)
 }
@@ -2454,6 +2940,7 @@ pub fn build_snapshot_full(
         cursor,
         anchors,
         candidates,
+        &RaidPlanStore::default(),
         build_ver.as_deref(),
     )
 }
@@ -2465,6 +2952,7 @@ pub fn build_snapshot_full_for_build(
     cursor: &Cursor,
     anchors: &Anchors,
     candidates: &[QuestCandidate],
+    raid_plans: &RaidPlanStore,
     build_version: Option<&str>,
 ) -> Value {
     let unlock_graph = compute_unlock_graph(meta);
@@ -3273,6 +3761,29 @@ pub fn build_snapshot_full_for_build(
         }
     }
 
+    // v2.31: per-quest state-event index for plan-vs-outcome
+    // attribution (daily templates excluded — they are never part of
+    // a raid plan). Sorted by ts per quest.
+    let mut quest_event_index: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
+    for e in events {
+        if matches!(
+            e.kind.as_str(),
+            "quest.started" | "quest.finished" | "quest.failed"
+        ) {
+            if let Some(q) = e.data.get("quest").and_then(|v| v.as_str()) {
+                if !meta.is_daily_template(q) {
+                    quest_event_index
+                        .entry(q)
+                        .or_default()
+                        .push((e.ts, e.kind.as_str()));
+                }
+            }
+        }
+    }
+    for v in quest_event_index.values_mut() {
+        v.sort_by_key(|(ts, _)| *ts);
+    }
+
     // Raids: pair strictly within each session using that raid's own start/end signals.
     // Never span sessions, never borrow past the next raid's connect/start, and cap at 1h
     // so orphaned match_overs/disconnects cannot create 1h-2.5h phantom durations.
@@ -3291,7 +3802,10 @@ pub fn build_snapshot_full_for_build(
     }
     // Dedupe raids by raid id (short_id), falling back to (session, start_ts, map),
     // keeping the richest record (duration > known map).
-    let mut deduped: HashMap<String, (i64, u8, String, Option<(i64, i64)>, Value)> = HashMap::new();
+    // The end info triple is (end_ts, duration_s, ended_by_match_over) —
+    // v2.31 keeps WHICH signal ended the raid, not just that it ended.
+    let mut deduped: HashMap<String, (i64, u8, String, Option<(i64, i64, bool)>, Value)> =
+        HashMap::new();
     for (sess_key, sevs) in &by_session {
         let mut starts: Vec<&Event> = sevs.iter().copied().filter(|e| e.kind == "raid.started").collect();
         starts.sort_by_key(|e| e.ts);
@@ -3344,11 +3858,13 @@ pub fn build_snapshot_full_for_build(
             let upper = next_connect.unwrap_or(start_upper);
             let mut dur = None;
             let mut end_ts = None;
+            let mut end_by_match_over = false;
             for (i, et) in match_overs.iter().enumerate() {
                 if !used_mo[i] && *et >= min_end_ts && *et <= upper {
                     used_mo[i] = true;
                     dur = Some(et - s.ts);
                     end_ts = Some(*et);
+                    end_by_match_over = true;
                     break;
                 }
             }
@@ -3370,13 +3886,66 @@ pub fn build_snapshot_full_for_build(
             };
             let richness = (dur.is_some() as u8) * 2
                 + ((norm_map != "Unknown") as u8);
-            let rec = json!({
+            let mut rec = json!({
                 "map": norm_map,
                 "start_utc": timeutil::iso(s.ts),
                 "duration_s": dur,
                 "outcome": Value::Null
             });
-            let end_info = end_ts.zip(dur);
+            // v2.31: plan-vs-outcome. The plan was persisted when the
+            // raid's start was first ingested; the outcome is derived
+            // here, per planned quest, from quest state events inside
+            // this raid's window only — [start, end] when the raid's
+            // end is recorded, else [start, the pairing's own upper
+            // bound]. The end state is the signal the logs actually
+            // carry (match_over vs disconnect), never an inferred
+            // extracted/died.
+            if let Some(plan) = raid_plans.plans.get(&dedupe_key) {
+                let window_end = end_ts.unwrap_or(upper);
+                let run_out: Vec<Value> = plan
+                    .run
+                    .iter()
+                    .map(|pq| {
+                        let outcome = quest_event_index
+                            .get(pq.key.as_str())
+                            .and_then(|evs| {
+                                evs.iter()
+                                    .filter(|(ts, _)| *ts >= s.ts && *ts <= window_end)
+                                    .last()
+                            })
+                            .map(|(_, kind)| {
+                                kind.strip_prefix("quest.").unwrap_or(kind).to_string()
+                            });
+                        json!({
+                            "key": pq.key,
+                            "name": pq.name,
+                            "armed": pq.armed,
+                            "outcome": outcome,
+                        })
+                    })
+                    .collect();
+                let held_out = |v: &[RaidPlanQuest]| -> Vec<Value> {
+                    v.iter()
+                        .map(|pq| json!({ "key": pq.key, "name": pq.name }))
+                        .collect()
+                };
+                let plan_json = json!({
+                    "map": plan.map,
+                    "captured_utc": plan.captured_utc,
+                    "start_utc": plan.start_utc,
+                    "run": run_out,
+                    "skipped": held_out(&plan.skipped),
+                    "conditional_out": held_out(&plan.conditional_out),
+                    "end": end_ts.map(|et| json!({
+                        "ts_utc": timeutil::iso(et),
+                        "signal": if end_by_match_over { "match_over" } else { "disconnect" },
+                    })),
+                });
+                rec.as_object_mut()
+                    .unwrap()
+                    .insert("plan".into(), plan_json);
+            }
+            let end_info = end_ts.zip(dur).map(|(et, d)| (et, d, end_by_match_over));
             match deduped.get(&dedupe_key) {
                 Some((_, old_r, _, _, _)) if *old_r >= richness => {}
                 _ => {
@@ -3389,7 +3958,7 @@ pub fn build_snapshot_full_for_build(
     let mut paired_raids: Vec<(i64, Value)> = deduped
         .into_values()
         .map(|(ts, _, norm_map, end_info, v)| {
-            paired_raid_activity.push((ts, norm_map, end_info));
+            paired_raid_activity.push((ts, norm_map, end_info.map(|(et, d, _)| (et, d))));
             (ts, v)
         })
         .collect();
@@ -9447,5 +10016,342 @@ mod tests {
         assert_eq!(marks.len(), 1, "one aggregated mark requirement");
         assert_eq!(marks[0].name, "MS2000 Marker");
         assert_eq!(marks[0].count, 2);
+    }
+
+    // ---------- v2.31: raid plan snapshots ----------
+
+    fn v231_event(ts: i64, kind: &str, session: &str, data: Value) -> Event {
+        Event {
+            id: format!("ev-{}-{}", kind, ts),
+            v: 1,
+            ts,
+            kind: kind.into(),
+            session: Some(session.into()),
+            data,
+        }
+    }
+
+    #[test]
+    fn v231_capture_partitions_pool_and_freezes_config() {
+        let dir = TestDir::new("v231-capture");
+        let data = dir.0.join("data");
+        fs::create_dir_all(&data).unwrap();
+        // Settings store sits beside the data dir (shipped layout).
+        fs::write(
+            dir.0.join("config.json"),
+            json!({
+                "raid_skip": { "Customs": ["q-tigr"] },
+                "raid_armed": { "Customs": ["q-armed"] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let q = |key: &str, name: &str, extra: Value| -> Value {
+            let mut base = json!({
+                "key": key, "name": name, "maps": ["Customs"], "state": "active"
+            });
+            base.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            base
+        };
+        let snap_quests = vec![
+            q("q-bg", "Background Check", json!({ "leverage": 50.0, "state": "completed" })),
+            q("q-blood", "Blood in the Water", json!({ "leverage": 40.0 })),
+            q("q-tigr", "Tigr Safari", json!({ "leverage": 30.0 })),
+            q("q-armed", "The Cult", json!({ "leverage": 25.0, "night_only": true })),
+            q("q-night", "Night Sweep", json!({ "leverage": 20.0, "night_only": true })),
+            q("q-turn", "Shortage", json!({ "tstate": "turnin" })),
+            q("q-woods", "Shootout Picnic", json!({ "maps": ["Woods"] })),
+            q("q-late", "Late Quest", json!({})),
+            q("q-unid", "6b2a719d696bf7cc7750c6b5", json!({ "unidentified": true })),
+            json!({ "key": "q-mapless", "name": "General Wares", "state": "active" }),
+        ];
+        let mut events: Vec<Event> = Vec::new();
+        for key in [
+            "q-bg", "q-blood", "q-tigr", "q-armed", "q-night", "q-turn", "q-woods", "q-unid",
+            "q-mapless",
+        ] {
+            events.push(v231_event(1000, "quest.started", "sess1", json!({ "quest": key })));
+        }
+        // Background Check is finished DURING the raid (2500 > start
+        // 2000): it was live at the start and belongs to the plan.
+        events.push(v231_event(2500, "quest.finished", "sess1", json!({ "quest": "q-bg" })));
+        // Late Quest is only accepted after the raid began.
+        events.push(v231_event(3000, "quest.started", "sess1", json!({ "quest": "q-late" })));
+
+        let start1 = v231_event(
+            2000,
+            "raid.started",
+            "sess1",
+            json!({ "map": "Customs", "short_id": "PLAN1" }),
+        );
+        let mut store = RaidPlanStore::default();
+        let n = capture_raid_plans(&data, &events, &snap_quests, &[start1.clone()], &mut store);
+        assert_eq!(n, 1);
+        let plan = &store.plans["id:PLAN1"];
+        let run_keys: Vec<&str> = plan.run.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(run_keys, vec!["q-bg", "q-blood", "q-armed"], "run: {:?}", run_keys);
+        assert!(plan.run.iter().find(|p| p.key == "q-armed").unwrap().armed);
+        assert!(!plan.run.iter().find(|p| p.key == "q-bg").unwrap().armed);
+        let skipped_keys: Vec<&str> = plan.skipped.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(skipped_keys, vec!["q-tigr"]);
+        let out_keys: Vec<&str> = plan.conditional_out.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(out_keys, vec!["q-night"]);
+
+        // Re-capturing the same start is a no-op (first capture wins).
+        let n = capture_raid_plans(&data, &events, &snap_quests, &[start1], &mut store);
+        assert_eq!(n, 0);
+        assert_eq!(store.plans.len(), 1);
+
+        // Config edits apply to FUTURE raids only: unskip Tigr,
+        // disarm The Cult, and raid again at 6000 (Background Check
+        // finished at 2500, so it is no longer live).
+        fs::write(dir.0.join("config.json"), json!({}).to_string()).unwrap();
+        let start2 = v231_event(
+            6000,
+            "raid.started",
+            "sess1",
+            json!({ "map": "Customs", "short_id": "PLAN2" }),
+        );
+        let n = capture_raid_plans(&data, &events, &snap_quests, &[start2], &mut store);
+        assert_eq!(n, 1);
+        let plan2 = &store.plans["id:PLAN2"];
+        let run2: Vec<&str> = plan2.run.iter().map(|p| p.key.as_str()).collect();
+        assert!(run2.contains(&"q-tigr"), "unskipped quest joins the new plan: {:?}", run2);
+        assert!(!run2.contains(&"q-bg"), "finished quest is not live for the new plan");
+        let out2: Vec<&str> = plan2.conditional_out.iter().map(|p| p.key.as_str()).collect();
+        assert!(out2.contains(&"q-armed"), "disarmed conditional held out of the new plan");
+        // ...while the first plan is byte-identical history.
+        let plan1 = &store.plans["id:PLAN1"];
+        assert_eq!(plan1.skipped.len(), 1);
+        assert_eq!(plan1.skipped[0].key, "q-tigr");
+        assert!(plan1.run.iter().find(|p| p.key == "q-armed").unwrap().armed);
+    }
+
+    #[test]
+    fn v231_outcome_attribution_is_window_scoped() {
+        let dir = TestDir::new("v231-outcome");
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            json!({ "daily_templates": [], "quests": {}, "traders": {} }).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            json!({ "traders": {}, "quests": {}, "items": {} }).to_string(),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let manual = load_manual(&dir.0);
+
+        let evs = vec![
+            v231_event(2000, "raid.started", "s1", json!({ "map": "Customs", "short_id": "R1" })),
+            v231_event(2300, "quest.finished", "s1", json!({ "quest": "q1" })),
+            v231_event(2400, "quest.started", "s1", json!({ "quest": "q3" })),
+            v231_event(1500, "quest.finished", "s1", json!({ "quest": "q2" })),
+            v231_event(2900, "quest.finished", "s1", json!({ "quest": "q2" })),
+            v231_event(2600, "raid.match_over", "s1", json!({})),
+        ];
+        let mut store = RaidPlanStore::default();
+        store.plans.insert(
+            "id:R1".to_string(),
+            RaidPlan {
+                map: "Customs".into(),
+                start_ts: 2000,
+                start_utc: timeutil::iso(2000),
+                session: Some("s1".into()),
+                short_id: Some("R1".into()),
+                captured_utc: timeutil::iso(2000),
+                run: vec![
+                    RaidPlanQuest { key: "q1".into(), name: "Quest One".into(), armed: false },
+                    RaidPlanQuest { key: "q2".into(), name: "Quest Two".into(), armed: false },
+                    RaidPlanQuest { key: "q3".into(), name: "Quest Three".into(), armed: true },
+                ],
+                skipped: vec![RaidPlanQuest {
+                    key: "q9".into(),
+                    name: "Quest Nine".into(),
+                    armed: false,
+                }],
+                conditional_out: vec![],
+            },
+        );
+        let snap = build_snapshot_full_for_build(
+            &evs,
+            &manual,
+            &meta,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &[],
+            &store,
+            None,
+        );
+        let raids = snap["raids"].as_array().unwrap();
+        assert_eq!(raids.len(), 1);
+        let plan = &raids[0]["plan"];
+        assert_eq!(plan["run"][0]["outcome"], "finished", "in-window finish counts");
+        assert!(
+            plan["run"][1]["outcome"].is_null(),
+            "finishes before AND after the window never count: {}",
+            plan["run"][1]
+        );
+        assert_eq!(plan["run"][2]["outcome"], "started");
+        assert_eq!(plan["run"][2]["armed"], true);
+        assert_eq!(plan["skipped"][0]["key"], "q9");
+        assert_eq!(plan["end"]["signal"], "match_over");
+        assert_eq!(plan["end"]["ts_utc"], timeutil::iso(2600));
+
+        // No stored plan -> the raid renders outcome-only (no plan key).
+        let snap2 = build_snapshot_full_for_build(
+            &evs,
+            &manual,
+            &meta,
+            &Cursor::default(),
+            &Anchors::embedded_default(),
+            &[],
+            &RaidPlanStore::default(),
+            None,
+        );
+        assert!(snap2["raids"][0].get("plan").is_none());
+    }
+
+    #[test]
+    fn v231_digest_captures_plan_and_later_config_edits_do_not_rewrite_it() {
+        let dir = TestDir::new("v231-digest");
+        let logs = dir.0.join("logs");
+        let data = dir.0.join("data");
+        let sess_name = "log_2099.01.01_00-00-00_9.9.9.9";
+        let sess_dir = logs.join(sess_name);
+        fs::create_dir_all(&sess_dir).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        // Seed meta like the integration fixtures do.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        fs::copy(
+            manifest.join("tests/fixture-meta/tarkov-meta.json"),
+            data.join("tarkov-meta.json"),
+        )
+        .unwrap();
+        fs::copy(
+            manifest.join("data/season_overrides.json"),
+            data.join("season_overrides.json"),
+        )
+        .unwrap();
+        fs::copy(
+            manifest.join("tests/fixture-meta/manual.json"),
+            data.join("manual.json"),
+        )
+        .unwrap();
+        // Standing configuration: Tigr Safari is skipped on Customs.
+        fs::write(
+            dir.0.join("config.json"),
+            json!({ "raid_skip": { "Customs": ["5a27b7a786f774579c3eb376"] } }).to_string(),
+        )
+        .unwrap();
+
+        let bg = "5936da9e86f7742d65037edf"; // Background Check (Customs)
+        let blood = "5968eb3186f7741dde183a4d"; // Blood in the Water (Customs)
+        let tigr = "5a27b7a786f774579c3eb376"; // Tigr Safari (Customs)
+        // Record builder (wall = "2099-01-01 09:50:00").
+        let rec = |wall: &str, mtype: u64, qid: &str, seq: u32| -> String {
+            let dt = timeutil::parse_log_ts(wall).unwrap();
+            format!(
+                "{wall}.000|9.9.9.9|Info|push-notifications|Got notification | ChatMessageReceived\n{{\n  \"type\": \"new_message\",\n  \"eventId\": \"eeeeeeeeeeeeeeeeeeeeee{seq:02x}\",\n  \"message\": {{\n    \"_id\": \"dddddddddddddddddddddd{seq:02x}\",\n    \"uid\": \"5935c25fb3acc3127c3d9\",\n    \"type\": {mtype},\n    \"dt\": {dt},\n    \"text\": \"quest\",\n    \"templateId\": \"{qid} description\"\n  }}\n}}\n"
+            )
+        };
+        let pn = [
+            rec("2099-01-01 09:50:00", 10, bg, 1),
+            rec("2099-01-01 09:51:00", 10, blood, 2),
+            rec("2099-01-01 09:52:00", 10, tigr, 3),
+            rec("2099-01-01 10:20:00", 12, bg, 4),
+        ]
+        .concat();
+        fs::write(sess_dir.join("push-notifications_000.log"), &pn).unwrap();
+        let app = "2099-01-01 09:49:00.000|9.9.9.9|Info|application|Session mode: PvpSeason\n\
+                   2099-01-01 10:03:00.000|9.9.9.9|Debug|application|TRACE-NetworkGameCreate profileStatus: 'Location: bigmap, shortId: PLAN1'\n\
+                   2099-01-01 10:04:00.000|9.9.9.9|Info|application|GameStarted:1.0 real:2.0\n";
+        fs::write(sess_dir.join("application_000.log"), app).unwrap();
+        let out = "2099-01-01 10:05:00.000|9.9.9.9|Info|output|noise\n\
+                   2099-01-01 10:30:00.000|9.9.9.9|Info|output|backend|WebSocketSharp - binary message received: type=Notification, trackingId=ffffffffffffffffffffffff, payloadType=userMatchOver, payloadLength=10\n";
+        fs::write(sess_dir.join("output_000.log"), out).unwrap();
+
+        let cfg = Config {
+            logs_dir: Some(logs.clone()),
+            data_dir: data.clone(),
+            port: 0,
+            utc_offset_minutes: Some(0),
+        };
+        let r1 = run_digest(&cfg).unwrap();
+        assert_eq!(r1.raid_plans_captured, 1, "one raid start ingested, one plan captured");
+
+        let store = load_raid_plans(&data);
+        let plan = store
+            .plans
+            .get("id:PLAN1")
+            .expect("plan persisted under the raid's short_id key");
+        let run_names: Vec<&str> = plan.run.iter().map(|p| p.name.as_str()).collect();
+        assert!(run_names.contains(&"Background Check"), "run: {:?}", run_names);
+        assert!(run_names.contains(&"Blood in the Water"), "run: {:?}", run_names);
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].key, tigr);
+
+        let snap = load_snapshot(&data);
+        let raid = snap["raids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["plan"]["map"] == "Customs")
+            .expect("snapshot raid carries its plan");
+        let outcomes: Vec<(&str, Option<&str>)> = raid["plan"]["run"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["name"].as_str().unwrap(), p["outcome"].as_str()))
+            .collect();
+        assert!(
+            outcomes.contains(&("Background Check", Some("finished"))),
+            "in-raid completion marked: {:?}",
+            outcomes
+        );
+        assert!(
+            outcomes.contains(&("Blood in the Water", None)),
+            "no in-window event reads as no progress: {:?}",
+            outcomes
+        );
+        assert_eq!(raid["plan"]["end"]["signal"], "match_over");
+
+        // Later config edit (unskip everything) + a post-raid finish
+        // for Blood in the Water: the stored plan must not move, and
+        // the out-of-window finish must not leak into the outcome.
+        fs::write(dir.0.join("config.json"), json!({}).to_string()).unwrap();
+        let pn2 = format!("{}{}", pn, rec("2099-01-01 10:35:00", 12, blood, 5));
+        fs::write(sess_dir.join("push-notifications_000.log"), &pn2).unwrap();
+        let r2 = run_digest(&cfg).unwrap();
+        assert_eq!(r2.raid_plans_captured, 0, "no new raid starts, no new plans");
+        let store2 = load_raid_plans(&data);
+        assert_eq!(
+            store2.plans["id:PLAN1"].skipped.len(),
+            1,
+            "the config edit did not rewrite the stored plan"
+        );
+        let snap2 = load_snapshot(&data);
+        let raid2 = snap2["raids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["plan"]["map"] == "Customs")
+            .unwrap();
+        let blood_outcome = raid2["plan"]["run"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "Blood in the Water")
+            .unwrap()["outcome"]
+            .clone();
+        assert!(
+            blood_outcome.is_null(),
+            "post-raid finish stays out of the raid's outcome: {}",
+            blood_outcome
+        );
     }
 }
