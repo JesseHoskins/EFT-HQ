@@ -2621,21 +2621,159 @@ fn digest_zone_name(z: &str) -> Option<&str> {
     }
 }
 
-pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> String {
-    // (stem, full text, optional) — mark/plant objectives for the
-    // same item aggregate into one part with a summed count.
-    let mut parts: Vec<(String, String, bool, i64)> = Vec::new();
-    let mut push_part = |stem: String, text: String, optional: bool, count: i64, parts: &mut Vec<(String, String, bool, i64)>| {
-        if let Some(p) = parts.iter_mut().find(|p| p.0 == stem && p.2 == optional) {
-            p.3 += count;
-            p.1 = text;
+/// Canonical map name for objective/step map matching: folds
+/// `Night Factory` -> `Factory` and `Ground Zero 21+` -> `Ground Zero`
+/// so map-membership and off-map tagging match the app's map views.
+pub fn canonical_map_name(m: &str) -> String {
+    let t = m.trim();
+    match t {
+        "Night Factory" => "Factory".to_string(),
+        "Ground Zero 21+" => "Ground Zero".to_string(),
+        _ => t.to_string(),
+    }
+}
+
+fn canonical_unique_maps(maps: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in maps {
+        let c = canonical_map_name(m);
+        if !c.is_empty() && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Phase 2: annotate a quest's `steps` slice for a specific active map.
+/// Steps belonging solely to other map(s) are NEVER dropped: they get
+/// `off_map: true` and `map_tag` set to the joined canonical map name(s).
+/// Steps with no map constraint (`maps: []`) or that include `active_map`
+/// stay `off_map: false` with `map_tag: null`.
+pub fn annotate_steps_for_map(steps: &[Value], active_map: &str) -> Vec<Value> {
+    let active = canonical_map_name(active_map);
+    steps
+        .iter()
+        .map(|s| {
+            let mut out = s.clone();
+            if let Some(obj) = out.as_object_mut() {
+                let step_maps: Vec<String> = obj
+                    .get("maps")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str())
+                            .map(canonical_map_name)
+                            .filter(|x| !x.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut uniq: Vec<String> = Vec::new();
+                for m in step_maps {
+                    if !uniq.contains(&m) {
+                        uniq.push(m);
+                    }
+                }
+                let off_map = !active.is_empty()
+                    && !uniq.is_empty()
+                    && !uniq.iter().any(|m| m == &active);
+                let map_tag = if off_map {
+                    Value::String(uniq.join(", "))
+                } else {
+                    Value::Null
+                };
+                obj.insert("maps".into(), json!(uniq));
+                obj.insert("off_map".into(), json!(off_map));
+                obj.insert("map_tag".into(), map_tag);
+            }
+            out
+        })
+        .collect()
+}
+
+/// Phase 2: build the full ordered list of objective steps carrying
+/// canonical per-step map membership and optional off-map tagging for
+/// `active_map`. Never drops a step.
+pub fn build_quest_steps(
+    objs: &[ObjStruct],
+    objective_texts: &[String],
+    active_map: Option<&str>,
+) -> Vec<Value> {
+    let raw: Vec<Value> = objs
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let text = objective_texts
+                .get(i)
+                .map(|s| s.trim())
+                .unwrap_or("");
+            let maps = canonical_unique_maps(&o.maps);
+            json!({
+                "index": i,
+                "type": o.otype,
+                "text": text,
+                "maps": maps,
+                "count": o.count.max(1),
+                "optional": o.optional,
+                "off_map": false,
+                "map_tag": Value::Null,
+            })
+        })
+        .collect();
+    match active_map {
+        Some(am) if !am.trim().is_empty() => annotate_steps_for_map(&raw, am),
+        _ => raw,
+    }
+}
+
+struct CollapsedPart {
+    stem: String,
+    verb: &'static str,
+    text: String,
+    count: i64,
+    optional: bool,
+    maps: Vec<String>,
+    source_indices: Vec<usize>,
+}
+
+fn build_collapsed_parts(objs: &[ObjStruct], objective_texts: &[String]) -> Vec<CollapsedPart> {
+    let mut parts: Vec<CollapsedPart> = Vec::new();
+    let push_part = |stem: String,
+                     verb: &'static str,
+                     text: String,
+                     optional: bool,
+                     count: i64,
+                     maps: Vec<String>,
+                     src_idx: usize,
+                     parts: &mut Vec<CollapsedPart>| {
+        if let Some(p) = parts.iter_mut().find(|p| p.stem == stem && p.optional == optional) {
+            p.count += count;
+            if p.stem != "visit:locations" {
+                p.text = text;
+            }
+            for m in maps {
+                if !p.maps.contains(&m) {
+                    p.maps.push(m);
+                }
+            }
+            if !p.source_indices.contains(&src_idx) {
+                p.source_indices.push(src_idx);
+            }
         } else {
-            parts.push((stem, text, optional, count));
+            parts.push(CollapsedPart {
+                stem,
+                verb,
+                text,
+                count,
+                optional,
+                maps,
+                source_indices: vec![src_idx],
+            });
         }
     };
     let find_items: Vec<&ObjStruct> = objs.iter().filter(|o| o.otype == "findItem").collect();
     for (oi, o) in objs.iter().enumerate() {
         let zone = o.zones.first().cloned();
+        let o_maps = canonical_unique_maps(&o.maps);
         // v2.30: the printable form of the zone (None when the
         // dataset carries only a raw zone ID).
         let zone_name = zone.as_deref().and_then(digest_zone_name);
@@ -2655,7 +2793,16 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                 if o.fir {
                     text.push_str(" (FIR)");
                 }
-                push_part(format!("item:{}", o.items.join("|")), text, o.optional, 0, &mut parts);
+                push_part(
+                    format!("item:{}", o.items.join("|")),
+                    if o.otype == "giveItem" { "hand_over" } else { "find" },
+                    text,
+                    o.optional,
+                    0,
+                    o_maps,
+                    oi,
+                    &mut parts,
+                );
             }
             "findQuestItem" => {
                 if let Some(qi) = &o.quest_item {
@@ -2663,7 +2810,7 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                     if let Some(z) = zone_name {
                         text.push_str(&format!(" @ {}", z));
                     }
-                    push_part(format!("qi:{}", qi), text, o.optional, 0, &mut parts);
+                    push_part(format!("qi:{}", qi), "obtain", text, o.optional, 0, o_maps, oi, &mut parts);
                 } else {
                     // v2.30: an unresolved quest item (v2.27's
                     // unnamed templates) used to vanish from the
@@ -2671,9 +2818,12 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                     // line — present, honest, never invisible.
                     push_part(
                         "qi:unnamed".to_string(),
+                        "obtain",
                         "Obtain quest item — name not published yet".to_string(),
                         o.optional,
                         0,
+                        o_maps,
+                        oi,
                         &mut parts,
                     );
                 }
@@ -2684,20 +2834,20 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                 // digest line. Paired, the find part covers it.
                 if let Some(qi) = &o.quest_item {
                     if !objs.iter().any(|x| x.otype == "findQuestItem" && x.quest_item.as_deref() == Some(qi.as_str())) {
-                        push_part(format!("qi:{}", qi), format!("Hand over {}", qi), o.optional, 0, &mut parts);
+                        push_part(format!("qi:{}", qi), "hand_over", format!("Hand over {}", qi), o.optional, 0, o_maps, oi, &mut parts);
                     }
                 } else if !objs
                     .iter()
                     .any(|x| x.otype == "findQuestItem" && x.quest_item.is_none())
                 {
-                    // v2.30: unnamed hand-over, same treatment as the
-                    // unnamed find above (a paired unnamed find
-                    // already covers it).
                     push_part(
                         "qi:unnamed-give".to_string(),
+                        "hand_over",
                         "Hand over quest item — name not published yet".to_string(),
                         o.optional,
                         0,
+                        o_maps,
+                        oi,
                         &mut parts,
                     );
                 }
@@ -2721,13 +2871,6 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                 } else if o.targets.iter().all(|t| t == "Any") {
                     format!("Kill any target ×{}{}", count, suffix)
                 } else {
-                    // v2.29.3: resolve the dataset's bot-role keys
-                    // to display names — a raw key never reaches
-                    // the UI. When a token has no display name, or
-                    // the resolved set is a long any-of pool, the
-                    // part falls back to the dataset's own
-                    // objective wording for this objective
-                    // (objective_texts[oi] pairs with objs[oi]).
                     let mut names: Vec<&str> = Vec::new();
                     let mut resolved = true;
                     for t in &o.targets {
@@ -2753,26 +2896,58 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                         format!("Kill targets ×{}{}", count, suffix)
                     }
                 };
-                push_part(format!("shoot:{}", text), text, o.optional, 0, &mut parts);
+                push_part(format!("shoot:{}", text), "kill", text, o.optional, count, o_maps, oi, &mut parts);
             }
             "visit" => {
+                let n = o.count.max(1);
                 if let Some(z) = zone_name {
-                    push_part(format!("visit:{}", z), format!("Visit {}", z), o.optional, 0, &mut parts);
+                    push_part(
+                        format!("visit:{}", z),
+                        "visit",
+                        format!("Visit {}", z),
+                        o.optional,
+                        n,
+                        o_maps,
+                        oi,
+                        &mut parts,
+                    );
                 } else if zone.is_some() {
-                    // v2.30: the zone is a raw dataset ID with no
-                    // display name — fall back to the objective's
-                    // own wording instead of printing the ID.
+                    // v2.30: raw dataset zone ID with no display name —
+                    // fall back to objective wording; emit nothing if absent.
                     if let Some(wording) =
                         objective_texts.get(oi).map(|s| s.trim()).filter(|s| !s.is_empty())
                     {
                         push_part(
                             format!("visit-text:{}", wording),
+                            "visit",
                             wording.to_string(),
                             o.optional,
-                            0,
+                            n,
+                            o_maps,
+                            oi,
                             &mut parts,
                         );
                     }
+                } else {
+                    // Phase 2: duplicate multi-point visit objectives with no
+                    // zone string collapse into one verb+count line so the
+                    // count survives instead of vanishing.
+                    let single_text = objective_texts
+                        .get(oi)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Visit location")
+                        .to_string();
+                    push_part(
+                        "visit:locations".to_string(),
+                        "visit",
+                        single_text,
+                        o.optional,
+                        n,
+                        o_maps,
+                        oi,
+                        &mut parts,
+                    );
                 }
             }
             "mark" => {
@@ -2780,9 +2955,12 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                     let n = o.count.max(1);
                     push_part(
                         format!("mark:{}", m),
+                        "mark",
                         format!("Mark with {}", m),
                         o.optional,
                         n,
+                        o_maps,
+                        oi,
                         &mut parts,
                     );
                 }
@@ -2795,13 +2973,11 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                     if let Some(z) = zone_name {
                         text.push_str(&format!(" @ {}", z));
                     }
-                    push_part(format!("plant:{}", it), text, o.optional, n, &mut parts);
+                    push_part(format!("plant:{}", it), "plant", text, o.optional, n, o_maps, oi, &mut parts);
                 }
             }
             "extract" => {
                 if o.transit {
-                    // Destination: the quest's other extract
-                    // objective's map, when there is exactly one.
                     let others: Vec<&str> = objs
                         .iter()
                         .filter(|x| x.otype == "extract" && !x.transit)
@@ -2817,36 +2993,68 @@ pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> Str
                     } else {
                         "Transit".to_string()
                     };
-                    push_part("extract:transit".to_string(), text, o.optional, 0, &mut parts);
+                    push_part("extract:transit".to_string(), "transit", text, o.optional, 0, o_maps, oi, &mut parts);
                 } else if o.exit.is_some() {
-                    push_part("extract:survive".to_string(), "Survive + extract".to_string(), o.optional, 0, &mut parts);
+                    push_part("extract:survive".to_string(), "extract", "Survive + extract".to_string(), o.optional, 0, o_maps, oi, &mut parts);
                 } else {
-                    push_part("extract".to_string(), "Extract".to_string(), o.optional, 0, &mut parts);
+                    push_part("extract".to_string(), "extract", "Extract".to_string(), o.optional, 0, o_maps, oi, &mut parts);
                 }
             }
             "useItem" => {
                 if let Some(it) = o.items.first() {
-                    push_part(format!("use:{}", it), format!("Use {}", it), o.optional, 0, &mut parts);
+                    push_part(format!("use:{}", it), "use", format!("Use {}", it), o.optional, 0, o_maps, oi, &mut parts);
                 }
             }
             "buildWeapon" => {
                 if let Some(it) = o.items.first() {
-                    push_part(format!("build:{}", it), format!("Build {}", it), o.optional, 0, &mut parts);
+                    push_part(format!("build:{}", it), "build", format!("Build {}", it), o.optional, 0, o_maps, oi, &mut parts);
                 }
             }
             _ => {}
         }
     }
-    // Render mark/plant counts into their text (aggregated above).
-    let rendered: Vec<(String, bool)> = parts
+    parts
+}
+
+fn render_collapsed_part_text(p: &CollapsedPart) -> String {
+    if p.stem == "visit:locations" && p.count > 1 {
+        format!("Visit {} locations", p.count)
+    } else if p.count > 1
+        && (p.stem.starts_with("mark:")
+            || p.stem.starts_with("plant:")
+            || p.stem.starts_with("visit:"))
+    {
+        format!("{} ×{}", p.text, p.count)
+    } else {
+        p.text.clone()
+    }
+}
+
+/// Phase 2: full list of collapsed verb+count objective lines (no truncation).
+/// Preserves the summed count, optional flag, canonical map set, and source indices.
+pub fn build_collapsed_objectives(objs: &[ObjStruct], objective_texts: &[String]) -> Vec<Value> {
+    build_collapsed_parts(objs, objective_texts)
         .into_iter()
-        .map(|(stem, text, optional, count)| {
-            let text = if count > 1 && (stem.starts_with("mark:") || stem.starts_with("plant:")) {
-                format!("{} ×{}", text, count)
-            } else {
-                text
-            };
-            (text, optional)
+        .map(|p| {
+            let text = render_collapsed_part_text(&p);
+            json!({
+                "verb": p.verb,
+                "text": text,
+                "count": p.count.max(1),
+                "optional": p.optional,
+                "maps": p.maps,
+                "source_indices": p.source_indices,
+            })
+        })
+        .collect()
+}
+
+pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> String {
+    let rendered: Vec<(String, bool)> = build_collapsed_parts(objs, objective_texts)
+        .into_iter()
+        .map(|p| {
+            let text = render_collapsed_part_text(&p);
+            (text, p.optional)
         })
         .collect();
     let required: Vec<&String> = rendered.iter().filter(|(_, opt)| !opt).map(|(t, _)| t).collect();
@@ -3360,6 +3568,14 @@ pub fn build_snapshot_full_for_build(
                 let digest = build_quest_digest(&qm.obj_struct, &qm.objectives);
                 if !digest.is_empty() {
                     q.insert("digest".into(), json!(digest));
+                }
+                let collapsed = build_collapsed_objectives(&qm.obj_struct, &qm.objectives);
+                if !collapsed.is_empty() {
+                    q.insert("collapsed_objectives".into(), json!(collapsed));
+                }
+                let steps = build_quest_steps(&qm.obj_struct, &qm.objectives, map.as_deref());
+                if !steps.is_empty() {
+                    q.insert("steps".into(), json!(steps));
                 }
             }
             // v2.29: the classification describes MAPLESS quests only.
@@ -4577,8 +4793,22 @@ pub fn build_snapshot_full_for_build(
         }
     }
 
-    // Helper: extract unified (keys, fir_items, items, quest_items) for a QuestMeta.
+    // Helper: extract unified (keys, fir_items, items, kit, stash, markers, quest_items)
+    // plus Phase 2 strict disjoint `pack` (stash-loaded raid bring) and `grab` (in-raid pickups).
     let extract_quest_bring = |qm: &crate::meta::QuestMeta| -> Value {
+        let is_gunsmith = qm.name.to_ascii_lowercase().starts_with("gunsmith");
+        // Phase 2: sum plantItem objective counts by item name so multi-point
+        // plants (e.g. Scope the Clearing: 3× WI-FI Camera, Viewer: 3×, Is This
+        // a Reference?: 27×) report their real bring count instead of 1.
+        let mut plant_obj_counts: HashMap<String, i64> = HashMap::new();
+        for o in &qm.obj_struct {
+            if o.otype == "plantItem" {
+                let c = o.count.max(1);
+                for it in &o.items {
+                    *plant_obj_counts.entry(it.to_ascii_lowercase()).or_insert(0) += c;
+                }
+            }
+        }
         let mut keys_out: Vec<Value> = Vec::new();
         let mut seen_k: HashSet<String> = HashSet::new();
         if !qm.key_items.is_empty() {
@@ -4607,27 +4837,6 @@ pub fn build_snapshot_full_for_build(
         let mut markers_out: Vec<Value> = Vec::new();
         let mut seen_fir: HashMap<String, usize> = HashMap::new();
         if !qm.required_items.is_empty() {
-            // v2.25A: classify each required item ONCE, by what the
-            // player actually does with it. The same item can appear
-            // under several objective types (find + hand over, find +
-            // plant) and the bucket must reflect the real action:
-            //   weapon               -> kit (carried in as your gun)
-            //   plantItem            -> brought in and used in the raid
-            //                           (KEYS when the item is a key by type)
-            //   giveItem/buildWeapon -> stash actions (hand over /
-            //                           assemble) — never raid bring;
-            //                           they surface on the quest card
-            //                           as the [Stash: ...] tag instead.
-            //                           EXCEPTION: a FiR hand-in stays on
-            //                           the FiR list — the obligation
-            //                           that matters in raid is FINDING
-            //                           it; the hand-over is the turn-in.
-            //   key by item type     -> KEYS (real category data via
-            //                           meta.is_key_item, never name matching)
-            //   found-in-raid        -> the FiR loot list
-            //   anything else        -> items
-            // A plantItem entry outranks a giveItem entry for the same
-            // item (Sanitary Standards: you DO carry it in to plant).
             struct ReqAgg {
                 name: String,
                 icon: Option<String>,
@@ -4636,7 +4845,7 @@ pub fn build_snapshot_full_for_build(
                 marker_count: i64,
                 stash_count: i64,
                 stash_fir: bool,
-                stash_kind: String, // "giveItem" wins over "buildWeapon"
+                stash_kind: String, // "giveItem" wins over "buildWeapon" / "findItem"
                 fir_count: i64,
                 other_count: i64,
                 other_kind: String,
@@ -4668,13 +4877,20 @@ pub fn build_snapshot_full_for_build(
                 });
                 let c = ri.count.max(1);
                 match ri.kind.as_str() {
-                    "weapon" => e.kit_count = e.kit_count.max(c),
-                    "plantItem" => e.plant_count = e.plant_count.max(c),
-                    // v2.25B addendum: marker requirements extracted
-                    // from mark objectives' markerItem by fetch_meta.
-                    // Markers are carried INTO the raid and used on
-                    // the map — they belong in BRING, not the stash
-                    // hand-in list.
+                    "weapon" => {
+                        // Gunsmith builds are never raid brings.
+                        if is_gunsmith {
+                            e.stash_count = e.stash_count.max(c);
+                            if e.stash_kind.is_empty() {
+                                e.stash_kind = "buildWeapon".to_string();
+                            }
+                        } else {
+                            e.kit_count = e.kit_count.max(c);
+                        }
+                    }
+                    "plantItem" => {
+                        e.plant_count = e.plant_count.max(c);
+                    }
                     "mark" => e.marker_count = e.marker_count.max(c),
                     "giveItem" => {
                         e.stash_count = e.stash_count.max(c);
@@ -4688,14 +4904,26 @@ pub fn build_snapshot_full_for_build(
                             e.stash_kind = "buildWeapon".to_string();
                         }
                     }
+                    "findItem" => {
+                        if ri.fir {
+                            e.fir_count = e.fir_count.max(c);
+                        } else if meta.is_key_item(&ri.item) {
+                            e.other_count = e.other_count.max(c);
+                            if e.other_kind.is_empty() {
+                                e.other_kind = "findItem".to_string();
+                            }
+                        } else if e.stash_kind.is_empty() {
+                            // Phase 2: non-FiR, non-key findItem is NEVER a raid bring.
+                            e.stash_count = e.stash_count.max(c);
+                            e.stash_kind = "findItem".to_string();
+                        }
+                    }
                     _ => {
                         if ri.fir {
                             e.fir_count = e.fir_count.max(c);
-                        } else {
-                            e.other_count = e.other_count.max(c);
-                            if e.other_kind.is_empty() {
-                                e.other_kind = if ri.kind.is_empty() { "item".to_string() } else { ri.kind.clone() };
-                            }
+                        } else if e.stash_kind.is_empty() {
+                            e.stash_count = e.stash_count.max(c);
+                            e.stash_kind = if ri.kind.is_empty() { "item".to_string() } else { ri.kind.clone() };
                         }
                     }
                 }
@@ -4703,9 +4931,7 @@ pub fn build_snapshot_full_for_build(
             for item_id in &order {
                 let e = &agg[item_id];
                 let icon = e.icon.clone();
-                if e.kit_count > 0 {
-                    // v2.20B: required weapons (shoot objectives'
-                    // usingWeapon, extracted by fetch_meta) are KIT.
+                if e.kit_count > 0 && !is_gunsmith {
                     kit_out.push(json!({
                         "item": item_id,
                         "name": e.name,
@@ -4718,19 +4944,20 @@ pub fn build_snapshot_full_for_build(
                             keys_out.push(json!({ "item": item_id, "name": e.name, "icon": icon }));
                         }
                     } else {
+                        let obj_sum = plant_obj_counts
+                            .get(&e.name.to_ascii_lowercase())
+                            .copied()
+                            .unwrap_or(0);
                         items_out.push(json!({
                             "item": item_id,
                             "name": e.name,
-                            "count": e.plant_count,
+                            "count": e.plant_count.max(obj_sum),
                             "kind": "plantItem",
                             "fir": false,
                             "icon": icon,
                         }));
                     }
                 } else if e.marker_count > 0 {
-                    // v2.25B addendum: markers (MS2000, Wi-Fi Camera,
-                    // ...) carried in and placed in raid — BRING,
-                    // with the real count from the mark objectives.
                     markers_out.push(json!({
                         "item": item_id,
                         "name": e.name,
@@ -4747,8 +4974,6 @@ pub fn build_snapshot_full_for_build(
                         "icon": icon,
                     }));
                 } else if e.fir_count > 0 || e.stash_fir {
-                    // FiR obligation (a find-in-raid entry, or a hand-in
-                    // that itself requires found-in-raid copies).
                     let count = if e.stash_fir {
                         e.fir_count.max(e.stash_count)
                     } else {
@@ -4765,7 +4990,9 @@ pub fn build_snapshot_full_for_build(
                         keys_out.push(json!({ "item": item_id, "name": e.name, "icon": icon }));
                     }
                 } else if e.other_count > 0 {
-                    items_out.push(json!({
+                    // Safety net: non-FiR, non-plant, non-marker, non-key items
+                    // never leak into the raid bring `items` bucket.
+                    stash_out.push(json!({
                         "item": item_id,
                         "name": e.name,
                         "count": e.other_count,
@@ -4809,6 +5036,105 @@ pub fn build_snapshot_full_for_build(
                 })
             })
             .collect();
+
+        // Phase 2: strict disjoint PACK (stash-loaded gear brought into raid)
+        // vs GRAB (in-raid pickups, inline "Grab:" obligations).
+        let mut pack_out: Vec<Value> = Vec::new();
+        let mut pack_ids: HashSet<String> = HashSet::new();
+        for k in &keys_out {
+            let id = k.get("item").and_then(|v| v.as_str()).unwrap_or("");
+            let name = k.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            pack_ids.insert(if id.is_empty() { name.to_string() } else { id.to_string() });
+            pack_out.push(json!({
+                "bucket": "key",
+                "item": id,
+                "name": name,
+                "count": 1,
+                "icon": k.get("icon").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        for m in &markers_out {
+            let id = m.get("item").and_then(|v| v.as_str()).unwrap_or("");
+            let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            pack_ids.insert(if id.is_empty() { name.to_string() } else { id.to_string() });
+            pack_out.push(json!({
+                "bucket": "marker",
+                "item": id,
+                "name": name,
+                "count": m.get("count").and_then(|v| v.as_i64()).unwrap_or(1),
+                "icon": m.get("icon").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        for it in &items_out {
+            let id = it.get("item").and_then(|v| v.as_str()).unwrap_or("");
+            let name = it.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            pack_ids.insert(if id.is_empty() { name.to_string() } else { id.to_string() });
+            pack_out.push(json!({
+                "bucket": "item",
+                "item": id,
+                "name": name,
+                "count": it.get("count").and_then(|v| v.as_i64()).unwrap_or(1),
+                "icon": it.get("icon").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        for kt in &kit_out {
+            let id = kt.get("item").and_then(|v| v.as_str()).unwrap_or("");
+            let name = kt.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            pack_ids.insert(if id.is_empty() { name.to_string() } else { id.to_string() });
+            pack_out.push(json!({
+                "bucket": "kit",
+                "item": id,
+                "name": name,
+                "count": kt.get("count").and_then(|v| v.as_i64()).unwrap_or(1),
+                "icon": kt.get("icon").cloned().unwrap_or(Value::Null),
+            }));
+        }
+
+        let mut grab_out: Vec<Value> = Vec::new();
+        for qi in &qitems_out {
+            let kind = qi.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let id = qi.get("item").and_then(|v| v.as_str()).unwrap_or("");
+            let name = qi.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            // Pure hand-over-only quest items (with no findQuestItem objective)
+            // are stash turn-ins, not in-raid pickups.
+            if kind == "giveQuestItem"
+                && !qm.obj_struct.iter().any(|o| {
+                    o.otype == "findQuestItem"
+                        && o.quest_item.as_deref() == Some(name)
+                })
+            {
+                continue;
+            }
+            let dedup_key = if id.is_empty() { name.to_string() } else { id.to_string() };
+            if pack_ids.contains(&dedup_key) {
+                continue;
+            }
+            grab_out.push(json!({
+                "bucket": "quest_item",
+                "item": id,
+                "name": name,
+                "count": qi.get("count").and_then(|v| v.as_i64()).unwrap_or(1),
+                "label": format!("Grab: {}", name),
+                "icon": Value::Null,
+            }));
+        }
+        for fi in &fir_out {
+            let id = fi.get("item").and_then(|v| v.as_str()).unwrap_or("");
+            let name = fi.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let dedup_key = if id.is_empty() { name.to_string() } else { id.to_string() };
+            if pack_ids.contains(&dedup_key) {
+                continue;
+            }
+            grab_out.push(json!({
+                "bucket": "fir",
+                "item": id,
+                "name": name,
+                "count": fi.get("count").and_then(|v| v.as_i64()).unwrap_or(1),
+                "label": format!("Grab: {}", name),
+                "icon": fi.get("icon").cloned().unwrap_or(Value::Null),
+            }));
+        }
+
         json!({
             "keys": keys_out,
             "fir_items": fir_out,
@@ -4817,6 +5143,8 @@ pub fn build_snapshot_full_for_build(
             "stash": stash_out,
             "markers": markers_out,
             "quest_items": qitems_out,
+            "pack": pack_out,
+            "grab": grab_out,
         })
     };
 
@@ -10353,5 +10681,156 @@ mod tests {
             "post-raid finish stays out of the raid's outcome: {}",
             blood_outcome
         );
+    }
+
+    #[test]
+    fn phase2_collapsed_objectives_keep_counts_and_visit_multi_point() {
+        let mut v1 = os("visit");
+        v1.maps = vec!["Factory".into(), "Night Factory".into()];
+        let mut v2 = os("visit");
+        v2.maps = vec!["Customs".into()];
+        let texts = vec![
+            "Locate a good tripwire installation spot in the breach room on Factory".to_string(),
+            "Locate a good tripwire installation spot at the three-story dorm stairs on Customs".to_string(),
+        ];
+        let collapsed = build_collapsed_objectives(&[v1.clone(), v2.clone()], &texts);
+        assert_eq!(collapsed.len(), 1);
+        assert_eq!(collapsed[0]["verb"], "visit");
+        assert_eq!(collapsed[0]["text"], "Visit 2 locations");
+        assert_eq!(collapsed[0]["count"], 2);
+        assert_eq!(collapsed[0]["maps"], json!(["Factory", "Customs"]));
+        assert_eq!(collapsed[0]["source_indices"], json!([0, 1]));
+        assert_eq!(build_quest_digest(&[v1, v2], &texts), "Visit 2 locations");
+
+        // Multi-point plantItem collapses with summed count.
+        let mut p1 = os("plantItem");
+        p1.items = vec!["WI-FI Camera".into()];
+        p1.maps = vec!["Lighthouse".into()];
+        let p2 = p1.clone();
+        let p3 = p1.clone();
+        let cp = build_collapsed_objectives(&[p1, p2, p3], &[]);
+        assert_eq!(cp.len(), 1);
+        assert_eq!(cp[0]["verb"], "plant");
+        assert_eq!(cp[0]["text"], "Plant WI-FI Camera ×3");
+        assert_eq!(cp[0]["count"], 3);
+    }
+
+    #[test]
+    fn phase2_strict_pack_vs_grab_and_no_non_fir_or_gunsmith_bring() {
+        let dir = TestDir::new("phase2-pack-grab");
+        let meta_json = json!({
+            "version": 3,
+            "key_item_ids": ["f00000000000000000000001"],
+            "quests": {
+                "a00000000000000000000001": {
+                    "name": "Scope the Clearing",
+                    "trader": "Mechanic",
+                    "map": "Lighthouse",
+                    "maps": ["Lighthouse"],
+                    "obj_struct": [
+                        {"type": "plantItem", "items": ["WI-FI Camera"], "count": 1, "maps": ["Lighthouse"]},
+                        {"type": "plantItem", "items": ["WI-FI Camera"], "count": 1, "maps": ["Lighthouse"]},
+                        {"type": "plantItem", "items": ["WI-FI Camera"], "count": 1, "maps": ["Lighthouse"]}
+                    ],
+                    "required_items": [
+                        {"item": "i_cam", "name": "WI-FI Camera", "count": 1, "fir": false, "kind": "plantItem"},
+                        {"item": "f00000000000000000000001", "name": "Hillside Key", "count": 1, "fir": false, "kind": "findItem"},
+                        {"item": "i_mark", "name": "MS2000 Marker", "count": 2, "fir": false, "kind": "mark"},
+                        {"item": "i_fir", "name": "Gas analyzer", "count": 2, "fir": true, "kind": "findItem"},
+                        {"item": "i_nonfir", "name": "Note with code word Voron", "count": 1, "fir": false, "kind": "findItem"}
+                    ],
+                    "quest_items": [
+                        {"item": "qi_grab", "name": "Secure Folder 0052", "count": 1, "kind": "findQuestItem"},
+                        {"item": "qi_stash", "name": "Already Held Folder", "count": 1, "kind": "giveQuestItem"}
+                    ]
+                },
+                "a00000000000000000000002": {
+                    "name": "Gunsmith - Part 1",
+                    "trader": "Mechanic",
+                    "required_items": [
+                        {"item": "w_mp133", "name": "MP-133", "count": 1, "fir": false, "kind": "buildWeapon"},
+                        {"item": "w_weapon", "name": "MP-133 Alt", "count": 1, "fir": false, "kind": "weapon"}
+                    ]
+                }
+            },
+            "items": {
+                "i_cam": "WI-FI Camera",
+                "f00000000000000000000001": "Hillside Key",
+                "i_mark": "MS2000 Marker",
+                "i_fir": "Gas analyzer",
+                "i_nonfir": "Note with code word Voron"
+            }
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let mut manual = Manual::default();
+        for id in ["a00000000000000000000001", "a00000000000000000000002"] {
+            manual.quests.insert(
+                id.into(),
+                ManualQuest { state: Some("active".into()), ..Default::default() },
+            );
+        }
+        let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+        let quests = snap["quests"].as_array().unwrap();
+
+        let scope = quests.iter().find(|q| q["name"] == "Scope the Clearing").unwrap();
+        let pack = scope["bring"]["pack"].as_array().unwrap();
+        let grab = scope["bring"]["grab"].as_array().unwrap();
+        let stash = scope["bring"]["stash"].as_array().unwrap();
+
+        // PACK holds key + marker + plantItem with summed count 3.
+        assert!(pack.iter().any(|x| x["bucket"] == "key" && x["name"] == "Hillside Key"));
+        assert!(pack.iter().any(|x| x["bucket"] == "marker" && x["name"] == "MS2000 Marker" && x["count"] == 2));
+        assert!(pack.iter().any(|x| x["bucket"] == "item" && x["name"] == "WI-FI Camera" && x["count"] == 3));
+        assert_eq!(scope["bring"]["items"][0]["count"], 3);
+
+        // GRAB holds quest_item (findQuestItem) + FiR item with "Grab:" label; pure giveQuestItem excluded.
+        assert!(grab.iter().any(|x| x["bucket"] == "quest_item" && x["name"] == "Secure Folder 0052" && x["label"] == "Grab: Secure Folder 0052"));
+        assert!(grab.iter().any(|x| x["bucket"] == "fir" && x["name"] == "Gas analyzer" && x["count"] == 2 && x["label"] == "Grab: Gas analyzer"));
+        assert!(!grab.iter().any(|x| x["name"] == "Already Held Folder"));
+
+        // Non-FiR non-key findItem lands in stash, never PACK or GRAB.
+        assert!(stash.iter().any(|x| x["name"] == "Note with code word Voron"));
+        assert!(!pack.iter().any(|x| x["name"] == "Note with code word Voron"));
+        assert!(!grab.iter().any(|x| x["name"] == "Note with code word Voron"));
+
+        // PACK and GRAB are strictly disjoint.
+        for p in pack {
+            assert!(!grab.iter().any(|g| g["item"] == p["item"] && g["name"] == p["name"]));
+        }
+
+        // Gunsmith is never a raid bring.
+        let gs = quests.iter().find(|q| q["name"] == "Gunsmith - Part 1").unwrap();
+        assert!(gs["bring"]["pack"].as_array().unwrap().is_empty());
+        assert!(gs["bring"]["kit"].as_array().unwrap().is_empty());
+        assert!(gs["bring"]["items"].as_array().unwrap().is_empty());
+        assert_eq!(gs["bring"]["stash"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn phase2_off_map_steps_tagged_and_never_dropped() {
+        let mut s1 = os("visit");
+        s1.maps = vec!["Factory".into(), "Night Factory".into()];
+        let mut s2 = os("visit");
+        s2.maps = vec!["Customs".into()];
+        let texts = vec![
+            "Locate a good tripwire installation spot in the breach room on Factory".to_string(),
+            "Locate a good tripwire installation spot at the three-story dorm stairs on Customs".to_string(),
+        ];
+        let on_factory = build_quest_steps(&[s1, s2], &texts, Some("Factory"));
+        assert_eq!(on_factory.len(), 2);
+        assert_eq!(on_factory[0]["maps"], json!(["Factory"]));
+        assert_eq!(on_factory[0]["off_map"], false);
+        assert!(on_factory[0]["map_tag"].is_null());
+        assert_eq!(on_factory[1]["maps"], json!(["Customs"]));
+        assert_eq!(on_factory[1]["off_map"], true);
+        assert_eq!(on_factory[1]["map_tag"], "Customs");
+
+        let on_customs = annotate_steps_for_map(&on_factory, "Customs");
+        assert_eq!(on_customs.len(), 2);
+        assert_eq!(on_customs[0]["off_map"], true);
+        assert_eq!(on_customs[0]["map_tag"], "Factory");
+        assert_eq!(on_customs[1]["off_map"], false);
+        assert!(on_customs[1]["map_tag"].is_null());
     }
 }

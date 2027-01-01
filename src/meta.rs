@@ -1757,6 +1757,8 @@ impl MapsMeta {
             multi_map: bool,
         }
 
+        let mut quest_steps_map: serde_json::Map<String, serde_json::Value> =
+            serde_json::Map::new();
         let mut legend_groups: Vec<LegendGroup> = Vec::new();
         let mut unpinned: Vec<UnpinnedEntry> = Vec::new();
         let mut pinned_quest_count: usize = 0;
@@ -1779,6 +1781,16 @@ impl MapsMeta {
                 .unwrap_or("");
             if qid.is_empty() {
                 continue;
+            }
+            // Phase 2: annotate every quest's steps for this active map
+            // (off-map steps stay present, tagged with their real map).
+            if let Some(raw_steps) = q.get("steps").and_then(|v| v.as_array()) {
+                if !raw_steps.is_empty() {
+                    let annotated =
+                        crate::state::annotate_steps_for_map(raw_steps, &map.name);
+                    quest_steps_map
+                        .insert(qid.to_string(), serde_json::Value::Array(annotated));
+                }
             }
             let q_name = q
                 .get("name")
@@ -2133,18 +2145,21 @@ impl MapsMeta {
         let unpinned_json: Vec<serde_json::Value> = unpinned
             .into_iter()
             .map(|u| {
-                serde_json::json!({
-                    "quest_id": u.quest_id,
-                    "quest_name": u.quest_name,
-                    "leverage": u.leverage,
-                    "trader": u.trader,
-                    "trader_slug": u.trader_slug,
-                    "reason": "no_zone_data",
-                    "reason_label": "No zone position data",
-                    "objectives": u.objectives,
-                    "note": u.note,
-                    "multi_map": u.multi_map,
-                })
+                let mut m = serde_json::Map::new();
+                m.insert("quest_id".into(), serde_json::json!(u.quest_id));
+                m.insert("quest_name".into(), serde_json::json!(u.quest_name));
+                m.insert("leverage".into(), serde_json::json!(u.leverage));
+                m.insert("trader".into(), serde_json::json!(u.trader));
+                m.insert("trader_slug".into(), serde_json::json!(u.trader_slug));
+                m.insert("reason".into(), serde_json::json!("no_zone_data"));
+                m.insert("reason_label".into(), serde_json::json!("No zone position data"));
+                m.insert("objectives".into(), serde_json::json!(u.objectives));
+                m.insert("note".into(), serde_json::json!(u.note));
+                m.insert("multi_map".into(), serde_json::json!(u.multi_map));
+                if let Some(st) = quest_steps_map.get(&u.quest_id) {
+                    m.insert("steps".into(), st.clone());
+                }
+                serde_json::Value::Object(m)
             })
             .collect();
 
@@ -2191,12 +2206,15 @@ impl MapsMeta {
         // labels (never moving one); an addition whose text a shipped
         // label already carries is skipped so a future upstream
         // addition cannot double-print.
+        // Phase 2: emit `"name"` mirroring `"text"` so consumers
+        // reading either key resolve the real sourced POI callout.
         let mut labels_json: Vec<serde_json::Value> = map
             .labels
             .iter()
             .map(|l| {
                 serde_json::json!({
                     "text": l.text,
+                    "name": l.text,
                     "x": l.x.clamp(0.0, 1.0),
                     "y": l.y.clamp(0.0, 1.0),
                 })
@@ -2213,12 +2231,139 @@ impl MapsMeta {
                 }
                 labels_json.push(serde_json::json!({
                     "text": a.text,
+                    "name": a.text,
                     "x": a.x.clamp(0.0, 1.0),
                     "y": a.y.clamp(0.0, 1.0),
                     "curated": true,
                 }));
             }
         }
+
+        // Phase 2: deterministic server-side POI clusters named strictly
+        // from sourced labels (`maps-meta` or curated `season_overrides`).
+        // Never invents a callout; `name` is null only if the map carries
+        // no labels at all.
+        let mut q_centroids: Vec<(String, String, f64, f64, f64)> = Vec::new();
+        {
+            let mut by_q: BTreeMap<String, (String, f64, f64, usize, f64)> = BTreeMap::new();
+            for p in &pin_json {
+                let qid = p.get("quest_id").and_then(|v| v.as_str()).unwrap_or("");
+                if qid.is_empty() {
+                    continue;
+                }
+                let qname = p.get("quest_name").and_then(|v| v.as_str()).unwrap_or("");
+                let x = p.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let y = p.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let lev = p.get("leverage").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let entry = by_q
+                    .entry(qid.to_string())
+                    .or_insert_with(|| (qname.to_string(), 0.0, 0.0, 0, lev));
+                entry.1 += x;
+                entry.2 += y;
+                entry.3 += 1;
+                if lev > entry.4 {
+                    entry.4 = lev;
+                }
+            }
+            for (qid, (qname, sx, sy, cnt, lev)) in by_q {
+                if cnt > 0 {
+                    q_centroids.push((qid, qname, sx / cnt as f64, sy / cnt as f64, lev));
+                }
+            }
+        }
+        let cluster_radius = 0.055_f64;
+        let cn = q_centroids.len();
+        let mut cparent: Vec<usize> = (0..cn).collect();
+        fn cfind(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        for i in 0..cn {
+            for j in (i + 1)..cn {
+                let dx = q_centroids[i].2 - q_centroids[j].2;
+                let dy = q_centroids[i].3 - q_centroids[j].3;
+                if dx * dx + dy * dy < cluster_radius * cluster_radius {
+                    let ra = cfind(&mut cparent, i);
+                    let rb = cfind(&mut cparent, j);
+                    if ra != rb {
+                        cparent[ra] = rb;
+                    }
+                }
+            }
+        }
+        let mut cgroups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..cn {
+            let r = cfind(&mut cparent, i);
+            cgroups.entry(r).or_default().push(i);
+        }
+        let mut clusters_json: Vec<serde_json::Value> = Vec::new();
+        for idxs in cgroups.into_values() {
+            let count = idxs.len();
+            let cx = idxs.iter().map(|&i| q_centroids[i].2).sum::<f64>() / count as f64;
+            let cy = idxs.iter().map(|&i| q_centroids[i].3).sum::<f64>() / count as f64;
+            let max_lev = idxs
+                .iter()
+                .map(|&i| q_centroids[i].4)
+                .fold(0.0_f64, f64::max);
+            let qids: Vec<&str> = idxs.iter().map(|&i| q_centroids[i].0.as_str()).collect();
+            let qnames: Vec<&str> = idxs.iter().map(|&i| q_centroids[i].1.as_str()).collect();
+            let mut best_name: Option<String> = None;
+            let mut best_source: Option<&'static str> = None;
+            let mut best_dist = f64::INFINITY;
+            for lbl in &labels_json {
+                let lx = lbl.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let ly = lbl.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let text = lbl
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .unwrap_or("");
+                if text.is_empty() {
+                    continue;
+                }
+                let d = ((lx - cx) * (lx - cx) + (ly - cy) * (ly - cy)).sqrt();
+                if d < best_dist {
+                    best_dist = d;
+                    best_name = Some(text.to_string());
+                    best_source = if lbl.get("curated").and_then(|v| v.as_bool()) == Some(true) {
+                        Some("season_overrides")
+                    } else {
+                        Some("maps-meta")
+                    };
+                }
+            }
+            let cid = format!(
+                "{}:cluster:{}",
+                map.id,
+                best_name
+                    .as_deref()
+                    .unwrap_or_else(|| qids.first().copied().unwrap_or("zone"))
+            );
+            clusters_json.push(serde_json::json!({
+                "id": cid,
+                "name": best_name,
+                "label_source": best_source,
+                "label_distance": if best_dist.is_finite() { Some((best_dist * 1000.0).round() / 1000.0) } else { None },
+                "x": (cx * 100000.0).round() / 100000.0,
+                "y": (cy * 100000.0).round() / 100000.0,
+                "quest_ids": qids,
+                "quest_names": qnames,
+                "quest_count": count,
+                "max_leverage": max_lev,
+            }));
+        }
+        clusters_json.sort_by(|a, b| {
+            let la = a.get("max_leverage").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let lb = b.get("max_leverage").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            lb.total_cmp(&la).then_with(|| {
+                let ca = a.get("quest_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let cb = b.get("quest_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                cb.cmp(&ca)
+            })
+        });
 
         let pin_count = pin_json.len();
         let unpinned_count = unpinned_json.len();
@@ -2239,8 +2384,10 @@ impl MapsMeta {
                 "coordinate_rotation": map.coordinate_rotation,
             },
             "labels": labels_json,
+            "clusters": clusters_json,
             "pins": pin_json,
             "unpinned": unpinned_json,
+            "quest_steps": quest_steps_map,
             "extracts": extracts_json,
             "traders": traders,
             "metadata": {
@@ -3342,5 +3489,87 @@ mod tests {
         assert_eq!(mv["pins"][0]["legend_number"], 1);
         assert_eq!(mv["pins"][1]["legend_number"], 1);
         assert_eq!(mv["pins"][1]["objectives"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn phase2_cluster_headers_and_off_map_steps_on_real_maps_meta() {
+        let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
+        let ehkt_steps = serde_json::json!([
+            {
+                "index": 0,
+                "type": "visit",
+                "text": "Locate a good tripwire installation spot in the breach room on Factory",
+                "maps": ["Factory"],
+                "count": 1,
+                "optional": false,
+                "off_map": false,
+                "map_tag": null
+            },
+            {
+                "index": 1,
+                "type": "visit",
+                "text": "Locate a good tripwire installation spot at the three-story dorm stairs on Customs",
+                "maps": ["Customs"],
+                "count": 1,
+                "optional": false,
+                "off_map": true,
+                "map_tag": "Customs"
+            }
+        ]);
+        let snap = serde_json::json!({
+            "quests": [
+                {
+                    "id": "66b38e144f2ab7cc530c3fe7",
+                    "key": "every-hunter-knows-this",
+                    "name": "Every Hunter Knows This",
+                    "trader": "Jaeger",
+                    "maps": ["Factory", "Customs"],
+                    "state": "active",
+                    "leverage": 10.0,
+                    "steps": ehkt_steps
+                },
+                {
+                    "id": "59c124d686f774189b3c843f",
+                    "key": "operation-aquarius",
+                    "name": "Operation Aquarius - Part 1",
+                    "trader": "Therapist",
+                    "map": "Customs",
+                    "state": "active",
+                    "leverage": 8.0
+                }
+            ]
+        });
+
+        let factory = maps.build_map_view("factory", &snap).unwrap();
+        let f_steps = factory["quest_steps"]["66b38e144f2ab7cc530c3fe7"].as_array().unwrap();
+        assert_eq!(f_steps.len(), 2);
+        assert_eq!(f_steps[0]["off_map"], false);
+        assert_eq!(f_steps[1]["off_map"], true);
+        assert_eq!(f_steps[1]["map_tag"], "Customs");
+
+        let customs = maps.build_map_view("customs", &snap).unwrap();
+        let c_steps = customs["quest_steps"]["66b38e144f2ab7cc530c3fe7"].as_array().unwrap();
+        assert_eq!(c_steps.len(), 2);
+        assert_eq!(c_steps[0]["off_map"], true);
+        assert_eq!(c_steps[0]["map_tag"], "Factory");
+        assert_eq!(c_steps[1]["off_map"], false);
+
+        // Every label emits `name` == `text` (fixes the UI's lb.name lookup).
+        for lbl in customs["labels"].as_array().unwrap() {
+            assert_eq!(lbl["name"], lbl["text"]);
+        }
+
+        // Clusters carry real sourced POI callout names, never generic "N quests here".
+        let clusters = customs["clusters"].as_array().unwrap();
+        assert!(!clusters.is_empty());
+        for cl in clusters {
+            let name = cl["name"].as_str().expect("cluster name sourced from labels");
+            assert!(!name.is_empty());
+            assert!(!name.contains("quests here"));
+            assert!(matches!(
+                cl["label_source"].as_str(),
+                Some("maps-meta" | "season_overrides")
+            ));
+        }
     }
 }
