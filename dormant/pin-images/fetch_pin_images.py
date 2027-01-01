@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Download bundled primary pin images from data/pin-image-candidates.json.
+"""Download bundled primary pin images from dormant/pin-images/pin-image-candidates.json.
 
 Rules:
 - Item entries (`image_kind == "item"`) use `image_url`.
 - Wiki entries (`location`, `quest-infobox`) MUST use `bundle_url_800px`
   (never the full-size wiki original).
 - Failed downloads are recorded and skipped (no placeholder art).
-- Writes `data/pin-images/*` and `data/pin_images.json`.
+- Writes `dormant/pin-images/pin-images/*` and `dormant/pin-images/pin_images.json`.
 """
 
 from __future__ import annotations
@@ -23,11 +23,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SEED_PATH = ROOT / "data" / "pin-image-candidates.json"
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+SEED_PATH = HERE / "pin-image-candidates.json"
 MAPS_META_PATH = ROOT / "data" / "maps-meta.json"
-OUT_DIR = ROOT / "data" / "pin-images"
-MANIFEST_PATH = ROOT / "data" / "pin_images.json"
+OUT_DIR = HERE / "pin-images"
+MANIFEST_PATH = HERE / "pin_images.json"
 MAX_BUNDLE_BYTES = 15_000_000  # 15 MB strict decimal budget
 
 USER_AGENT = "eft-hq-pin-images/1.0 (+https://github.com/JesseHoskins/EFT-HQ)"

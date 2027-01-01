@@ -7084,7 +7084,33 @@ function applyMapTransform(animate = false) {
         el.classList.remove("is-fanned");
       } else if (mapOpenCluster === cid) {
         el.style.display = "";
-        el.style.translate = `${el.dataset.fanX || 0}px ${el.dataset.fanY || 0}px`;
+        let fx = Number(el.dataset.fanX || 0);
+        let fy = Number(el.dataset.fanY || 0);
+        // Keep fanned pins clear of viewport edges and floating top-left filters.
+        const nx = Number(el.dataset.nx);
+        const ny = Number(el.dataset.ny);
+        if (viewport && Number.isFinite(nx) && Number.isFinite(ny)) {
+          const vw = viewport.clientWidth;
+          const vh = viewport.clientHeight;
+          const px = tx + nx * scaledW + fx;
+          const py = ty + ny * scaledH + fy;
+          const pad = 18;
+          if (px < pad) fx += pad - px;
+          else if (px > vw - pad) fx -= px - (vw - pad);
+          if (py < pad) fy += pad - py;
+          else if (py > vh - pad) fy -= py - (vh - pad);
+          const flt = document.querySelector("#maps-filters");
+          if (flt && flt.offsetHeight > 0 && flt.offsetWidth > 0) {
+            const vRect = viewport.getBoundingClientRect();
+            const fRect = flt.getBoundingClientRect();
+            const fRight = fRect.right - vRect.left + 16;
+            const fBottom = fRect.bottom - vRect.top + 18;
+            if (tx + nx * scaledW + fx < fRight && ty + ny * scaledH + fy < fBottom) {
+              fy += fBottom - (ty + ny * scaledH + fy);
+            }
+          }
+        }
+        el.style.translate = `${Math.round(fx)}px ${Math.round(fy)}px`;
         el.classList.add("is-fanned");
       } else {
         el.style.display = "none";
@@ -7198,82 +7224,6 @@ function showMapTooltip(anchorEl, title, sub, kind) {
   tip.style.top = `${Math.round(top)}px`;
 }
 
-function renderMapsPinCard() {
-  const el = $("#maps-pin-card");
-  if (!el) return;
-  const data = currentMapData();
-  if (!data || !mapSelectedPinKey) {
-    el.innerHTML = "";
-    el.classList.add("hidden");
-    return;
-  }
-  const groupPins = visibleMapPins(data).filter((p) => mapPinKey(p) === mapSelectedPinKey);
-  if (!groupPins.length) {
-    el.innerHTML = "";
-    el.classList.add("hidden");
-    return;
-  }
-  const pin = groupPins[mapSelectedZoneIdx] || groupPins[0];
-  const imgObj = pin?.image && typeof pin.image === "object" ? pin.image : null;
-  const imgUrl = imgObj?.path ? safeAssetUrl(imgObj.path) : "";
-  const imgKind = String(imgObj?.kind || "");
-  const credit = String(imgObj?.credit || "").trim();
-  const q = snapshotQuestFor(String(pin.quest_id || ""));
-  const wikiUrl = safeUrl(imgObj?.source_url) || (q ? safeUrl(q.wiki) : "");
-  const zCount = Number(pin.zone_count) > 1 ? Number(pin.zone_count) : 1;
-  const zIdx = Number(pin.zone_index) >= 1 ? Number(pin.zone_index) : 1;
-  const zoneBadge = zCount > 1 ? `<span class="pin-card-zone num">${zIdx}/${zCount}</span>` : "";
-
-  const objTexts = [];
-  if (Array.isArray(pin.objectives) && pin.objectives.length) {
-    for (const o of pin.objectives) {
-      const t = String(o?.text || "").trim();
-      if (t && !objTexts.includes(t)) objTexts.push(t);
-    }
-  }
-  if (!objTexts.length && pin.objective_text) {
-    objTexts.push(String(pin.objective_text).trim());
-  }
-  const objHtml = objTexts.map((t) => `<p class="pin-card-obj">${esc(t)}</p>`).join("");
-
-  const mediaHtml = imgUrl
-    ? `<div class="pin-card-media${imgKind === "item" ? " is-item" : ""}"><img class="pin-card-img" src="${esc(imgUrl)}" alt="${esc(pin.quest_name || "Objective reference")}" loading="eager" decoding="async"></div>`
-    : "";
-
-  const wikiHtml = wikiUrl
-    ? `<a class="pin-card-wiki" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>`
-    : "";
-  const creditHtml = (imgUrl && credit)
-    ? `<span class="pin-card-credit">${esc(credit)}</span>`
-    : "";
-  const footHtml = (wikiHtml || creditHtml)
-    ? `<div class="pin-card-foot">${wikiHtml}${creditHtml}</div>`
-    : "";
-
-  el.innerHTML = `<div class="pin-card" role="region" aria-label="Selected pin details">
-    <div class="pin-card-head">
-      <span class="pin-card-num num">${esc(pin.legend_number)}</span>
-      <div class="pin-card-title-wrap">
-        <span class="pin-card-title">${esc(pin.quest_name || "Quest")}</span>
-        ${zoneBadge}
-      </div>
-      <button type="button" class="pin-card-close" data-pin-card-close aria-label="Close pin detail" title="Close (Esc)">×</button>
-    </div>
-    ${mediaHtml}
-    <div class="pin-card-body">${objHtml}</div>
-    ${footHtml}
-  </div>`;
-  el.classList.remove("hidden");
-
-  const closeBtn = el.querySelector("[data-pin-card-close]");
-  if (closeBtn) {
-    closeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      clearMapSelection();
-    });
-  }
-}
-
 function updateMapSelectionStyles() {
   document.querySelectorAll("#map-markers-layer .map-pin").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.pinKey === mapSelectedPinKey);
@@ -7285,10 +7235,12 @@ function updateMapSelectionStyles() {
     const keys = (el.dataset.pinKeys || "").split(",");
     el.classList.toggle("is-selected", !!mapSelectedPinKey && keys.includes(mapSelectedPinKey));
   });
+  document.querySelectorAll("#maps-legend-panel .legend-pin-chip").forEach((el) => {
+    el.classList.toggle("is-selected", !!mapSelectedPinKey && el.dataset.pinChip === mapSelectedPinKey);
+  });
   document.querySelectorAll("#maps-legend-panel .legend-extract-row").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
   });
-  renderMapsPinCard();
 }
 
 function groupMapPinsByLegend(pins) {
@@ -7308,8 +7260,7 @@ function groupMapPinsByLegend(pins) {
 
 function selectMapPin(key, opts = {}) {
   const samePin = mapSelectedPinKey === key;
-  const sameZone = opts.zoneIndex == null || Number(opts.zoneIndex) === mapSelectedZoneIdx;
-  const next = samePin && sameZone && opts.toggle ? null : key;
+  const next = samePin && opts.toggle ? null : key;
   mapSelectedPinKey = next;
   mapSelectedExtractId = null;
   const data = currentMapData();
@@ -7330,17 +7281,39 @@ function selectMapPin(key, opts = {}) {
   }
   updateMapSelectionStyles();
   const pin = groupPins[mapSelectedZoneIdx] || groupPins[0];
-  // v2.29: if the selected pin is hidden inside a closed cluster,
-  // open the cluster so the selection is actually visible.
-  const pinEl = [...document.querySelectorAll("#map-markers-layer .map-pin")]
-    .find((el) => el.dataset.pinKey === next && el.dataset.cluster && el.style.display === "none");
-  if (pinEl) {
-    mapOpenCluster = pinEl.dataset.cluster;
-    applyMapTransform(false);
+  // v2.29: if the targeted pin is hidden inside a closed cluster (e.g.
+  // selected from the right rail), open that exact cluster. Never hijack
+  // an open cluster when the user clicked a pin directly on the map.
+  if (!opts.fromMapPin) {
+    const allVis = visibleMapPins(data);
+    const targetIdx = allVis.indexOf(pin);
+    const pinEl = [...document.querySelectorAll("#map-markers-layer .map-pin")]
+      .find((el) => el.dataset.pinKey === next && el.dataset.cluster && el.style.display === "none" && (targetIdx < 0 || Number(el.dataset.pinIdx) === targetIdx))
+      || [...document.querySelectorAll("#map-markers-layer .map-pin")]
+        .find((el) => el.dataset.pinKey === next && el.dataset.cluster && el.style.display === "none");
+    if (pinEl) {
+      mapOpenCluster = pinEl.dataset.cluster;
+      applyMapTransform(false);
+    }
   }
   if (opts.scrollLegend) {
+    // Expand the quest or cluster if collapsed so the selected rail row is always visible.
+    const qid = String(pin.quest_id || pin.quest_name || "");
+    const qCollapseKey = `${mapSelectedId}:${qid}`;
+    let needRailRender = false;
+    if (mapCollapsedQuests.delete(qCollapseKey)) needRailRender = true;
+    const clBtn = [...document.querySelectorAll("#maps-legend-panel [data-cluster-collapse]")]
+      .find((b) => {
+        const sec = b.closest(".legend-cluster-group");
+        return sec && [...sec.querySelectorAll("[data-pin-chip]")].some((c) => c.dataset.pinChip === next);
+      });
+    if (clBtn && mapCollapsedClusters.delete(clBtn.dataset.clusterCollapse)) needRailRender = true;
+    if (needRailRender) renderMapsLegend(data);
+
     const row = [...document.querySelectorAll("#maps-legend-panel .legend-target-row")]
-      .find((el) => (el.dataset.pinKeys || "").split(",").includes(next));
+      .find((el) => (el.dataset.pinKeys || "").split(",").includes(next))
+      || [...document.querySelectorAll("#maps-legend-panel .legend-pin-chip")]
+        .find((el) => el.dataset.pinChip === next);
     if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
   if (opts.centerMap) {
@@ -7390,11 +7363,17 @@ function wireMapViewportOnce() {
     zoomMapAt(e.clientX, e.clientY, factor);
   }, { passive: false });
 
+  // Controls that own their own pointer/click lifecycle inside #map-viewport.
+  // Never call setPointerCapture on pointerdown for these, because ancestor
+  // pointer capture retargets pointerup/click away from the child button.
+  const MAP_INTERACTIVE_SELECTOR =
+    ".map-pin, .map-extract, .map-cluster-badge, .map-float-filters, .map-zoom-float, .map-artwork-controls, .map-attribution, button, a, input, select, label";
+
   viewport.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest(".map-pin") || e.target.closest(".map-extract")) return;
+    if (e.target.closest(MAP_INTERACTIVE_SELECTOR)) return;
     // v2.29: a press on empty canvas closes an open pin cluster.
-    if (mapOpenCluster && !e.target.closest(".map-cluster-badge")) {
+    if (mapOpenCluster) {
       mapOpenCluster = null;
       applyMapTransform(false);
     }
@@ -7407,9 +7386,8 @@ function wireMapViewportOnce() {
       startTx: mapViewState.tx,
       startTy: mapViewState.ty,
       moved: false,
+      captured: false,
     };
-    viewport.setPointerCapture(e.pointerId);
-    viewport.classList.add("is-dragging");
   });
 
   viewport.addEventListener("pointermove", (e) => {
@@ -7418,6 +7396,15 @@ function wireMapViewportOnce() {
     const dy = e.clientY - mapDragState.startY;
     if (!mapDragState.moved && Math.hypot(dx, dy) > 3) {
       mapDragState.moved = true;
+      viewport.classList.add("is-dragging");
+      if (!mapDragState.captured) {
+        try {
+          viewport.setPointerCapture(e.pointerId);
+          mapDragState.captured = true;
+        } catch {
+          // ignore if pointer is no longer active
+        }
+      }
     }
     if (mapDragState.moved) {
       mapViewState.tx = mapDragState.startTx + dx;
@@ -7429,14 +7416,17 @@ function wireMapViewportOnce() {
   const endDrag = (e) => {
     if (!mapDragState || mapDragState.pointerId !== e.pointerId) return;
     const wasDrag = mapDragState.moved;
+    const wasCaptured = mapDragState.captured;
     mapDragState = null;
     viewport.classList.remove("is-dragging");
-    try {
-      viewport.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore if already released
+    if (wasCaptured) {
+      try {
+        viewport.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
     }
-    if (!wasDrag && !e.target.closest(".map-pin") && !e.target.closest(".map-extract")) {
+    if (!wasDrag && !e.target.closest(MAP_INTERACTIVE_SELECTOR)) {
       clearMapSelection();
     }
   };
@@ -8086,15 +8076,46 @@ function computePinClusters(pins) {
     const id = members.map((m) => `${m.key}:${m.pin.zone_index || 1}`).sort().join("|");
     const cx = members.reduce((s, m) => s + Number(m.pin.x), 0) / members.length;
     const cy = members.reduce((s, m) => s + Number(m.pin.y), 0) / members.length;
+    // Arrange fanned members with >=34px spacing so even a selected pin
+    // (24px * 1.24 = ~30px) never overlaps a neighbor's click target.
+    const spacing = 34;
+    const offsets = [];
+    if (members.length <= 8) {
+      const r = Math.max(34, Math.ceil((members.length * spacing) / (2 * Math.PI)));
+      for (let i = 0; i < members.length; i++) {
+        const ang = (i / members.length) * Math.PI * 2 - Math.PI / 2;
+        offsets.push([Math.round(Math.cos(ang) * r), Math.round(Math.sin(ang) * r)]);
+      }
+    } else {
+      let rem = members.length;
+      let ringIdx = 0;
+      while (rem > 0) {
+        const r = 42 + ringIdx * spacing;
+        const cap = Math.max(6, Math.floor((2 * Math.PI * r) / spacing));
+        const take = Math.min(rem, cap);
+        for (let i = 0; i < take; i++) {
+          const ang = (i / take) * Math.PI * 2 - Math.PI / 2 + (ringIdx % 2) * (Math.PI / take);
+          offsets.push([Math.round(Math.cos(ang) * r), Math.round(Math.sin(ang) * r)]);
+        }
+        rem -= take;
+        ringIdx++;
+      }
+    }
     members.forEach((m, idx) => {
-      const ang = (idx / members.length) * Math.PI * 2 - Math.PI / 2;
+      const [fanX, fanY] = offsets[idx];
+      // Offset relative to each member's TRUE left/top so fanned pins
+      // form a uniform non-overlapping ring around the cluster centroid.
+      const basePxX = ft.tx + Number(m.pin.x) * ft.baseW * ft.scale;
+      const basePxY = ft.ty + Number(m.pin.y) * ft.baseH * ft.scale;
+      const centPxX = ft.tx + cx * ft.baseW * ft.scale;
+      const centPxY = ft.ty + cy * ft.baseH * ft.scale;
       out.set(m.pin, {
         id,
         cx,
         cy,
         count: members.length,
-        fanX: Math.round(Math.cos(ang) * 30),
-        fanY: Math.round(Math.sin(ang) * 30),
+        fanX: Math.round(centPxX + fanX - basePxX),
+        fanY: Math.round(centPxY + fanY - basePxY),
       });
     });
   }
@@ -8207,7 +8228,7 @@ function renderMapMarkersAndLabels(data) {
       e.stopPropagation();
       const groupPins = pins.filter((p) => mapPinKey(p) === key);
       const zoneIndex = Math.max(0, groupPins.indexOf(pin));
-      selectMapPin(key, { scrollLegend: true, centerMap: false, toggle: true, zoneIndex });
+      selectMapPin(key, { scrollLegend: true, centerMap: false, toggle: false, zoneIndex, fromMapPin: true });
     });
     btn.addEventListener("pointerenter", () => {
       if (!pin || mapDragState) return;
@@ -8762,7 +8783,6 @@ function renderMapsContent(data) {
     const labelsEl = $("#map-labels-layer");
     if (labelsEl) labelsEl.innerHTML = "";
     renderMapsLegend(null);
-    renderMapsPinCard();
     return;
   }
 
@@ -8844,7 +8864,6 @@ function renderMapsContent(data) {
 
   renderMapMarkersAndLabels(data);
   renderMapsLegend(data);
-  renderMapsPinCard();
 
   if (!mapViewState.fitted || sizeChanged) {
     requestAnimationFrame(() => fitMapToViewport(false));
@@ -8889,9 +8908,6 @@ document.addEventListener("keydown", (e) => {
       openStateKey = null;
       if (activeView === "dispatch") renderDispatch();
       else if (activeView === "tasks") renderTasks();
-    }
-    if (activeView === "maps" && (mapSelectedPinKey || mapSelectedExtractId)) {
-      clearMapSelection();
     }
   }
 });
@@ -9038,11 +9054,6 @@ document.addEventListener("error", (e) => {
     img.remove();
     const fb = e.target.parentElement?.querySelector(".hl-portrait-fallback");
     if (fb) fb.classList.remove("hidden");
-  } else if (img.classList.contains("pin-card-img")) {
-    const media = img.closest(".pin-card-media");
-    const creditEl = img.closest(".pin-card")?.querySelector(".pin-card-credit");
-    if (media) media.remove();
-    if (creditEl) creditEl.remove();
   }
 }, true);
 
