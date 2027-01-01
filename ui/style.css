@@ -2611,16 +2611,11 @@ th {
 .maps-switcher {
   display: flex;
   /* v2.28: pills carry Dispatch's three numbers now (ready · LEV ·
-     +unlocks) — one row, horizontally scrollable, so the top bar
-     never grows taller and the canvas keeps its footprint. */
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
+     +unlocks). v2.28.1 (owner, Dec 31): NO horizontal scrolling —
+     a switcher you must scroll to use is broken. Pills wrap onto a
+     second row instead; every map stays visible and clickable. */
+  flex-wrap: wrap;
   gap: 6px;
-}
-
-.maps-switcher::-webkit-scrollbar {
-  display: none;
 }
 
 .map-pill {
