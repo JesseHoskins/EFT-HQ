@@ -4072,6 +4072,38 @@ function sweepSplit(mapEntry) {
   };
 }
 
+// v2.29.1: one row of the Dispatch per-map list — the Maps rail's
+// digest-row anatomy, reused class-for-class (legend-unpinned-row /
+// legend-pin-top / legend-quest-name / legend-lev-chip /
+// legend-digest / conflict-tag) so the two surfaces render a quest
+// identically and cannot drift. The digest sits IN the row: nothing
+// here opens, expands, or toggles — the information the owner asked
+// to read in place. State is shown, never hidden: a conditional
+// carries its condition badge (plus "Armed — in run" when armed),
+// a skipped quest is muted and tagged Skipped.
+function renderDispatchQuestRow(q, opts) {
+  const digest = questDigest(q);
+  const levChip = hasLeverageScore(q)
+    ? `<span class="legend-lev-chip" title="Leverage">LEV <span class="num">${esc(fmtLeverage(q))}</span></span>`
+    : (isUnmappedSeasonal(q) ? `<span class="unmapped-tag">Unmapped seasonal</span>` : "");
+  const wikiUrl = safeUrl(q.wiki);
+  const tags = [];
+  if (opts.conflict) tags.push(`<span class="conflict-tag">${esc(opts.conflict)}</span>`);
+  if (opts.armed) tags.push(`<span class="cond-tag">Armed — in run</span>`);
+  if (opts.skipped) tags.push(`<span class="skipped-tag">Skipped</span>`);
+  const cls = ["legend-unpinned-row", "dq-row"];
+  if (opts.skipped) cls.push("is-skipped-row");
+  if (opts.conflict) cls.push("is-conditional-row");
+  return `<div class="${cls.join(" ")}">
+    <span class="legend-pin-top">
+      <span class="legend-quest-name">${esc(questDisplayName(q))}</span>
+      <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(q.trader || "")}</span>${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}</span>
+    </span>
+    ${tags.length ? `<span class="legend-tag-row">${tags.join("")}</span>` : ""}
+    ${opts.stale ? `<div class="legend-digest flag-amber">now the top quest on this map</div>` : (digest ? `<div class="legend-digest">${esc(digest)}</div>` : "")}
+  </div>`;
+}
+
 // v2.29: the run plan for a map — the full sweep minus skips, plus
 // armed conditionals — resolved to the quest list and the key/id
 // set the Maps pins carry (pin.quest_id matches either). Derived
@@ -4163,10 +4195,40 @@ function renderRaidBrief(mapEntry) {
   const hlHtml = `<div class="panel band hl-band">
     <div class="band-head">
       <span>Headliners (<span class="num">${lead.length}</span>)</span>
-      <span class="band-sub">First ${lead.length} of the run's leverage order — the full run is on Maps</span>
+      <span class="band-sub">First ${lead.length} of the run's leverage order — the rest of this map is listed below</span>
     </div>
     ${lead.length ? `<div class="hl-list">${lead.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
+
+  // v2.29.1: the full per-map list, restored below the Headliners
+  // (owner correction, Dec 31): v2.29 removed these listings when
+  // it single-homed the run on Maps, but the owner never asked for
+  // the information to go away — he asked for it readable in place
+  // instead of click-to-open. Every other doable quest for this
+  // map from the SAME sweepSplit: the run's remainder, the
+  // passives, the conditionals (badged; armed ones marked), and
+  // the skipped (muted, tagged) — ONE list in the run's leverage
+  // order, digests in the rows. No controls live here: Skip and
+  // Arm stay on Maps; the skipped band below keeps its restore
+  // controls. Ride-alongs are not repeated (the band below).
+  const restEntries = [
+    ...split.rest.map((q) => ({ q, kind: "run" })),
+    ...split.ridesFree.map((q) => ({ q, kind: "run" })),
+    ...split.conditional.map((q) => ({ q, kind: "conditional" })),
+    ...split.skipped.map((q) => ({ q, kind: "skipped" })),
+  ].sort((a, b) => compareLeverage(a.q, b.q));
+  const restHtml = restEntries.length ? `<div class="panel band dq-band">
+    <div class="band-head">
+      <span>Also on this map (<span class="num">${restEntries.length}</span>)</span>
+      <span class="band-sub">Every other doable quest here, leverage order — what each one needs, in the row</span>
+    </div>
+    <div class="dq-list">${restEntries.map(({ q, kind }) => renderDispatchQuestRow(q, {
+      conflict: kind === "conditional" ? questConflict(q, split.mapName) : null,
+      armed: kind === "conditional" && isArmed(split.mapName, q),
+      skipped: kind === "skipped",
+      stale: kind === "skipped" && (split.staleSkipKeys.has(q.key) || (q.id && split.staleSkipKeys.has(String(q.id)))),
+    })).join("")}</div>
+  </div>` : "";
 
   const rideBandHtml = renderRideAlongBand(mapEntry);
 
@@ -4208,7 +4270,7 @@ function renderRaidBrief(mapEntry) {
       : `<div class="empty-msg">Nothing blocked</div>`) : ""}
   </div>`;
 
-  return `${headHtml}${turnInHtml}${runSummaryHtml}${prepHtml}${hlHtml}${rideBandHtml}${skippedHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
+  return `${headHtml}${turnInHtml}${runSummaryHtml}${prepHtml}${hlHtml}${restHtml}${rideBandHtml}${skippedHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
 }
 
 function wireDispatchEvents() {

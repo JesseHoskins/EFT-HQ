@@ -6307,6 +6307,28 @@ body.view-fill .maps-legend-panel {
 }
 .is-skipped-row { opacity: 0.72; }
 
+/* v2.29.1: the Dispatch per-map list ("Also on this map") — rows
+   reuse the Maps rail's legend-* digest anatomy verbatim; only the
+   Skipped tag and the band padding alignment are new. The tag
+   echoes the skip control's dashed outline so skipped reads as a
+   state, not a category. */
+.skipped-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surf-2);
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.dq-band .legend-unpinned-row {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
 /* Canvas: cluster badge + fanned pins + muted skipped pins. The
    badge sits at the member centroid; fanned pins keep their true
    left/top and offset via the CSS translate property only. */
