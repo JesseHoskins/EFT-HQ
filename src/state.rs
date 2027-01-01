@@ -1965,6 +1965,67 @@ pub fn map_importance(levs: &[f64]) -> f64 {
     (score * 10.0).round() / 10.0
 }
 
+/// v2.29.3: display names for the dataset's bot-role target keys
+/// (obj_struct `targets`). The dataset ships raw role ids
+/// (assaultGroup, bossKnight, followerBigPipe, …) and the digest
+/// used to join them verbatim — "Kill assaultGroup/Marksman/Savage
+/// ×5" in the owner's own screenshot. Names here come only from
+/// sources the repo already carries: the SPT global locale's
+/// QuestCondition/Elimination/Kill BotRole + Target entries (the
+/// same locale fetch_meta resolves quest-item names from) and the
+/// dataset's own objective wordings in tarkov-meta.json (Stray Dogs
+/// names Knight / Big Pipe / Birdeye; Wet Job - Part 1 and The
+/// Tarkov Shooter - Part 1 call the assaultGroup/Marksman/Savage
+/// set "Scavs"; The Cleaner names the Black Division; Indisputable
+/// Authority names the Minotaur). A token with no entry here is NOT
+/// guessed at — the digest falls back to the objective's own
+/// wording (see build_quest_digest).
+fn target_display_name(token: &str) -> Option<&'static str> {
+    Some(match token {
+        // Scav family — the standard kill-Scavs condition set.
+        "assaultGroup" | "Savage" | "Marksman" => "Scavs",
+        "bossBoarSniper" => "Sniper Scavs",
+        // PMC-likes.
+        "Bear" => "BEAR operatives",
+        "ExUsec" | "exUsecFree" => "Rogues",
+        "PmcBot" => "Raiders",
+        "blackDivision" | "pmcBotBlackDiv" => "Black Division",
+        // The Goons (Stray Dogs names all three).
+        "bossKnight" => "Knight",
+        "followerBigPipe" => "Big Pipe",
+        "followerBirdEye" => "Birdeye",
+        // Bosses (locale BotRole names / dataset wordings).
+        "bossBully" | "bossBullyBlackDiv" => "Reshala",
+        "bossGluhar" => "Glukhar",
+        "bossKilla" => "Killa",
+        "bossKojaniy" => "Shturman",
+        "bossSanitar" => "Sanitar",
+        "bossTagilla" => "Tagilla",
+        "bossBoar" => "Kaban",
+        "bossKolontay" => "Kollontay",
+        "bossPartisan" => "Partisan",
+        "bossZryachiy" => "Zryachiy",
+        "bossWedge" | "bossWedgeLab" => "The Wedge",
+        // The Labyrinth's Minotaur (Indisputable Authority).
+        "bossTagillaAgro" => "the Minotaur",
+        "bossKillaAgro" | "tagillaHelperAgro" => "the Minotaur's guards",
+        // Boss guards (dataset wordings: "Reshala's guards",
+        // "Kaban's or Kollontay's guards", "any Scav Boss guards").
+        "followerBully" | "followerBullyBlackDiv" => "Reshala's guards",
+        "followerGluharAssault" | "followerGluharScout" | "followerGluharSecurity"
+        | "followerGluharSnipe" => "Glukhar's guards",
+        "followerKojaniy" => "Shturman's guards",
+        "followerSanitar" => "Sanitar's guards",
+        "followerBoar" | "followerBoarClose1" | "followerBoarClose2" => "Kaban's guards",
+        "followerKolontayAssault" | "followerKolontaySecurity" => "Kollontay's guards",
+        "followerWedgeLab" => "The Wedge's squad",
+        // Cultists (locale BotRole naming).
+        "sectantPriest" => "Cultist Priest",
+        "sectantWarrior" => "Cultist Warrior",
+        _ => return None,
+    })
+}
+
 /// v2.25B: one-line action digest for a quest, built ONLY from the
 /// structured objective fields fetch_meta extracted (type, item,
 /// count, FIR, zone name where upstream provides one, targets,
@@ -1976,7 +2037,12 @@ pub fn map_importance(levs: &[f64]) -> f64 {
 /// a `+N more` tail when the quest has more. Empty string when no
 /// objective yields a structured part — the client then falls back to
 /// shortened objective text.
-pub fn build_quest_digest(objs: &[ObjStruct]) -> String {
+/// v2.29.3: shoot targets resolve through target_display_name; a
+/// token with no display name (or a long any-of pool) falls back to
+/// the dataset's own objective wording for that objective —
+/// objective_texts[i] pairs with objs[i] (fetch_meta appends both
+/// in the same pass). A raw bot-role key never reaches the digest.
+pub fn build_quest_digest(objs: &[ObjStruct], objective_texts: &[String]) -> String {
     // (stem, full text, optional) — mark/plant objectives for the
     // same item aggregate into one part with a summed count.
     let mut parts: Vec<(String, String, bool, i64)> = Vec::new();
@@ -1989,7 +2055,7 @@ pub fn build_quest_digest(objs: &[ObjStruct]) -> String {
         }
     };
     let find_items: Vec<&ObjStruct> = objs.iter().filter(|o| o.otype == "findItem").collect();
-    for o in objs {
+    for (oi, o) in objs.iter().enumerate() {
         let zone = o.zones.first().cloned();
         match o.otype.as_str() {
             "findItem" | "giveItem" => {
@@ -2029,25 +2095,56 @@ pub fn build_quest_digest(objs: &[ObjStruct]) -> String {
                 }
             }
             "shoot" => {
-                let target = if o.targets.is_empty() {
-                    "targets".to_string()
-                } else if o.targets.iter().any(|t| t == "AnyPmc") {
-                    "PMCs".to_string()
-                } else if o.targets.iter().all(|t| t == "Any") {
-                    "any target".to_string()
-                } else {
-                    o.targets.join("/")
-                };
-                let mut text = format!("Kill {} ×{}", target, o.count.max(1));
+                let count = o.count.max(1);
+                let mut suffix = String::new();
                 if o.body.iter().any(|b| b == "Head") {
-                    text.push_str(" (headshots)");
+                    suffix.push_str(" (headshots)");
                 }
                 if let Some(w) = &o.weapon {
-                    text.push_str(&format!(" · {}", w));
+                    suffix.push_str(&format!(" · {}", w));
                 }
                 if let Some(z) = &zone {
-                    text.push_str(&format!(" @ {}", z));
+                    suffix.push_str(&format!(" @ {}", z));
                 }
+                let text = if o.targets.is_empty() {
+                    format!("Kill targets ×{}{}", count, suffix)
+                } else if o.targets.iter().any(|t| t == "AnyPmc") {
+                    format!("Kill PMCs ×{}{}", count, suffix)
+                } else if o.targets.iter().all(|t| t == "Any") {
+                    format!("Kill any target ×{}{}", count, suffix)
+                } else {
+                    // v2.29.3: resolve the dataset's bot-role keys
+                    // to display names — a raw key never reaches
+                    // the UI. When a token has no display name, or
+                    // the resolved set is a long any-of pool, the
+                    // part falls back to the dataset's own
+                    // objective wording for this objective
+                    // (objective_texts[oi] pairs with objs[oi]).
+                    let mut names: Vec<&str> = Vec::new();
+                    let mut resolved = true;
+                    for t in &o.targets {
+                        match target_display_name(t) {
+                            Some(n) => {
+                                if !names.contains(&n) {
+                                    names.push(n);
+                                }
+                            }
+                            None => {
+                                resolved = false;
+                                break;
+                            }
+                        }
+                    }
+                    if resolved && names.len() <= 3 {
+                        format!("Kill {} ×{}{}", names.join("/"), count, suffix)
+                    } else if let Some(wording) =
+                        objective_texts.get(oi).map(|s| s.trim()).filter(|s| !s.is_empty())
+                    {
+                        wording.to_string()
+                    } else {
+                        format!("Kill targets ×{}{}", count, suffix)
+                    }
+                };
                 push_part(format!("shoot:{}", text), text, o.optional, 0, &mut parts);
             }
             "visit" => {
@@ -2635,7 +2732,7 @@ pub fn build_snapshot_full_for_build(
         if let Some(qm) = qmeta_ref {
             if !qm.obj_struct.is_empty() {
                 q.insert("obj_struct".into(), json!(qm.obj_struct));
-                let digest = build_quest_digest(&qm.obj_struct);
+                let digest = build_quest_digest(&qm.obj_struct, &qm.objectives);
                 if !digest.is_empty() {
                     q.insert("digest".into(), json!(digest));
                 }
@@ -8482,12 +8579,12 @@ mod tests {
         let mut g = os("giveItem");
         g.items = vec!["Secure Flash drive".into()];
         g.fir = true;
-        assert_eq!(build_quest_digest(&[f, g]), "1× Secure Flash drive (FIR)");
+        assert_eq!(build_quest_digest(&[f, g], &[]), "1× Secure Flash drive (FIR)");
         // Kill digest from targets + count.
         let mut s = os("shoot");
         s.targets = vec!["Any".into()];
         s.count = 8;
-        assert_eq!(build_quest_digest(&[s]), "Kill any target ×8");
+        assert_eq!(build_quest_digest(&[s], &[]), "Kill any target ×8");
         // Two mark objectives with the same marker aggregate.
         let mut m1 = os("mark");
         m1.marker = Some("MS2000 Marker".into());
@@ -8497,7 +8594,7 @@ mod tests {
         fi.items = vec!["MRE ration pack".into()];
         fi.count = 5;
         assert_eq!(
-            build_quest_digest(&[m1, m2, fi]),
+            build_quest_digest(&[m1, m2, fi], &[]),
             "Mark with MS2000 Marker ×2 · 5× MRE ration pack"
         );
         // Transit reads departure → destination from the quest's
@@ -8509,12 +8606,67 @@ mod tests {
         t2.maps = vec!["Shoreline".into()];
         t2.exit = Some("EXFIL".into());
         assert_eq!(
-            build_quest_digest(&[t1, t2]),
+            build_quest_digest(&[t1, t2], &[]),
             "Transit Customs → Shoreline · Survive + extract"
         );
         // No structured parts -> empty (client falls back to text).
-        assert_eq!(build_quest_digest(&[os("traderLevel")]), "");
-        assert_eq!(build_quest_digest(&[]), "");
+        assert_eq!(build_quest_digest(&[os("traderLevel")], &[]), "");
+        assert_eq!(build_quest_digest(&[], &[]), "");
+    }
+
+    #[test]
+    fn v2293_digest_target_names_never_raw_keys() {
+        let shoot = |targets: Vec<&str>, count: i64| {
+            let mut s = os("shoot");
+            s.targets = targets.into_iter().map(|t| t.to_string()).collect();
+            s.count = count;
+            s
+        };
+        // The owner's screenshot case: The Tarkov Shooter - Part 1's
+        // assaultGroup/Marksman/Savage set is the dataset's "Scavs".
+        let ts1 = shoot(vec!["assaultGroup", "Marksman", "Savage"], 5);
+        let wording = vec![
+            "Eliminate Scavs from over 40 meters away with a bolt-action rifle with iron sights"
+                .to_string(),
+        ];
+        assert_eq!(build_quest_digest(&[ts1], &wording), "Kill Scavs ×5");
+        // A named boss resolves to his name.
+        assert_eq!(
+            build_quest_digest(&[shoot(vec!["bossKnight"], 1)], &[]),
+            "Kill Knight ×1"
+        );
+        // Mixed resolved sets join display names, deduped.
+        assert_eq!(
+            build_quest_digest(
+                &[shoot(vec!["PmcBot", "pmcBotBlackDiv", "blackDivision"], 6)],
+                &[]
+            ),
+            "Kill Raiders/Black Division ×6"
+        );
+        // A token with no display name falls back to the dataset's
+        // own objective wording — never the raw key.
+        let unknown = shoot(vec!["bossStormtrooper"], 1);
+        let w2 = vec!["Locate and neutralize any Boss".to_string()];
+        assert_eq!(build_quest_digest(&[unknown], &w2), "Locate and neutralize any Boss");
+        // …and with no wording available, a generic line — still
+        // never the raw key.
+        assert_eq!(
+            build_quest_digest(&[shoot(vec!["bossStormtrooper"], 2)], &[]),
+            "Kill targets ×2"
+        );
+        // The Punisher - Part 6 any-boss pool (21 tokens incl.
+        // unresolved ones) falls back to its wording whole.
+        let pool = shoot(
+            vec![
+                "bossBoar", "bossBully", "bossBullyBlackDiv", "bossGluhar", "bossKilla",
+                "bossKillaAgro", "bossKnight", "bossKojaniy", "bossKolontay", "bossPartisan",
+                "bossSanitar", "bossStormtrooper", "bossTagilla", "bossTagillaAgro", "bossWedge",
+                "bossWedgeLab", "followerBigPipe", "followerBirdEye", "followerBullyBlackDiv",
+                "followerWedgeLab", "infectedTagilla",
+            ],
+            1,
+        );
+        assert_eq!(build_quest_digest(&[pool], &w2), "Locate and neutralize any Boss");
     }
 
     #[test]

@@ -123,7 +123,6 @@ let activeView = "dispatch";
 let selectedMap = null;
 let lens = "all";
 let bgOpen = false;
-let skippedOpen = false;
 let unidOpen = false;
 let unidHasAutoOpened = false;
 let dailiesOpen = false;
@@ -3725,7 +3724,16 @@ function renderPackStrip(mapEntry, opts = {}) {
   </div>`;
 }
 
-function renderHighLeverageRow(q) {
+function renderHighLeverageRow(q, opts) {
+  // v2.29.3: opts.bare renders the Dispatch one-list variant of the
+  // card — identical anatomy (portrait, title, LEV, why, objectives,
+  // bring line) but NO controls: no state picker, no note editor
+  // (an existing note shows read-only). Skip/Arm live on Maps and
+  // quest state lives in Tasks; the Dispatch list is for reading.
+  // opts also carries the run-state badges the list shows in place:
+  // conflict (conditional), armed, skipped, stale-skip.
+  const cardOpts = opts || {};
+  const bare = !!cardOpts.bare;
   const isMs = matchesLens(q);
   const msType = questMilestone(q);
   const wikiUrl = safeUrl(q.wiki);
@@ -3736,7 +3744,7 @@ function renderHighLeverageRow(q) {
   const keys = q.keys || [];
   const markers = detectMarkers(q);
   const firs = q.fir_items || [];
-  const isEditing = editingNoteKey === q.key;
+  const isEditing = !bare && editingNoteKey === q.key;
   const displayName = questDisplayName(q);
   const hasLev = hasLeverageScore(q);
   const u = unlockWeight(q);
@@ -3758,8 +3766,13 @@ function renderHighLeverageRow(q) {
     ? `<span class="hl-unlocks-meta">unlocks <span class="num">+${u}</span> ${u === 1 ? "quest" : "quests"}</span>`
     : "";
   const nightTag = questRequiresNight(q) ? `<span class="night-tag" title="Objectives require nighttime">Night only</span>` : "";
+  const conflictTag = cardOpts.conflict ? `<span class="conflict-tag">${esc(cardOpts.conflict)}</span>` : "";
+  const armedTag = cardOpts.armed ? `<span class="cond-tag">Armed — in run</span>` : "";
+  const skippedTag = cardOpts.skipped ? `<span class="skipped-tag">Skipped</span>` : "";
 
-  const noteHtml = isEditing
+  const noteHtml = bare
+    ? (q.note ? `<div class="hl-note-line"><span class="hl-note-label">Note</span><span class="hl-note-text">${esc(q.note)}</span></div>` : "")
+    : isEditing
     ? `<form class="note-editor" data-note-form="${esc(q.key)}">
         <input type="text" name="note" value="${esc(q.note || "")}" maxlength="1000" placeholder="Add a note…" autofocus>
         <button type="submit">Save</button>
@@ -3769,7 +3782,7 @@ function renderHighLeverageRow(q) {
       ? `<div class="hl-note-line"><span class="hl-note-label">Note</span><span class="hl-note-text">${esc(q.note)}</span><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">Edit</button></div>`
       : `<div class="hl-note-line empty-note"><button type="button" class="note-edit-btn" data-note-edit="${esc(q.key)}">+ Add note</button></div>`;
 
-  return `<article class="hl-row ${isMs || hasLev ? "is-leverage" : ""} ${isMs ? "is-milestone" : ""}">
+  return `<article class="hl-row ${isMs || hasLev ? "is-leverage" : ""} ${isMs ? "is-milestone" : ""}${cardOpts.skipped ? " is-skipped-card" : ""}${cardOpts.conflict ? " is-conditional-card" : ""}">
     <div class="hl-top">
       <div class="hl-title-wrap">
         ${q.trader ? renderTraderPortrait(q.trader) : ""}
@@ -3780,6 +3793,9 @@ function renderHighLeverageRow(q) {
             ${timerTag}
             ${msLabel}
             ${nightTag}
+            ${conflictTag}
+            ${armedTag}
+            ${skippedTag}
             ${q.pct != null ? `<span class="hl-pct num">${esc(q.pct)}%</span>` : ""}
             ${unlocksMeta}
             ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki</a>` : ""}
@@ -3787,9 +3803,10 @@ function renderHighLeverageRow(q) {
           ${q.trader ? `<div class="hl-trader-name">${esc(q.trader)}</div>` : ""}
         </div>
       </div>
-      ${renderSegmentedState(q)}
+      ${bare ? "" : renderSegmentedState(q)}
     </div>
     ${whyText ? `<div class="hl-why">${esc(whyText)}</div>` : ""}
+    ${cardOpts.stale ? `<div class="hl-stale flag-amber">now the top quest on this map</div>` : ""}
     ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : ""}
     ${renderQuestBringLine(q)}
     ${prepParts.length ? `<div class="hl-prep">${prepParts.join("")}</div>` : ""}
@@ -4072,38 +4089,6 @@ function sweepSplit(mapEntry) {
   };
 }
 
-// v2.29.1: one row of the Dispatch per-map list — the Maps rail's
-// digest-row anatomy, reused class-for-class (legend-unpinned-row /
-// legend-pin-top / legend-quest-name / legend-lev-chip /
-// legend-digest / conflict-tag) so the two surfaces render a quest
-// identically and cannot drift. The digest sits IN the row: nothing
-// here opens, expands, or toggles — the information the owner asked
-// to read in place. State is shown, never hidden: a conditional
-// carries its condition badge (plus "Armed — in run" when armed),
-// a skipped quest is muted and tagged Skipped.
-function renderDispatchQuestRow(q, opts) {
-  const digest = questDigest(q);
-  const levChip = hasLeverageScore(q)
-    ? `<span class="legend-lev-chip" title="Leverage">LEV <span class="num">${esc(fmtLeverage(q))}</span></span>`
-    : (isUnmappedSeasonal(q) ? `<span class="unmapped-tag">Unmapped seasonal</span>` : "");
-  const wikiUrl = safeUrl(q.wiki);
-  const tags = [];
-  if (opts.conflict) tags.push(`<span class="conflict-tag">${esc(opts.conflict)}</span>`);
-  if (opts.armed) tags.push(`<span class="cond-tag">Armed — in run</span>`);
-  if (opts.skipped) tags.push(`<span class="skipped-tag">Skipped</span>`);
-  const cls = ["legend-unpinned-row", "dq-row"];
-  if (opts.skipped) cls.push("is-skipped-row");
-  if (opts.conflict) cls.push("is-conditional-row");
-  return `<div class="${cls.join(" ")}">
-    <span class="legend-pin-top">
-      <span class="legend-quest-name">${esc(questDisplayName(q))}</span>
-      <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(q.trader || "")}</span>${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}</span>
-    </span>
-    ${tags.length ? `<span class="legend-tag-row">${tags.join("")}</span>` : ""}
-    ${opts.stale ? `<div class="legend-digest flag-amber">now the top quest on this map</div>` : (digest ? `<div class="legend-digest">${esc(digest)}</div>` : "")}
-  </div>`;
-}
-
 // v2.29: the run plan for a map — the full sweep minus skips, plus
 // armed conditionals — resolved to the quest list and the key/id
 // set the Maps pins carry (pin.quest_id matches either). Derived
@@ -4126,7 +4111,6 @@ function mapRunPlan(mapName) {
 
 function renderRaidBrief(mapEntry) {
   const split = sweepSplit(mapEntry);
-  const { lead } = split;
   const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const blocked = [...softBlocked, ...hardBlocked];
@@ -4140,6 +4124,22 @@ function renderRaidBrief(mapEntry) {
   const bannerCls = art
     ? `panel stage-head has-art${art.night ? " is-night" : ""}`
     : "panel stage-head stage-head-neutral";
+  // v2.29.3: ONE header per map. The run counts ride in the
+  // header's stats line (BRING's single home is still Maps — these
+  // are the same buildPackGroups counts over the same quest sets,
+  // so they cannot disagree), the turn-in line folds into the
+  // header, and there is exactly ONE Open run button. The v2.29
+  // "Run on Maps" summary strip that duplicated this header (with
+  // a second button) is deleted — the owner called the duplication
+  // out by name.
+  const summaryGroups = buildPackGroups(mapEntry, { quests: split.bringQuests, obtainQuests: split.runQuests });
+  const groupCount = (kind) => {
+    const g = summaryGroups.find((x) => x.kind === kind);
+    return g ? g.entries.length : 0;
+  };
+  const keyCount = groupCount("keys");
+  const bringItemCount = groupCount("items") + groupCount("kit") + groupCount("markers");
+  const obtainCount = groupCount("obtain");
   const headHtml = `<div class="${bannerCls}" style="${bannerStyle}">
     <div class="stage-head-content">
       <div class="stage-title">
@@ -4149,109 +4149,50 @@ function renderRaidBrief(mapEntry) {
       <div class="stage-stats">
         <span><span class="num">${mapEntry.runnable.length}</span> ${mapEntry.runnable.length === 1 ? "quest ready" : "quests ready"}</span>
         ${mapEntry.unlock_sum > 0 ? `<span class="muted">unlocks <span class="num">+${mapEntry.unlock_sum}</span> ${mapEntry.unlock_sum === 1 ? "quest" : "quests"}</span>` : ""}
+        <span class="muted"><span class="num">${keyCount}</span> ${keyCount === 1 ? "key" : "keys"}</span>
+        <span class="muted"><span class="num">${bringItemCount}</span> bring ${bringItemCount === 1 ? "item" : "items"}</span>
+        ${obtainCount ? `<span class="muted"><span class="num">${obtainCount}</span> to obtain</span>` : ""}
         ${softBlocked.length ? `<span class="alert"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
         ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
         ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="setup-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Open this map's run in the Maps view — the full sweep, leverage-ordered">Open run →</button>`}
       </div>
+      ${split.turnIns.length ? `<div class="turnin-line">+<span class="num">${split.turnIns.length}</span> ready to hand in — trader pass, not this raid</div>` : ""}
     </div>
-  </div>`;
-
-  // v2.29: turn-ins are excluded from the run (their remaining work
-  // is at a trader), but the brief says so in one line — a plan that
-  // never mentions them invites selling a needed hand-in item.
-  const turnInHtml = split.turnIns.length
-    ? `<div class="turnin-line">+<span class="num">${split.turnIns.length}</span> ready to hand in — trader pass, not this raid</div>`
-    : "";
-
-  // v2.29: BRING's single home is Maps now. Dispatch carries only
-  // the run summary — counts from the SAME buildPackGroups
-  // derivation over the SAME quest sets Maps uses, so the two can
-  // never disagree (proven in the v2.29 verification).
-  const summaryGroups = buildPackGroups(mapEntry, { quests: split.bringQuests, obtainQuests: split.runQuests });
-  const groupCount = (kind) => {
-    const g = summaryGroups.find((x) => x.kind === kind);
-    return g ? g.entries.length : 0;
-  };
-  const keyCount = groupCount("keys");
-  const bringItemCount = groupCount("items") + groupCount("kit") + groupCount("markers");
-  const obtainCount = groupCount("obtain");
-  const summaryParts = [
-    `<span class="num">${split.runQuests.length}</span> ${split.runQuests.length === 1 ? "quest" : "quests"}`,
-    `<span class="num">${keyCount}</span> ${keyCount === 1 ? "key" : "keys"}`,
-    `<span class="num">${bringItemCount}</span> bring ${bringItemCount === 1 ? "item" : "items"}`,
-  ];
-  if (obtainCount) summaryParts.push(`<span class="num">${obtainCount}</span> to obtain`);
-  if (split.skipped.length) summaryParts.push(`<span class="num">${split.skipped.length}</span> skipped`);
-  const unarmedCount = split.conditional.length - split.conditionalArmed.length;
-  if (unarmedCount) summaryParts.push(`<span class="num">${unarmedCount}</span> conditional`);
-  const runSummaryHtml = `<div class="panel run-summary-panel">
-    <span class="run-summary-label">Run on Maps</span>
-    <span class="run-summary-counts">${summaryParts.join(" · ")}</span>
-    ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="setup-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Open this map's run in the Maps view">Open run →</button>`}
   </div>`;
 
   const prepHtml = renderPrepStrip(mapEntry);
 
-  const hlHtml = `<div class="panel band hl-band">
-    <div class="band-head">
-      <span>Headliners (<span class="num">${lead.length}</span>)</span>
-      <span class="band-sub">First ${lead.length} of the run's leverage order — the rest of this map is listed below</span>
-    </div>
-    ${lead.length ? `<div class="hl-list">${lead.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
+  // v2.29.3: ONE list per map (owner's final Dispatch model,
+  // Dec 31): the Headliners section and the "Also on this map"
+  // section are both gone. Every doable quest for the map — the
+  // whole sweep pool: run quests, passives, conditionals (badged
+  // in place, armed ones marked), and skipped (muted + tagged in
+  // place, never hidden) — renders as a Headliner-style card in
+  // ONE leverage order, most important first. No section heading,
+  // no top-3 cutoff, no rank treatment, no controls (Skip/Arm
+  // stay on Maps; quest state lives in Tasks). Ride-alongs are
+  // not repeated here (the band below).
+  const allPool = [...split.pool].sort(compareLeverage);
+  const listHtml = `<div class="panel band quest-list-band">
+    ${allPool.length ? `<div class="hl-list">${allPool.map((q) => {
+      const conflict = questConflict(q, split.mapName);
+      return renderHighLeverageRow(q, {
+        bare: true,
+        conflict,
+        armed: !!conflict && isArmed(split.mapName, q),
+        skipped: isSkipped(split.mapName, q),
+        stale: split.staleSkipKeys.has(q.key) || (q.id && split.staleSkipKeys.has(String(q.id))),
+      });
+    }).join("")}</div>` : `<div class="empty-msg">No doable quests on this map.</div>`}
   </div>`;
-
-  // v2.29.1: the full per-map list, restored below the Headliners
-  // (owner correction, Dec 31): v2.29 removed these listings when
-  // it single-homed the run on Maps, but the owner never asked for
-  // the information to go away — he asked for it readable in place
-  // instead of click-to-open. Every other doable quest for this
-  // map from the SAME sweepSplit: the run's remainder, the
-  // passives, the conditionals (badged; armed ones marked), and
-  // the skipped (muted, tagged) — ONE list in the run's leverage
-  // order, digests in the rows. No controls live here: Skip and
-  // Arm stay on Maps; the skipped band below keeps its restore
-  // controls. Ride-alongs are not repeated (the band below).
-  const restEntries = [
-    ...split.rest.map((q) => ({ q, kind: "run" })),
-    ...split.ridesFree.map((q) => ({ q, kind: "run" })),
-    ...split.conditional.map((q) => ({ q, kind: "conditional" })),
-    ...split.skipped.map((q) => ({ q, kind: "skipped" })),
-  ].sort((a, b) => compareLeverage(a.q, b.q));
-  const restHtml = restEntries.length ? `<div class="panel band dq-band">
-    <div class="band-head">
-      <span>Also on this map (<span class="num">${restEntries.length}</span>)</span>
-      <span class="band-sub">Every other doable quest here, leverage order — what each one needs, in the row</span>
-    </div>
-    <div class="dq-list">${restEntries.map(({ q, kind }) => renderDispatchQuestRow(q, {
-      conflict: kind === "conditional" ? questConflict(q, split.mapName) : null,
-      armed: kind === "conditional" && isArmed(split.mapName, q),
-      skipped: kind === "skipped",
-      stale: kind === "skipped" && (split.staleSkipKeys.has(q.key) || (q.id && split.staleSkipKeys.has(String(q.id)))),
-    })).join("")}</div>
-  </div>` : "";
 
   const rideBandHtml = renderRideAlongBand(mapEntry);
 
-  // v2.29: skipped quests are never hidden — the brief carries the
-  // same collapsed band Maps does, with restore + reset.
-  const skippedHtml = split.skipped.length ? `<div class="panel band skipped-band ${skippedOpen ? "open" : ""}">
-    <button type="button" class="bg-toggle" id="skipped-toggle" aria-expanded="${skippedOpen ? "true" : "false"}">
-      <span>Skipped for this map (<span class="num">${split.skipped.length}</span>)</span>
-      <span>${skippedOpen ? "Hide ▾" : "Show ▸"}</span>
-    </button>
-    ${skippedOpen ? `<div class="bg-body">
-      ${split.skipped.map((q) => {
-        const stale = split.staleSkipKeys.has(q.key) || (q.id && split.staleSkipKeys.has(String(q.id)));
-        const digest = questDigest(q);
-        return `<div class="bg-row is-skipped-row">
-          <span class="bg-name">${esc(questDisplayName(q))}</span>
-          <span class="bg-reason">${stale ? `<span class="flag-amber">now the top quest on this map · LEV <span class="num">${esc(fmtLeverage(q))}</span></span>` : (digest ? esc(digest) : "")}</span>
-          <button type="button" class="skip-toggle is-run" data-quest-run="${esc(q.key)}" title="Put this quest back into the run">Run</button>
-        </div>`;
-      }).join("")}
-      <div class="skipped-actions"><button type="button" class="skip-reset-btn" data-skip-reset="1">Reset skips for this map</button></div>
-    </div>` : ""}
-  </div>` : "";
+  // v2.29.3: the Dispatch skipped band is gone too — skipped
+  // quests now render in the one list above (muted + tagged), and
+  // the band only duplicated them behind a collapse with the
+  // restore controls the one-list model banishes from Dispatch.
+  // Restore/reset live on Maps' skipped band, unchanged.
 
   const bgSummary = [];
   if (softBlocked.length) bgSummary.push(`<span class="num">${softBlocked.length}</span> needs key`);
@@ -4270,7 +4211,7 @@ function renderRaidBrief(mapEntry) {
       : `<div class="empty-msg">Nothing blocked</div>`) : ""}
   </div>`;
 
-  return `${headHtml}${turnInHtml}${runSummaryHtml}${prepHtml}${hlHtml}${restHtml}${rideBandHtml}${skippedHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
+  return `${headHtml}${prepHtml}${listHtml}${rideBandHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
 }
 
 function wireDispatchEvents() {
@@ -4327,80 +4268,13 @@ function wireDispatchEvents() {
     });
   });
 
-  // v2.29: skipped band — restore one quest, reset all, collapse.
-  document.querySelectorAll("#raid-brief [data-quest-run]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const key = btn.dataset.questRun;
-      const q = (S?.quests || []).find((x) => x.key === key);
-      if (!q || selectedMap === STASH_SLATE) return;
-      setSkipped(selectedMap, q, false);
-      persistRaidSkip();
-      renderDispatch();
-    });
-  });
-
-  document.querySelectorAll("#raid-brief [data-skip-reset]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (selectedMap === STASH_SLATE) return;
-      const entry = computeMaps().find((m) => m.map === selectedMap);
-      if (!entry) return;
-      for (const q of sweepSplit(entry).skipped) setSkipped(selectedMap, q, false);
-      persistRaidSkip();
-      renderDispatch();
-    });
-  });
-
-  const skippedBtn = $("#skipped-toggle");
-  if (skippedBtn) {
-    skippedBtn.addEventListener("click", () => {
-      skippedOpen = !skippedOpen;
-      renderDispatch();
-    });
-  }
-
-  document.querySelectorAll("#raid-brief [data-note-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      editingNoteKey = btn.dataset.noteEdit;
-      renderDispatch();
-      const input = document.querySelector(`[data-note-form="${CSS.escape(editingNoteKey)}"] input[name="note"]`);
-      if (input) input.focus();
-    });
-  });
-
-  document.querySelectorAll("#raid-brief [data-note-cancel]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      editingNoteKey = null;
-      renderDispatch();
-    });
-  });
-
-  document.querySelectorAll("#raid-brief [data-note-form]").forEach((form) => {
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const key = form.dataset.noteForm;
-      const val = form.querySelector('input[name="note"]').value.trim();
-      const q = (S?.quests || []).find((x) => x.key === key);
-      const prev = q ? q.note : undefined;
-      editingNoteKey = null;
-      patchManual(
-        key,
-        { note: val },
-        () => {
-          if (q) {
-            if (val) q.note = val;
-            else delete q.note;
-          }
-        },
-        () => {
-          if (q) {
-            if (prev === undefined) delete q.note;
-            else q.note = prev;
-          }
-        }
-      );
-    });
-  });
+  // v2.29.3: the Dispatch skipped band (and its restore/reset/
+  // collapse wiring) is removed — skipped quests render in the one
+  // list, and restore/reset live on Maps. The brief's note-edit
+  // wiring is removed with it: the one list renders bare cards
+  // (no note editor), so no [data-note-*] elements can exist in
+  // #raid-brief anymore. (Quest notes still show read-only on the
+  // cards and in the Maps rail.)
 
   const bgBtn = $("#bg-toggle");
   if (bgBtn) {
@@ -6462,12 +6336,30 @@ function openMapByName(name) {
 
 // v2.29: Open run — the Dispatch → Maps handoff. What crosses is
 // the map name only: the run is a derivation (the sweep), not an
-// object Dispatch assembles, so there is no scope to apply and
-// nothing to reset. (Pre-v2.29 this also forced the map back to
+// object Dispatch assembles, so there is no scope to apply.
+// v2.29.3: there IS view state to reset, though — see the audit
+// note inside. (Pre-v2.29 this also forced the map back to
 // run-plan scope; the scope toggle it served is deleted.)
 function setupRun(mapName) {
   const name = normalizeQuestMapName(String(mapName || ""));
   if (!name) return;
+  // v2.29.3 handoff audit: the derivation was never the problem —
+  // from a clean state the Maps rail + pins already cover the full
+  // sweep pool set-for-set (verified Factory 12/12, Streets 13/13).
+  // What broke the owner's "Open run shows everything doable" was
+  // leftover Maps view state surviving the handoff: a trader
+  // filter set on Maps earlier silently kept filtering the run
+  // (reproduced: filter=Jaeger → Customs showed 3 of 11 quests,
+  // 1 canvas pin), and collapsed rail groups / a pin highlight
+  // from earlier browsing stayed in force. The handoff now lands
+  // Maps in a deterministic state: no trader filter, nothing
+  // collapsed, nothing highlighted. (The quests-layer toggle is a
+  // deliberate display pref with its own "layer is off" rail
+  // message — not the handoff's to override.)
+  mapTraderFilter = "all";
+  mapCollapsedQuests.clear();
+  mapCollapsedClusters.clear();
+  clearMapHighlight();
   pendingMapName = name;
   setView("maps");
   ensureMapsLoaded();

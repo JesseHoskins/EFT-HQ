@@ -6307,11 +6307,14 @@ body.view-fill .maps-legend-panel {
 }
 .is-skipped-row { opacity: 0.72; }
 
-/* v2.29.1: the Dispatch per-map list ("Also on this map") — rows
-   reuse the Maps rail's legend-* digest anatomy verbatim; only the
-   Skipped tag and the band padding alignment are new. The tag
-   echoes the skip control's dashed outline so skipped reads as a
-   state, not a category. */
+/* v2.29.1: the Dispatch per-map list — the Skipped tag echoes the
+   skip control's dashed outline so skipped reads as a state, not
+   a category. v2.29.3: the list renders Headliner-style cards
+   (.hl-row) in one leverage order; a skipped card mutes like the
+   rail's skipped rows, and the stale-skip flag gets a line of its
+   own under the card's why-line. */
+.hl-row.is-skipped-card { opacity: 0.72; }
+.hl-stale { font-size: 12.5px; margin-top: 2px; }
 .skipped-tag {
   font-size: 10.5px;
   font-weight: 700;
