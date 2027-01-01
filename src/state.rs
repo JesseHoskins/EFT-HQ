@@ -1847,6 +1847,64 @@ fn candidate_rank_cmp(a: &QuestCandidate, b: &QuestCandidate) -> std::cmp::Order
         .then_with(|| a.name.cmp(&b.name))
 }
 
+/// v2.30.2: quest-name bindings across every identity source the app
+/// trusts — dataset quests, shipped season overrides, and the owner's
+/// confirmed user overrides — as normalized name -> bound quest ids.
+/// Override keys are slugs or 24-hex ids; resolve them to node ids
+/// exactly like compute_identity_inference does (24-hex stays as-is, a
+/// slug resolves through the dataset, anything else keeps its raw key).
+fn quest_name_bindings(meta: &Meta) -> HashMap<String, HashSet<String>> {
+    let resolve_node = |raw: &str| -> String {
+        if parser::is_24hex(raw) {
+            raw.to_string()
+        } else if let Some(id) = meta.id_for_slug(raw) {
+            id
+        } else {
+            raw.to_string()
+        }
+    };
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut bind = |bindings: &mut HashMap<String, HashSet<String>>, id: &str, name: &str| {
+        if name.is_empty() {
+            return;
+        }
+        let norm = normalize_quest_name(name);
+        if !norm.is_empty() {
+            bindings.entry(norm).or_default().insert(id.to_string());
+        }
+    };
+    for (qid, qm) in meta.all_quests() {
+        bind(&mut out, qid, &qm.name);
+    }
+    for (key, qm) in meta.all_overrides() {
+        let node = resolve_node(key);
+        bind(&mut out, &node, &qm.name);
+    }
+    for (key, qm) in meta.all_user_overrides() {
+        let node = resolve_node(key);
+        bind(&mut out, &node, &qm.name);
+    }
+    out
+}
+
+/// True when `name` is already bound to a quest id OTHER than
+/// `quest_id`. A name bound only to `quest_id` itself (re-confirming
+/// its own name) is not blocked.
+fn name_bound_elsewhere(
+    bindings: &HashMap<String, HashSet<String>>,
+    quest_id: &str,
+    name: &str,
+) -> bool {
+    let norm = normalize_quest_name(name);
+    if norm.is_empty() {
+        return false;
+    }
+    match bindings.get(&norm) {
+        Some(ids) => ids.iter().any(|id| id != quest_id),
+        None => false,
+    }
+}
+
 /// Compute proposals and unproposed candidates per unidentified quest key.
 /// Strict 1-and-1 rule per trader (case-insensitive):
 /// - Auto-propose ONLY when exactly 1 unidentified quest has that trader
@@ -1855,6 +1913,11 @@ fn candidate_rank_cmp(a: &QuestCandidate, b: &QuestCandidate) -> std::cmp::Order
 /// - In every other case (multiple unknowns, multiple candidates, or
 ///   missing trader), emit NO proposal and surface non-rejected unmapped
 ///   candidates for that trader under each unidentified quest.
+/// - v2.30.2: a candidate name already bound to a DIFFERENT quest id
+///   (in the dataset, season overrides, or user overrides) is never
+///   proposed or listed for this quest — confirming it would bind one
+///   name to two ids. A name bound only to this quest itself stays
+///   eligible.
 pub fn compute_quest_proposals(
     unidentified_quests: &[(String, Option<String>)],
     candidates: &[QuestCandidate],
@@ -1870,10 +1933,15 @@ pub fn compute_quest_proposals(
     let mut all_proposals: Vec<QuestProposal> = Vec::new();
 
     // Deduplicate unmapped candidates per trader by normalized name,
-    // preferring TASK_DETAIL and then newest seen_utc.
+    // preferring TASK_DETAIL and then newest seen_utc. Names already
+    // bound to another quest id are NOT dropped here: binding is
+    // per-quest (a name bound only to the unidentified quest itself
+    // stays eligible), so that filter runs per quest below via
+    // name_bound_elsewhere.
+    let bindings = quest_name_bindings(meta);
     let mut cands_by_trader: HashMap<String, HashMap<String, QuestCandidate>> = HashMap::new();
     for c in candidates {
-        if c.known || c.name.trim().is_empty() || meta.has_known_quest_name(&c.name) {
+        if c.known || c.name.trim().is_empty() {
             continue;
         }
         let trader_key = c.trader.trim().to_ascii_lowercase();
@@ -1918,7 +1986,9 @@ pub fn compute_quest_proposals(
         if unknowns.len() == 1 && cands.len() == 1 {
             let q_id = &unknowns[0];
             let cand = &cands[0];
-            if !is_pair_rejected(rejections, q_id, &cand.name) {
+            if !is_pair_rejected(rejections, q_id, &cand.name)
+                && !name_bound_elsewhere(&bindings, q_id, &cand.name)
+            {
                 let proposal = QuestProposal {
                     quest_id: q_id.clone(),
                     trader: cand.trader.clone(),
@@ -1934,7 +2004,10 @@ pub fn compute_quest_proposals(
             for q_id in unknowns {
                 let filtered: Vec<QuestCandidate> = cands
                     .iter()
-                    .filter(|c| !is_pair_rejected(rejections, &q_id, &c.name))
+                    .filter(|c| {
+                        !is_pair_rejected(rejections, &q_id, &c.name)
+                            && !name_bound_elsewhere(&bindings, &q_id, &c.name)
+                    })
                     .cloned()
                     .collect();
                 if !filtered.is_empty() {
@@ -6563,6 +6636,85 @@ mod tests {
         assert!(by_q.is_empty());
         assert!(cands_by_q.is_empty());
         assert!(all.is_empty());
+    }
+
+    #[test]
+    fn proposals_exclude_names_bound_to_other_ids_all_sources() {
+        // v2.30.2: a candidate name bound to a DIFFERENT quest id in
+        // any trusted identity source (dataset / season_overrides /
+        // user_overrides) must never be offered for this quest.
+        let dir = TestDir::new("prop-bound-elsewhere");
+        fs::write(
+            dir.0.join("tarkov-meta.json"),
+            r#"{"quests":{"111111111111111111111111":{"name":"Dataset Bound"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("season_overrides.json"),
+            r#"{"quests":{"222222222222222222222222":{"name":"Season Bound"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.0.join("user_overrides.json"),
+            r#"{"quests":{"333333333333333333333333":{"name":"User Bound"}}}"#,
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let q1 = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let unids = vec![(q1.clone(), Some("Mechanic".to_string()))];
+        let cands = vec![
+            // Case/punctuation variants still match the binding via
+            // the shared normalization idiom.
+            make_cand("DATASET BOUND!", "Mechanic", "DATASET BOUND!", "TASK_DETAIL", "2026-12-29T01:00:00Z"),
+            make_cand("Season Bound", "Mechanic", "SEASON BOUND", "TASK_DETAIL", "2026-12-29T01:01:00Z"),
+            make_cand("User Bound", "Mechanic", "USER BOUND", "TASK_DETAIL", "2026-12-29T01:02:00Z"),
+            make_cand("Free Name", "Mechanic", "FREE NAME", "TASK_DETAIL", "2026-12-29T01:03:00Z"),
+        ];
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &[]);
+        assert!(by_q.is_empty());
+        assert!(all.is_empty());
+        let listed = cands_by_q.get(&q1).expect("unbound candidate still listed");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Free Name");
+
+        // A lone candidate that is bound elsewhere yields no proposal
+        // and no list: the quest simply stays unidentified.
+        let only_bound = vec![make_cand(
+            "Dataset Bound",
+            "Mechanic",
+            "DATASET BOUND",
+            "TASK_DETAIL",
+            "2026-12-29T01:00:00Z",
+        )];
+        let (by_q, cands_by_q, all) = compute_quest_proposals(&unids, &only_bound, &meta, &[]);
+        assert!(by_q.is_empty());
+        assert!(cands_by_q.is_empty());
+        assert!(all.is_empty());
+    }
+
+    #[test]
+    fn proposals_same_id_binding_not_excluded() {
+        // v2.30.2: re-confirming a name already bound to THIS quest id
+        // (the owner's own earlier confirmation) stays eligible.
+        let dir = TestDir::new("prop-bound-same-id");
+        let q1 = "aaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        fs::write(
+            dir.0.join("user_overrides.json"),
+            format!(r#"{{"quests":{{"{q1}":{{"name":"Own Name"}}}}}}"#),
+        )
+        .unwrap();
+        let meta = Meta::load(&dir.0);
+        let unids = vec![(q1.clone(), Some("Mechanic".to_string()))];
+        let cands = vec![make_cand(
+            "Own Name",
+            "Mechanic",
+            "OWN NAME",
+            "TASK_DETAIL",
+            "2026-12-29T01:00:00Z",
+        )];
+        let (by_q, _cands_by_q, all) = compute_quest_proposals(&unids, &cands, &meta, &[]);
+        assert_eq!(by_q.get(&q1).unwrap().name, "Own Name");
+        assert_eq!(all.len(), 1);
     }
 
     #[test]
