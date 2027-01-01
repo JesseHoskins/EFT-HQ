@@ -7198,6 +7198,82 @@ function showMapTooltip(anchorEl, title, sub, kind) {
   tip.style.top = `${Math.round(top)}px`;
 }
 
+function renderMapsPinCard() {
+  const el = $("#maps-pin-card");
+  if (!el) return;
+  const data = currentMapData();
+  if (!data || !mapSelectedPinKey) {
+    el.innerHTML = "";
+    el.classList.add("hidden");
+    return;
+  }
+  const groupPins = visibleMapPins(data).filter((p) => mapPinKey(p) === mapSelectedPinKey);
+  if (!groupPins.length) {
+    el.innerHTML = "";
+    el.classList.add("hidden");
+    return;
+  }
+  const pin = groupPins[mapSelectedZoneIdx] || groupPins[0];
+  const imgObj = pin?.image && typeof pin.image === "object" ? pin.image : null;
+  const imgUrl = imgObj?.path ? safeAssetUrl(imgObj.path) : "";
+  const imgKind = String(imgObj?.kind || "");
+  const credit = String(imgObj?.credit || "").trim();
+  const q = snapshotQuestFor(String(pin.quest_id || ""));
+  const wikiUrl = safeUrl(imgObj?.source_url) || (q ? safeUrl(q.wiki) : "");
+  const zCount = Number(pin.zone_count) > 1 ? Number(pin.zone_count) : 1;
+  const zIdx = Number(pin.zone_index) >= 1 ? Number(pin.zone_index) : 1;
+  const zoneBadge = zCount > 1 ? `<span class="pin-card-zone num">${zIdx}/${zCount}</span>` : "";
+
+  const objTexts = [];
+  if (Array.isArray(pin.objectives) && pin.objectives.length) {
+    for (const o of pin.objectives) {
+      const t = String(o?.text || "").trim();
+      if (t && !objTexts.includes(t)) objTexts.push(t);
+    }
+  }
+  if (!objTexts.length && pin.objective_text) {
+    objTexts.push(String(pin.objective_text).trim());
+  }
+  const objHtml = objTexts.map((t) => `<p class="pin-card-obj">${esc(t)}</p>`).join("");
+
+  const mediaHtml = imgUrl
+    ? `<div class="pin-card-media${imgKind === "item" ? " is-item" : ""}"><img class="pin-card-img" src="${esc(imgUrl)}" alt="${esc(pin.quest_name || "Objective reference")}" loading="eager" decoding="async"></div>`
+    : "";
+
+  const wikiHtml = wikiUrl
+    ? `<a class="pin-card-wiki" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>`
+    : "";
+  const creditHtml = (imgUrl && credit)
+    ? `<span class="pin-card-credit">${esc(credit)}</span>`
+    : "";
+  const footHtml = (wikiHtml || creditHtml)
+    ? `<div class="pin-card-foot">${wikiHtml}${creditHtml}</div>`
+    : "";
+
+  el.innerHTML = `<div class="pin-card" role="region" aria-label="Selected pin details">
+    <div class="pin-card-head">
+      <span class="pin-card-num num">${esc(pin.legend_number)}</span>
+      <div class="pin-card-title-wrap">
+        <span class="pin-card-title">${esc(pin.quest_name || "Quest")}</span>
+        ${zoneBadge}
+      </div>
+      <button type="button" class="pin-card-close" data-pin-card-close aria-label="Close pin detail" title="Close (Esc)">×</button>
+    </div>
+    ${mediaHtml}
+    <div class="pin-card-body">${objHtml}</div>
+    ${footHtml}
+  </div>`;
+  el.classList.remove("hidden");
+
+  const closeBtn = el.querySelector("[data-pin-card-close]");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearMapSelection();
+    });
+  }
+}
+
 function updateMapSelectionStyles() {
   document.querySelectorAll("#map-markers-layer .map-pin").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.pinKey === mapSelectedPinKey);
@@ -7212,6 +7288,7 @@ function updateMapSelectionStyles() {
   document.querySelectorAll("#maps-legend-panel .legend-extract-row").forEach((el) => {
     el.classList.toggle("is-selected", el.dataset.extractId === mapSelectedExtractId);
   });
+  renderMapsPinCard();
 }
 
 function groupMapPinsByLegend(pins) {
@@ -7231,7 +7308,8 @@ function groupMapPinsByLegend(pins) {
 
 function selectMapPin(key, opts = {}) {
   const samePin = mapSelectedPinKey === key;
-  const next = samePin && opts.toggle ? null : key;
+  const sameZone = opts.zoneIndex == null || Number(opts.zoneIndex) === mapSelectedZoneIdx;
+  const next = samePin && sameZone && opts.toggle ? null : key;
   mapSelectedPinKey = next;
   mapSelectedExtractId = null;
   const data = currentMapData();
@@ -8129,7 +8207,7 @@ function renderMapMarkersAndLabels(data) {
       e.stopPropagation();
       const groupPins = pins.filter((p) => mapPinKey(p) === key);
       const zoneIndex = Math.max(0, groupPins.indexOf(pin));
-      selectMapPin(key, { scrollLegend: true, centerMap: false, toggle: false, zoneIndex });
+      selectMapPin(key, { scrollLegend: true, centerMap: false, toggle: true, zoneIndex });
     });
     btn.addEventListener("pointerenter", () => {
       if (!pin || mapDragState) return;
@@ -8684,6 +8762,7 @@ function renderMapsContent(data) {
     const labelsEl = $("#map-labels-layer");
     if (labelsEl) labelsEl.innerHTML = "";
     renderMapsLegend(null);
+    renderMapsPinCard();
     return;
   }
 
@@ -8765,6 +8844,7 @@ function renderMapsContent(data) {
 
   renderMapMarkersAndLabels(data);
   renderMapsLegend(data);
+  renderMapsPinCard();
 
   if (!mapViewState.fitted || sizeChanged) {
     requestAnimationFrame(() => fitMapToViewport(false));
@@ -8809,6 +8889,9 @@ document.addEventListener("keydown", (e) => {
       openStateKey = null;
       if (activeView === "dispatch") renderDispatch();
       else if (activeView === "tasks") renderTasks();
+    }
+    if (activeView === "maps" && (mapSelectedPinKey || mapSelectedExtractId)) {
+      clearMapSelection();
     }
   }
 });
@@ -8955,6 +9038,11 @@ document.addEventListener("error", (e) => {
     img.remove();
     const fb = e.target.parentElement?.querySelector(".hl-portrait-fallback");
     if (fb) fb.classList.remove("hidden");
+  } else if (img.classList.contains("pin-card-img")) {
+    const media = img.closest(".pin-card-media");
+    const creditEl = img.closest(".pin-card")?.querySelector(".pin-card-credit");
+    if (media) media.remove();
+    if (creditEl) creditEl.remove();
   }
 }, true);
 

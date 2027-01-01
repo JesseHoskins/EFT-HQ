@@ -1,0 +1,3347 @@
+{
+  "version": 1,
+  "images": {
+    "5936da9e86f7742d65037edf:5968ec9986f7741ddd6c1012:customs": {
+      "file": "pin-images/item-5937fd0086f7742bf33fc198-a484c5b5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Background_Check",
+      "credit": "tarkov.dev"
+    },
+    "59674eb386f774539f14813a:59674fe586f7744f4e358aa2:factory": {
+      "file": "pin-images/item-591092ef86f7747bb8703422-73bfa42a.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Delivery_From_the_Past",
+      "credit": "tarkov.dev"
+    },
+    "59674eb386f774539f14813a:5968929e86f7740d121082d3:customs": {
+      "file": "pin-images/item-591092ef86f7747bb8703422-73bfa42a.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Delivery_From_the_Past",
+      "credit": "tarkov.dev"
+    },
+    "5967530a86f77462ba22226b:5968943f86f7740d137ebfc2:customs": {
+      "file": "pin-images/item-5938188786f77474f723e87f-508b8da3.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Bad_Rep_Evidence",
+      "credit": "tarkov.dev"
+    },
+    "5967530a86f77462ba22226b:5a3fbdb086f7745a554f0c31:factory": {
+      "file": "pin-images/wiki-customs-portable-cabin-portable-7af59dbc.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Bad_Rep_Evidence",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "59675d6c86f7740a842fc482:5a3fbe3a86f77414422e0d9b:woods": {
+      "file": "pin-images/wiki-zb-014-bunker-f67a3021.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ice_Cream_Cones",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "59675ea386f77414b32bded2:596895f986f7740d14064722:factory": {
+      "file": "pin-images/item-591093bb86f7747caa7bb2ee-3ef28f0c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Postman_Pat_-_Part_1",
+      "credit": "tarkov.dev"
+    },
+    "5967725e86f774601a446662:5968981986f7740d1648df42:customs": {
+      "file": "pin-images/item-590dde5786f77405e71908b2-228452ac.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shaking_Up_the_Teller",
+      "credit": "tarkov.dev"
+    },
+    "5967725e86f774601a446662:5a3fc03286f77414d64f9941:customs": {
+      "file": "pin-images/wiki-shaking-up-teller-banner-9814e86c.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shaking_Up_the_Teller",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "59689ee586f7740d1570bbd5:6a56800fc1311a6bb4cecf9b:factory": {
+      "file": "pin-images/wiki-sanitarystandardsstashinglocation-3c972839.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Sanitary_Standards",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "59689ee586f7740d1570bbd5:6a576ccec23300f0309ab511:factory": {
+      "file": "pin-images/item-590a3efd86f77437d351a25b-4885b172.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Sanitary_Standards",
+      "credit": "tarkov.dev"
+    },
+    "59689fbd86f7740d137ebfc4:5a3fb73b86f77458e0324376:customs": {
+      "file": "pin-images/wiki-inside-room-206-78e481ee.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Operation_Aquarius",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5969f9e986f7741dde183a50:5969fa4886f7741ddb481544:customs": {
+      "file": "pin-images/item-5910922b86f7747d96753483-b50592dd.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pharmacist",
+      "credit": "tarkov.dev"
+    },
+    "5969f9e986f7741dde183a50:5a3fb8f686f7742384533f10:customs": {
+      "file": "pin-images/wiki-pharmacist-banner-60e94aa4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pharmacist",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5969f9e986f7741dde183a50:5a3fb92286f77422b46cdb18:customs": {
+      "file": "pin-images/wiki-pharmacist-banner-60e94aa4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pharmacist",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "596a0e1686f7741ddf17dbee:596a0e7086f7741ddf17dbef:woods": {
+      "file": "pin-images/item-5938878586f7741b797c562f-5c468f23.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Supply_Plans",
+      "credit": "tarkov.dev"
+    },
+    "596b43fb86f77457ca186186:596b44b686f77457cb50ecca:customs": {
+      "file": "pin-images/item-593965cf86f774087a77e1b6-cb68cbb7.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Extortionist",
+      "credit": "tarkov.dev"
+    },
+    "596b43fb86f77457ca186186:5a3fbab086f77421593d9bf0:customs": {
+      "file": "pin-images/wiki-customs-df44ff00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Extortionist",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "596b43fb86f77457ca186186:5a3fbabc86f774231d75afbe:customs": {
+      "file": "pin-images/wiki-customs-df44ff00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Extortionist",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5979eee086f774311955e614:5979ef4586f77431307dc513:customs": {
+      "file": "pin-images/item-5939a00786f7742fe8132936-c984e423.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Golden_Swag",
+      "credit": "tarkov.dev"
+    },
+    "5979eee086f774311955e614:5979ef7986f77431307dc514:customs": {
+      "file": "pin-images/item-56742c2e4bdc2d95058b456d-8175ed73.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Golden_Swag",
+      "credit": "tarkov.dev"
+    },
+    "5979f9ba86f7740f6c3fe9f2:5979fc2686f77426d702a0f2:customs": {
+      "file": "pin-images/item-5939e5a786f77461f11c0098-c611d85c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_1",
+      "credit": "tarkov.dev"
+    },
+    "5979f9ba86f7740f6c3fe9f2:5a3fbbfd86f77459d52a16a8:customs": {
+      "file": "pin-images/wiki-chemical1traincar-09710380.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "597a0b2986f77426d66c0633:597a0bb486f77426d66c0634:customs": {
+      "file": "pin-images/item-5939e9b286f77462a709572c-8ff9aa0f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_2",
+      "credit": "tarkov.dev"
+    },
+    "597a0b2986f77426d66c0633:597a0be986f774273b74f673:customs": {
+      "file": "pin-images/item-590c62a386f77412b0130255-9c5aedec.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_2",
+      "credit": "tarkov.dev"
+    },
+    "597a0e5786f77426d66c0636:597a15b386f774799e5cd152:factory": {
+      "file": "pin-images/item-593a87af86f774122f54a951-ca0eea42.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "597a0f5686f774273b74f676:59b242ea86f7741e6e0e7a86:customs": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_4",
+      "credit": "tarkov.dev"
+    },
+    "597a0f5686f774273b74f676:5a3fbc9586f77459d52a16c4:customs": {
+      "file": "pin-images/wiki-chemical-part-4-banner-7570943e.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_4",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "597a160786f77477531d39d2:5998366886f77455853b2d9f:customs": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Out_of_Curiosity",
+      "credit": "tarkov.dev"
+    },
+    "597a160786f77477531d39d2:5a3fc1f286f7744ccc15d643:customs": {
+      "file": "pin-images/wiki-out-of-curiosity-banner-58840dbb.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Out_of_Curiosity",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "597a171586f77405ba6887d3:5998360886f77456936817f3:customs": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Customer",
+      "credit": "tarkov.dev"
+    },
+    "597a171586f77405ba6887d3:5a3fbec386f77413bd5fc20a:customs": {
+      "file": "pin-images/wiki-big-customer-banner-ebc6f2cb.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Customer",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "59c124d686f774189b3c843f:59c128b986f77415037680df:customs": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Oil_Run",
+      "credit": "tarkov.dev"
+    },
+    "5a03173786f77451cb427172:5a0317da86f77451cb427295:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Spa_Tour_-_Part_2",
+      "credit": "tarkov.dev"
+    },
+    "5a03173786f77451cb427172:5a0325f286f7744384509230:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Spa_Tour_-_Part_2",
+      "credit": "tarkov.dev"
+    },
+    "5a03296886f774569778596a:5a3ba62786f7742c9d4f5ee9:shoreline": {
+      "file": "pin-images/wiki-220eastgens-6d5677be.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/I_Need_More_Power",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a03296886f774569778596a:5a3ba65f86f7743af1475f11:shoreline": {
+      "file": "pin-images/wiki-219westgens-c94ef6d8.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/I_Need_More_Power",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a0449d586f77474e66227b7:5a044a6c86f7747370402d91:shoreline": {
+      "file": "pin-images/item-5a0448bc86f774736f14efa8-dbd6f326.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Master_Key",
+      "credit": "tarkov.dev"
+    },
+    "5a27b75b86f7742e97191958:5a27d81a86f774472a6e0456:shoreline": {
+      "file": "pin-images/item-5ab8e4ed86f7742d8e50c7fa-de6d2dcc.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fishing_Gear",
+      "credit": "tarkov.dev"
+    },
+    "5a27b75b86f7742e97191958:5a27d85286f77448d82084e7:shoreline": {
+      "file": "pin-images/item-544fb5454bdc2df8738b456a-376ea50a.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fishing_Gear",
+      "credit": "tarkov.dev"
+    },
+    "5a27b75b86f7742e97191958:5a3ba11786f7742c9d4f5d29:shoreline": {
+      "file": "pin-images/wiki-fishinggear-1afa0aa7.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fishing_Gear",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27b7a786f774579c3eb376:66698a9eddc21e9441645819:customs": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Tigr_Safari",
+      "credit": "tarkov.dev"
+    },
+    "5a27b7d686f77460d847e6a6:5a27fc8186f7746371546243:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scrap_Metal",
+      "credit": "tarkov.dev"
+    },
+    "5a27b7d686f77460d847e6a6:5a27fc9686f774675744bb60:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scrap_Metal",
+      "credit": "tarkov.dev"
+    },
+    "5a27b7d686f77460d847e6a6:5a37e8ae86f77415076b401d:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scrap_Metal",
+      "credit": "tarkov.dev"
+    },
+    "5a27b80086f774429a5d7e20:5a27ffb186f774192932b3d5:shoreline": {
+      "file": "pin-images/item-5a294d7c86f7740651337cf9-37d93b99.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Eagle_Eye",
+      "credit": "tarkov.dev"
+    },
+    "5a27b80086f774429a5d7e20:5a294f1686f774340c7b7e4a:shoreline": {
+      "file": "pin-images/item-5a294d8486f774068638cd93-63b3524d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Eagle_Eye",
+      "credit": "tarkov.dev"
+    },
+    "5a27b80086f774429a5d7e20:5a3ba34286f7744eb240406a:shoreline": {
+      "file": "pin-images/wiki-firstshorelineuav-2e4da247.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Eagle_Eye",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27b80086f774429a5d7e20:5a3ba3b086f7745ab1081101:shoreline": {
+      "file": "pin-images/wiki-secondshorelineuav-f727b3d9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Eagle_Eye",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27b87686f77460de0252a8:5a28017786f77452f6318b1b:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Humanitarian_Supplies",
+      "credit": "tarkov.dev"
+    },
+    "5a27b87686f77460de0252a8:5a2801f986f774531b679875:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Humanitarian_Supplies",
+      "credit": "tarkov.dev"
+    },
+    "5a27b87686f77460de0252a8:5a3ba47986f7744df8667505:shoreline": {
+      "file": "pin-images/wiki-secondshorelineuntruck-b8b7608e.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Humanitarian_Supplies",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27b87686f77460de0252a8:5a3ba4ba86f7744df759b1e5:shoreline": {
+      "file": "pin-images/wiki-firstshorelineuntruck-306dc83f.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Humanitarian_Supplies",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27b9de86f77464e5044585:5a3ba51d86f7743af1475c3a:shoreline": {
+      "file": "pin-images/wiki-shorelinechurch-52bf3ead.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Cult",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27ba1c86f77461ea5a3c56:5a2806e086f774291b084041:woods": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Weapons_Circulation",
+      "credit": "tarkov.dev"
+    },
+    "5a27ba1c86f77461ea5a3c56:5a2806f886f774513d3e69f5:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Weapons_Circulation",
+      "credit": "tarkov.dev"
+    },
+    "5a27ba1c86f77461ea5a3c56:5fe0e9ed3f3a7d4169035e8e:woods": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Weapons_Circulation",
+      "credit": "tarkov.dev"
+    },
+    "5a27bafb86f7741c73584017:6a5c10e883a51e292d11b976:customs": {
+      "file": "pin-images/item-59e35cbb86f7741778269d83-1836c9b3.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_Experiments",
+      "credit": "tarkov.dev"
+    },
+    "5a27bb1e86f7741f27621b7e:5a28183186f774398675d127:shoreline": {
+      "file": "pin-images/item-5a29284f86f77463ef3db363-635cacdb.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Cargo_X",
+      "credit": "tarkov.dev"
+    },
+    "5a27bb3d86f77411ea361a21:5a2819c886f77460ba564f38:shoreline": {
+      "file": "pin-images/item-5939e5a786f77461f11c0098-c611d85c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Tracker",
+      "credit": "tarkov.dev"
+    },
+    "5a27bb3d86f77411ea361a21:5a3ba76486f7744d39436da2:shoreline": {
+      "file": "pin-images/wiki-healthresorteastwing-07de6535.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Tracker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27bb3d86f77411ea361a21:6a5cd1942858d1ede4317068:shoreline": {
+      "file": "pin-images/wiki-shorelinecargoxpt3-08a55901.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Tracker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27bb5986f7741dfb660900:5a3ba7db86f7744f0e568c9c:shoreline": {
+      "file": "pin-images/wiki-shorelinecargoxpt3-08a55901.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Cargo_X_-_Part_3",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27bbf886f774333a418eeb:5a281efe86f7745bc42005cc:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Wet_Job_-_Part_2",
+      "credit": "tarkov.dev"
+    },
+    "5a27bbf886f774333a418eeb:5a3ba97386f77459df27d10e:shoreline": {
+      "file": "pin-images/wiki-chemical-part-4-banner-7570943e.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Wet_Job_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27bc1586f7741f6d40fa2f:5a3baa2586f7745b791b72fa:shoreline": {
+      "file": "pin-images/wiki-wetjobpart3questlocation-8cb77d19.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Wet_Job_-_Part_3",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27bc1586f7741f6d40fa2f:6a5de9b9fee6abb95244f018:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Wet_Job_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "5a27bc3686f7741c73584026:5a28221e86f7741d5b719624:shoreline": {
+      "file": "pin-images/item-5a29357286f77409c705e025-00a8536b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Wet_Job_-_Part_4",
+      "credit": "tarkov.dev"
+    },
+    "5a27bc6986f7741c7358402b:5a2e958d86f77416be092111:shoreline": {
+      "file": "pin-images/item-5a29276886f77435ed1b117c-cb2d0df9.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Wet_Job_-_Part_5",
+      "credit": "tarkov.dev"
+    },
+    "5a68661a86f774500f48afb0:5a6873bc86f7741f8d4589a3:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_1",
+      "credit": "tarkov.dev"
+    },
+    "5a68661a86f774500f48afb0:5a6873d786f7743ad1151d6e:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_1",
+      "credit": "tarkov.dev"
+    },
+    "5a68661a86f774500f48afb0:5a6873ec86f7743cc55d8622:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_1",
+      "credit": "tarkov.dev"
+    },
+    "5a68661a86f774500f48afb0:6a6072ab2b1e6883ea9d9311:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_1",
+      "credit": "tarkov.dev"
+    },
+    "5a68663e86f774501078f78a:5a68760f86f7743cc55d8709:shoreline": {
+      "file": "pin-images/item-5a6860d886f77411cd3a9e47-0ff34cf5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_2",
+      "credit": "tarkov.dev"
+    },
+    "5a68665c86f774255929b4c7:5a68770f86f774747d4b0d8b:woods": {
+      "file": "pin-images/wiki-woodsvanlocation-b2f49e76.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_3",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a68665c86f774255929b4c7:5a68776786f774759f1f55f6:woods": {
+      "file": "pin-images/item-5a687e7886f7740c4a5133fb-2b7ce6d4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "5a68669a86f774255929b4d4:5a6879be86f774284429b1bb:factory": {
+      "file": "pin-images/wiki-hcpp5-7ae79238.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_5",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a68669a86f774255929b4d4:5a687a1c86f7745f2152168c:factory": {
+      "file": "pin-images/item-590c5a7286f7747884343aea-4a57800c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_5",
+      "credit": "tarkov.dev"
+    },
+    "5ac345dc86f774288030817f:5ac7a4ba86f77409f3423628:factory": {
+      "file": "pin-images/item-590c2e1186f77425357b6124-2c1127b5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Playing_the_Market",
+      "credit": "tarkov.dev"
+    },
+    "5ac345dc86f774288030817f:5ac7a51a86f774738a4ffc96:factory": {
+      "file": "pin-images/item-590c2e1186f77425357b6124-2c1127b5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Playing_the_Market",
+      "credit": "tarkov.dev"
+    },
+    "5ac3462b86f7741d6118b983:5ac6240786f77417204ca2b9:customs": {
+      "file": "pin-images/wiki-customs-factory1-outside-3-c73b0007.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Farming",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ac3462b86f7741d6118b983:5ac6248586f77416781dd3a3:customs": {
+      "file": "pin-images/item-5ac620eb86f7743a8e6e0da0-74018431.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Farming",
+      "credit": "tarkov.dev"
+    },
+    "5ac3467986f7741d6224abc2:5ac5e0fa86f77431c305d243:shoreline": {
+      "file": "pin-images/wiki-signalpart1guide-5da046bc.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ill-Wisher",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ac3467986f7741d6224abc2:5ac5e13586f7746074388f93:shoreline": {
+      "file": "pin-images/wiki-signal1-b699e8f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ill-Wisher",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ac3467986f7741d6224abc2:6a61fc7472fae1c698d421eb:shoreline": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ill-Wisher",
+      "credit": "tarkov.dev"
+    },
+    "5ac3467986f7741d6224abc2:6a61fc76ed2d982d9dea238d:shoreline": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ill-Wisher",
+      "credit": "tarkov.dev"
+    },
+    "5ac346cf86f7741d63233a02:5ac7a7bf86f774132252a524:shoreline": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Signal_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "5ac346cf86f7741d63233a02:5ac7a83b86f774665012340b:shoreline": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Signal_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "5ac346cf86f7741d63233a02:5ac7a8d386f7741321499e3c:shoreline": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Signal_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "5ac3477486f7741d651d6885:5ac61a8a86f7743a8d663c77:factory": {
+      "file": "pin-images/wiki-facexit0-ccc31c09.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scout",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ac3477486f7741d651d6885:5ac61ab986f7746e352cec8c:factory": {
+      "file": "pin-images/wiki-facexit2-66f2835d.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scout",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ac3477486f7741d651d6885:5ac61adf86f774741c1bf096:factory": {
+      "file": "pin-images/wiki-facexit3-896d54a8.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scout",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ac3477486f7741d651d6885:63a865ce1943b749b5021f86:factory": {
+      "file": "pin-images/wiki-facexit1-7bf12944.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scout",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae448e586f7744dcf0c2a67:5ae4508386f7741250488337:interchange": {
+      "file": "pin-images/wiki-avokado-efd5f80b.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Sale",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae448e586f7744dcf0c2a67:5ae450db86f7741250488359:interchange": {
+      "file": "pin-images/wiki-kostin-bd82e54e.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Sale",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae448e586f7744dcf0c2a67:5ae450ee86f7740f9307859d:interchange": {
+      "file": "pin-images/wiki-trend-5153b979.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Sale",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae448e586f7744dcf0c2a67:5ae4510786f7740fa614399f:interchange": {
+      "file": "pin-images/wiki-trend-5153b979.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Sale",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae448e586f7744dcf0c2a67:5ae4511d86f7740ffc31ccb5:interchange": {
+      "file": "pin-images/wiki-dinoclothes-a6be99f7.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Sale",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae448f286f77448d73c0131:5ae452c086f774336a397578:interchange": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fuel_Crisis",
+      "credit": "tarkov.dev"
+    },
+    "5ae448f286f77448d73c0131:5ae452de86f77450595c4333:interchange": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fuel_Crisis",
+      "credit": "tarkov.dev"
+    },
+    "5ae4493486f7744efa289417:5ae9b32486f7745bbc72275a:interchange": {
+      "file": "pin-images/item-5ae9a0dd86f7742e5f454a05-0eb30f57.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Inventory_Files",
+      "credit": "tarkov.dev"
+    },
+    "5ae4493486f7744efa289417:5ae9b36c86f774307c29df04:interchange": {
+      "file": "pin-images/item-5ae9a18586f7746e381e16a3-0804e2e8.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Inventory_Files",
+      "credit": "tarkov.dev"
+    },
+    "5ae4493486f7744efa289417:5ae9b3b186f7745bbc722762:interchange": {
+      "file": "pin-images/item-5ae9a1b886f77404c8537c62-80e497a1.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Inventory_Files",
+      "credit": "tarkov.dev"
+    },
+    "5ae4493d86f7744b8e15aa8f:5ae9b5bd86f774307c29df37:interchange": {
+      "file": "pin-images/item-5ae9a25386f7746dd946e6d9-437fed87.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/A_Big_Loss",
+      "credit": "tarkov.dev"
+    },
+    "5ae4498786f7744bde357695:5ae9c0a686f774703201f143:interchange": {
+      "file": "pin-images/item-5ae9a3f586f7740aab00e4e6-4528098d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Key_to_Success",
+      "credit": "tarkov.dev"
+    },
+    "5ae4498786f7744bde357695:5ae9c0e186f7746419683c5e:interchange": {
+      "file": "pin-images/item-5ae9a4fc86f7746e381e1753-42514480.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Key_to_Success",
+      "credit": "tarkov.dev"
+    },
+    "5ae449b386f77446d8741719:5ae9e1c786f77403fb3f9674:woods": {
+      "file": "pin-images/item-5ab8f85d86f7745cd93a1cf5-c0aa7f0a.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Gratitude",
+      "credit": "tarkov.dev"
+    },
+    "5ae449b386f77446d8741719:5ae9e2a286f7740de4152a0a:woods": {
+      "file": "pin-images/item-5aa2b9aee5b5b00015693121-bfa9ebf2.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Gratitude",
+      "credit": "tarkov.dev"
+    },
+    "5ae449c386f7744bde357697:5bb60cbc88a45011a8235cc5:interchange": {
+      "file": "pin-images/wiki-interchangemapbyre3mr-091c2488.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pathfinder",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae449c386f7744bde357697:6a60968c58aab7961885e537:interchange": {
+      "file": "pin-images/wiki-interchangenorthwestexit-fefe84a4.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pathfinder",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae449c386f7744bde357697:6a6096d81284478fd859003a:interchange": {
+      "file": "pin-images/wiki-interchangesoutheastexit-bd06fd4a.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pathfinder",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ae449d986f774453a54a7e1:6a60aab8ada1a08abcaa3649:interchange": {
+      "file": "pin-images/item-5ad7247386f7747487619dc3-6c9019b2.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Supervisor",
+      "credit": "tarkov.dev"
+    },
+    "5ae449d986f774453a54a7e1:6a60aaba4566667d4c8eefad:interchange": {
+      "file": "pin-images/item-5ad7242b86f7740a6a3abd43-662fa7c7.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Supervisor",
+      "credit": "tarkov.dev"
+    },
+    "5ae449d986f774453a54a7e1:6a60aabcecee1ccc0876e5e6:interchange": {
+      "file": "pin-images/item-5ad7217186f7746744498875-4002004f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Supervisor",
+      "credit": "tarkov.dev"
+    },
+    "5b478b1886f7744d1b23c57d:5b478c4c86f7744d1a393fac:interchange": {
+      "file": "pin-images/item-5645bcc04bdc2d363b8b4572-6ab7ac36.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hot_Delivery",
+      "credit": "tarkov.dev"
+    },
+    "5b478b1886f7744d1b23c57d:5b478c7386f7744d1a393fb1:interchange": {
+      "file": "pin-images/item-5a7c4850e899ef00150be885-742d69a8.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hot_Delivery",
+      "credit": "tarkov.dev"
+    },
+    "5b478b1886f7744d1b23c57d:5b478cb586f7744d1a393fb5:interchange": {
+      "file": "pin-images/item-5ab8e79e86f7742d8b372e78-02a7a0ad.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hot_Delivery",
+      "credit": "tarkov.dev"
+    },
+    "5b478d0f86f7744d190d91b5:5b478d8986f774563c7a4809:interchange": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Minibus",
+      "credit": "tarkov.dev"
+    },
+    "5b478d0f86f7744d190d91b5:5b478daf86f7744d1c35339b:interchange": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Minibus",
+      "credit": "tarkov.dev"
+    },
+    "5b478d0f86f7744d190d91b5:5b478dca86f7744d190d91c2:interchange": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Minibus",
+      "credit": "tarkov.dev"
+    },
+    "5b478eca86f7744642012254:5b478f6886f774464201225a:factory": {
+      "file": "pin-images/item-5b43237186f7742f3a4ab252-eb95650f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Vitamins",
+      "credit": "tarkov.dev"
+    },
+    "5b478eca86f7744642012254:5b478f6886f774464201225a:shoreline": {
+      "file": "pin-images/item-5b43237186f7742f3a4ab252-eb95650f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Vitamins",
+      "credit": "tarkov.dev"
+    },
+    "5b478ff486f7744d184ecbbf:6a5ab1920a2a6d86771ee14a:customs": {
+      "file": "pin-images/item-5b4c81a086f77417d26be63f-16fbf58b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Supplements",
+      "credit": "tarkov.dev"
+    },
+    "5b47926a86f7747ccc057c15:5b47932586f7747cc908b5dd:woods": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Informed_Means_Armed",
+      "credit": "tarkov.dev"
+    },
+    "5b47926a86f7747ccc057c15:5b47938086f7747ccc057c22:interchange": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Informed_Means_Armed",
+      "credit": "tarkov.dev"
+    },
+    "5b4794cb86f774598100d5d4:5b47958e86f774598100d5e2:woods": {
+      "file": "pin-images/item-5af04e0a86f7743a532b79e2-9fe98ec1.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Metal_Birds",
+      "credit": "tarkov.dev"
+    },
+    "5b4794cb86f774598100d5d4:66d078aadf338e6c13578080:woods": {
+      "file": "pin-images/item-5af04c0b86f774138708f78e-e16cf03f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Metal_Birds",
+      "credit": "tarkov.dev"
+    },
+    "5b4795fb86f7745876267770:5b4796c086f7745877352c2c:customs": {
+      "file": "pin-images/item-5734758f24597738025ee253-a80f84a5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chumming",
+      "credit": "tarkov.dev"
+    },
+    "5b4795fb86f7745876267770:5b47971086f774587877ad34:woods": {
+      "file": "pin-images/item-5734758f24597738025ee253-a80f84a5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chumming",
+      "credit": "tarkov.dev"
+    },
+    "5c0bbaa886f7746941031d82:5c0bc32986f7743e4d1002d2:lighthouse": {
+      "file": "pin-images/item-627e14b21713922ded6f2c15-506bfcce.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Bullshit",
+      "credit": "tarkov.dev"
+    },
+    "5c0bbaa886f7746941031d82:5c0bc43e86f7744794440ba5:lighthouse": {
+      "file": "pin-images/item-59faf7ca86f7740dbe19f6c2-cbb4ea62.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Bullshit",
+      "credit": "tarkov.dev"
+    },
+    "5c0bbaa886f7746941031d82:5c12320586f77437e44bcb15:lighthouse": {
+      "file": "pin-images/item-62a0a16d0b9d3c46de5b6e97-32c9a875.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Bullshit",
+      "credit": "tarkov.dev"
+    },
+    "5c0d0f1886f77457b8210226:6a64ac7ac5943cb1fead70c9:lighthouse": {
+      "file": "pin-images/item-5c05308086f7746b2101e90b-91079a3d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/From_Hand_to_Hand",
+      "credit": "tarkov.dev"
+    },
+    "5c0d0f1886f77457b8210226:6a64ac8f1865f0af52cee545:lighthouse": {
+      "file": "pin-images/item-5c052f6886f7746b1e3db148-85939c88.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/From_Hand_to_Hand",
+      "credit": "tarkov.dev"
+    },
+    "5c10f94386f774227172c572:5c10f94386f774227172c574:woods": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Small_Things%2C_Big_Help",
+      "credit": "tarkov.dev"
+    },
+    "5c10f94386f774227172c572:5c10f94386f774227172c575:woods": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Small_Things%2C_Big_Help",
+      "credit": "tarkov.dev"
+    },
+    "5c10f94386f774227172c572:5c10f94386f774227172c576:woods": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Small_Things%2C_Big_Help",
+      "credit": "tarkov.dev"
+    },
+    "5d2495a886f77425cd51e403:5d249a6e86f774791546e952:woods": {
+      "file": "pin-images/item-5d3ec50586f774183a607442-7b3b5ddb.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Introduction",
+      "credit": "tarkov.dev"
+    },
+    "5d2495a886f77425cd51e403:63ac18f4972364554162a25c:woods": {
+      "file": "pin-images/wiki-jaegershuntingstand-db2649c3.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Introduction",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25b6be86f77444001e1b89:5d25beca86f77409dd5cdbb3:woods": {
+      "file": "pin-images/item-590c5d4b86f774784e1b9c45-49f90d87.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Survivalist_Path_-_Thrifty",
+      "credit": "tarkov.dev"
+    },
+    "5d25b6be86f77444001e1b89:5d25beeb86f77443fe45765f:woods": {
+      "file": "pin-images/item-5448fee04bdc2dbc018b4567-348948a4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Survivalist_Path_-_Thrifty",
+      "credit": "tarkov.dev"
+    },
+    "5d25b6be86f77444001e1b89:5d2deedc86f77459121c3118:woods": {
+      "file": "pin-images/item-590c5d4b86f774784e1b9c45-49f90d87.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Survivalist_Path_-_Thrifty",
+      "credit": "tarkov.dev"
+    },
+    "5d25b6be86f77444001e1b89:5d2defc586f774591510e6b9:woods": {
+      "file": "pin-images/item-5448fee04bdc2dbc018b4567-348948a4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Survivalist_Path_-_Thrifty",
+      "credit": "tarkov.dev"
+    },
+    "5d25e44386f77409453bce7b:5d2733c586f7741dea4f3072:customs": {
+      "file": "pin-images/wiki-huntsman-path-evil-watchman-banner-712712e0.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Angry_Watchman",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e48186f77443e625e386:5d357b6c86f774588d4d7e25:shoreline": {
+      "file": "pin-images/wiki-courtesy-visit-banner-684f8d71.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Courtesy_Visit",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e48186f77443e625e386:5d357b9586f7745b422d653f:shoreline": {
+      "file": "pin-images/wiki-courtesy-visit-banner-684f8d71.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Courtesy_Visit",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e48186f77443e625e386:5d357bb786f774588d4d7e27:shoreline": {
+      "file": "pin-images/wiki-courtesy-visit-banner-684f8d71.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Courtesy_Visit",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e4ad86f77443e625e387:5d357e0e86f7745b3f307c56:shoreline": {
+      "file": "pin-images/wiki-nostalgia-banner-c9ad22b3.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Nostalgia",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e4ad86f77443e625e387:5d357e8786f7745b5e66a51a:shoreline": {
+      "file": "pin-images/item-5d357d6b86f7745b606e3508-2d248f98.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Nostalgia",
+      "credit": "tarkov.dev"
+    },
+    "5d25e4d586f77443e625e388:5d8a05d086f77410b4225d10:reserve": {
+      "file": "pin-images/wiki-reservequestwarehouse-67ce4251.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Reserve_(quest)",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5eda19f0edce541157209cee:5eda1d6ec586607c09662d54:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Anesthesia",
+      "credit": "tarkov.dev"
+    },
+    "5eda19f0edce541157209cee:5eda1da9a58a4c49c74165ee:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Anesthesia",
+      "credit": "tarkov.dev"
+    },
+    "5eda19f0edce541157209cee:5eda1dd3317f6066993c1744:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Anesthesia",
+      "credit": "tarkov.dev"
+    },
+    "5edab736cc183c769d778bc2:5edab7d3cc183c769d778bc5:shoreline": {
+      "file": "pin-images/wiki-2020-0-ecfe8180.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Colleagues",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5edab736cc183c769d778bc2:5edab8890880da21347b3826:shoreline": {
+      "file": "pin-images/wiki-18-39-be08710e.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Colleagues",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5edab736cc183c769d778bc2:5edab8e216d985118871ba18:shoreline": {
+      "file": "pin-images/wiki-17-11-776c8b3b.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Colleagues",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5edaba7c0c502106f869bc02:5edabb0b0c502106f869bc03:shoreline": {
+      "file": "pin-images/item-5efdafc1e70b5e33f86de058-91118a32.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Tarkov-Style_Diplomacy",
+      "credit": "tarkov.dev"
+    },
+    "5edaba7c0c502106f869bc02:5edabbff0880da21347b382b:shoreline": {
+      "file": "pin-images/item-5efdaf6de6a30218ed211a48-032743e0.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Tarkov-Style_Diplomacy",
+      "credit": "tarkov.dev"
+    },
+    "5edabd13218d181e29451442:5f071a9727cec53d5d24fe3b:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rigged_Game",
+      "credit": "tarkov.dev"
+    },
+    "5edabd13218d181e29451442:5f071ae396d1ae55e476abc4:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rigged_Game",
+      "credit": "tarkov.dev"
+    },
+    "5edabd13218d181e29451442:5f071b2a8ca6db7f3b41215f:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rigged_Game",
+      "credit": "tarkov.dev"
+    },
+    "5ede55112c95834b583f052a:5ee8eea538ca5b3b4f3c4647:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede55112c95834b583f052a:5ee8eecc0b4ef7326256c660:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede55112c95834b583f052a:6a5f419a91369c05ae763827:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede55112c95834b583f052a:6a5f419cca7ba5dbb6dfec49:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede55112c95834b583f052a:6a5f419eae9bbeb8ca0c46d0:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede55112c95834b583f052a:6a5f41a021f78bafb63c3d47:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede55112c95834b583f052a:6a5f41bf54a91e0d977db806:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede567cfa6dc072ce15d6e3:5ee8ec5ed72d953f5d2aabd1:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede567cfa6dc072ce15d6e3:5ee8ecd75eb3205dae135d17:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede567cfa6dc072ce15d6e3:5ee8ed18d72d953f5d2aabd4:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede567cfa6dc072ce15d6e3:5ee8eddde932d53763761b2c:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5ede567cfa6dc072ce15d6e3:5ee8edf1500391756d7498a7:reserve": {
+      "file": "pin-images/wiki-hermeticdoorexample-8853e5c6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Bunker_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5f04886a3937dc337a6b8238:5f0488c590eea473df674002:shoreline": {
+      "file": "pin-images/wiki-healthresorteastwing-07de6535.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemistry_Closet",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5fd9fad9c1ce6b1a3b486d00:5fd9fad9c1ce6b1a3b486d03:woods": {
+      "file": "pin-images/wiki-eagleeye-a1bc830a.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Search_Mission",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5fd9fad9c1ce6b1a3b486d00:5fd9fad9c1ce6b1a3b486d05:woods": {
+      "file": "pin-images/wiki-eagleeye-a1bc830a.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Search_Mission",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6086c852c945025d41566124:6086c8ed1b0bb8063d5babb7:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "tarkov.dev"
+    },
+    "6086c852c945025d41566124:6087d553d79a2b4e943482bf:reserve": {
+      "file": "pin-images/wiki-scrapmetal-39dfb2ed.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6086c852c945025d41566124:60882695949eb1096c454fcd:reserve": {
+      "file": "pin-images/wiki-scrapmetal-39dfb2ed.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6086c852c945025d41566124:608826d0a3994358a0751cfc:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "tarkov.dev"
+    },
+    "6086c852c945025d41566124:608826f3949eb1096c454fd0:reserve": {
+      "file": "pin-images/wiki-scrapmetal-39dfb2ed.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6086c852c945025d41566124:60882714c18cfa2a4e2afe59:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "tarkov.dev"
+    },
+    "6086c852c945025d41566124:6088274a82e40b3c727fd164:reserve": {
+      "file": "pin-images/wiki-scrapmetal-39dfb2ed.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6086c852c945025d41566124:60882779d241f77b8a49785d:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "tarkov.dev"
+    },
+    "60896888e4a85c72ef3fa300:60929ad46342771d851b827a:reserve": {
+      "file": "pin-images/item-609267a2bb3f46069c3e6c7d-1b83253f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Classified_Technologies",
+      "credit": "tarkov.dev"
+    },
+    "60896b7bfa70fc097863b8f5:60916aeac49cf53e4772cc3c:reserve": {
+      "file": "pin-images/item-60915994c49cf53e4772cc38-bd83ef45.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Documents",
+      "credit": "tarkov.dev"
+    },
+    "60896b7bfa70fc097863b8f5:60ae0dfe2d6a8320983d19ba:reserve": {
+      "file": "pin-images/item-60a3b6359c427533db36cf84-a46e19e6.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Documents",
+      "credit": "tarkov.dev"
+    },
+    "60896b7bfa70fc097863b8f5:60ae0e2c79e83a2cf96f35ce:reserve": {
+      "file": "pin-images/item-60a3b65c27adf161da7b6e14-44a1e521.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Documents",
+      "credit": "tarkov.dev"
+    },
+    "60896bca6ee58f38c417d4f2:608bffeee0cc9c2d4d2ccb29:reserve": {
+      "file": "pin-images/wiki-no-place-for-renegades-banner-6ce61f94.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_Place_for_Renegades",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60896e28e4a85c72ef3fa301:6091698a30bb620b3239874c:reserve": {
+      "file": "pin-images/item-608c22a003292f4ba43f8a1a-132dc249.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Disease_History",
+      "credit": "tarkov.dev"
+    },
+    "60896e28e4a85c72ef3fa301:60ae12ffb809a474875907aa:reserve": {
+      "file": "pin-images/item-60a3b5b05f84d429b732e934-fa77e622.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Disease_History",
+      "credit": "tarkov.dev"
+    },
+    "6089732b59b92115597ad789:6092942fb0f07c6ea1246e3a:reserve": {
+      "file": "pin-images/item-60c080eb991ac167ad1c3ad4-ce8668c4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Surplus_Goods",
+      "credit": "tarkov.dev"
+    },
+    "6089736efa70fc097863b8f6:608a94101a66564e74191fc3:reserve": {
+      "file": "pin-images/wiki-backdoord2marked-4745f0f6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Back_Door",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6089736efa70fc097863b8f6:6a4e6a3ee26b316718da2390:reserve": {
+      "file": "pin-images/wiki-backdoord2marked-4745f0f6.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Back_Door",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6089743983426423753cd58a:608ab22755f4ac386d7e7fdc:reserve": {
+      "file": "pin-images/wiki-reservequestwarehouse-67ce4251.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Safe_Corridor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "608974af4b05530f55550c21:608bd0a053b9dd01a116f474:reserve": {
+      "file": "pin-images/wiki-inventorycheck-ad22cd22.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Reserve_Expert",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "608974af4b05530f55550c21:608bd0c20637f21f9934b6e4:reserve": {
+      "file": "pin-images/wiki-inventorycheck-ad22cd22.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Reserve_Expert",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "608974af4b05530f55550c21:608bd136c61c4b541b381da3:reserve": {
+      "file": "pin-images/wiki-inventorycheck-ad22cd22.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Reserve_Expert",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "608974af4b05530f55550c21:608bd149f597ad0a33574d74:reserve": {
+      "file": "pin-images/wiki-inventorycheck-ad22cd22.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Reserve_Expert",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "608974af4b05530f55550c21:608bd2465e0ef91ab810f98a:reserve": {
+      "file": "pin-images/wiki-inventorycheck-ad22cd22.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Reserve_Expert",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "608974d01a66564e74191fc0:60a4dc7e4e734e57d07fb335:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/A_Fuel_Matter",
+      "credit": "tarkov.dev"
+    },
+    "608974d01a66564e74191fc0:60b90232ec7c6f5eb510c195:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/A_Fuel_Matter",
+      "credit": "tarkov.dev"
+    },
+    "608a768d82e40b3c727fd17d:608a8356fa70fc097863b8f8:reserve": {
+      "file": "pin-images/wiki-pestcontrol-50a45804.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pest_Control",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60e71b9bbd90872cb85440f3:60ec18b73b5f7d790a7ad034:customs": {
+      "file": "pin-images/wiki-the-punisher-part-2-banner-1e85b288.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Capturing_Outposts",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60e71b9bbd90872cb85440f3:60ec18b73b5f7d790a7ad034:shoreline": {
+      "file": "pin-images/wiki-the-punisher-part-2-banner-1e85b288.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Capturing_Outposts",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60e71b9bbd90872cb85440f3:60ec18b73b5f7d790a7ad034:woods": {
+      "file": "pin-images/wiki-the-punisher-part-2-banner-1e85b288.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Capturing_Outposts",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60e71d6d7fcf9c556f325055:60e85b2a26b88043510e0ada:customs": {
+      "file": "pin-images/item-5a1eaa87fcdbcb001865f75e-0d49d559.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Courier",
+      "credit": "tarkov.dev"
+    },
+    "6179ac7511973d018217d0b9:6179b804bca27a099552e057:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Easy_Job",
+      "credit": "tarkov.dev"
+    },
+    "6179ac7511973d018217d0b9:63ac1e0a87413d64ae0ac233:lighthouse": {
+      "file": "pin-images/wiki-easyjobhelipic-727a46b4.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Easy_Job",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6179ac7511973d018217d0b9:6a32a392e606f585c978ef38:lighthouse": {
+      "file": "pin-images/wiki-easyjobhelipic-727a46b4.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Easy_Job",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6179acbdc760af5ad2053585:617bd94c5a52d2390a2630c7:lighthouse": {
+      "file": "pin-images/wiki-easyjobpt2-cc52210f.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Easy_Job_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6179ad56c760af5ad2053587:617bf2a6f8e6c97ec70878b7:lighthouse": {
+      "file": "pin-images/item-619252352be33f26043400a7-c63a91e3.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Seaside_Vacation",
+      "credit": "tarkov.dev"
+    },
+    "6179afd0bca27a099552e040:63ac0c99f83fd608393890bf:lighthouse": {
+      "file": "pin-images/wiki-lostcontactdeadbodies-b04168bf.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Lost_Contact",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6179aff8f57fb279792c60a1:617bf4e152e86c73d372a95d:lighthouse": {
+      "file": "pin-images/wiki-overpopulationquestimage-cb34a79f.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Overpopulation",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6179b3a12153c15e937d52bc:617bf5860cf4a041de5b396b:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Energy_Crisis",
+      "credit": "tarkov.dev"
+    },
+    "6179b3a12153c15e937d52bc:61926522b0295324b5484459:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Energy_Crisis",
+      "credit": "tarkov.dev"
+    },
+    "6179b3a12153c15e937d52bc:6192653d80c326298126aee1:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Energy_Crisis",
+      "credit": "tarkov.dev"
+    },
+    "6179b3a12153c15e937d52bc:61926544bb0c712ed42d583c:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Energy_Crisis",
+      "credit": "tarkov.dev"
+    },
+    "6179b3bdc7560e13d23eeb8d:617bf6c70cf4a041de5b3972:lighthouse": {
+      "file": "pin-images/item-619268de2be33f2604340159-5cb491cb.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Corporate_Secrets",
+      "credit": "tarkov.dev"
+    },
+    "6179b3bdc7560e13d23eeb8d:61951c30aa0f643f9a0ae1b7:lighthouse": {
+      "file": "pin-images/item-619268ad78f4fa33f173dbe5-3df0bc81.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Corporate_Secrets",
+      "credit": "tarkov.dev"
+    },
+    "6179b4d1bca27a099552e04e:61952308aa0f643f9a0ae20f:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Lighthouse",
+      "credit": "tarkov.dev"
+    },
+    "6179b4d1bca27a099552e04e:61952325aa0f643f9a0ae212:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Lighthouse",
+      "credit": "tarkov.dev"
+    },
+    "6179b4f16e9dd54ac275e407:61a00eff2d708d41a34f19b4:lighthouse": {
+      "file": "pin-images/item-61a00bcb177fb945751bbe6a-1b64140c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Missing_Cargo",
+      "credit": "tarkov.dev"
+    },
+    "6179b4f16e9dd54ac275e407:63ac1a941b5c95746621ddb2:lighthouse": {
+      "file": "pin-images/wiki-missingcargoheli-319a972a.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Missing_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "61904daa7d0d857927447b9c:61904e76f62c89219a56e04c:lighthouse": {
+      "file": "pin-images/item-61904c9df62c89219a56e034-58f1f44a.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Hermit",
+      "credit": "tarkov.dev"
+    },
+    "61904daa7d0d857927447b9c:63ac22351b5c95746621ddc4:lighthouse": {
+      "file": "pin-images/wiki-hermitbanner-f7d0d4ce.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Hermit",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6193850f60b34236ee0483de:6193dabd5f6468204470571f:lighthouse": {
+      "file": "pin-images/wiki-longroadquest-f618d5e2.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Long_Road",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6193850f60b34236ee0483de:6193dabd5f6468204470571f:shoreline": {
+      "file": "pin-images/wiki-longroadquest-f618d5e2.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Long_Road",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "61958c366726521dd96828ec:61958d54aa0f643f9a0aed73:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Gifts_from_Tarkov",
+      "credit": "tarkov.dev"
+    },
+    "625d700cc48e6c62a440fab5:6391e2f9e705511c8a4a1b85:lighthouse": {
+      "file": "pin-images/item-6331bb0d1aa9f42b804997a6-0d6a2490.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_Getting_Acquainted",
+      "credit": "tarkov.dev"
+    },
+    "625d700cc48e6c62a440fab5:63ab727b1287ef0b827d0c95:lighthouse": {
+      "file": "pin-images/wiki-gettingacquainted-52f4fd95.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_Getting_Acquainted",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "626148334149f1149b5b12ca:63ca9ffa9ca47f0e03035bab:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends_-_Security",
+      "credit": "tarkov.dev"
+    },
+    "626148334149f1149b5b12ca:63caa01f36708dc7f80c138b:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends_-_Security",
+      "credit": "tarkov.dev"
+    },
+    "626148334149f1149b5b12ca:63caa0367b2aee263d0f018c:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends_-_Security",
+      "credit": "tarkov.dev"
+    },
+    "626148334149f1149b5b12ca:63caa0439ca47f0e03035bac:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends_-_Security",
+      "credit": "tarkov.dev"
+    },
+    "626bd75b05f287031503c7f6:626c3010a371ee3a7a3514cb:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Drug_Trafficking",
+      "credit": "tarkov.dev"
+    },
+    "626bd75b05f287031503c7f6:63ac210b1287ef0b827d0cb8:lighthouse": {
+      "file": "pin-images/wiki-containergroup-0f9155b1.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Drug_Trafficking",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "626bd75c71bd851e971b82a5:63ac1b741b5c95746621ddb4:lighthouse": {
+      "file": "pin-images/wiki-stairs1-99fdb34b.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Reconnaissance",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "626bd75d5bef5d7d590bd415:62863b9ae5b4f5010e0d30c8:lighthouse": {
+      "file": "pin-images/item-628393620d8524273e7eb028-87b3a7e6.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Top_Secret",
+      "credit": "tarkov.dev"
+    },
+    "626bd75d5bef5d7d590bd415:63ac19f9de609574d97adf78:lighthouse": {
+      "file": "pin-images/wiki-radarstation-98f84261.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Top_Secret",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "626bd75e47ea7f506e5493c5:626c3158a371ee3a7a3514cc:lighthouse": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_1",
+      "credit": "tarkov.dev"
+    },
+    "626bd75e47ea7f506e5493c5:63ac232087413d64ae0ac23c:lighthouse": {
+      "file": "pin-images/wiki-officebuilding1-10b721f4.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "638fcd23dc65553116701d33:638fd070202cd55bee01ca11:streets-of-tarkov": {
+      "file": "pin-images/item-63a943cead5cc12f22161ff7-ef715fd2.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Audit",
+      "credit": "tarkov.dev"
+    },
+    "639135534b15ca31f76bc317:639135534b15ca31f76bc318:streets-of-tarkov": {
+      "file": "pin-images/item-638cbb3ba63f1b49be6a300e-88648ac2.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Your_Car_Needs_a_Service",
+      "credit": "tarkov.dev"
+    },
+    "6391359b9444fb141f4e6ee6:6391359b9444fb141f4e6ee7:streets-of-tarkov": {
+      "file": "pin-images/item-638cbc68a63f1b49be6a3010-5993ebcd.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/You've_Got_Mail",
+      "credit": "tarkov.dev"
+    },
+    "639135a7e705511c8a4a1b78:63a7da6f5199ab1f7d4a774a:streets-of-tarkov": {
+      "file": "pin-images/wiki-apartment10outside-0bcd948c.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ballet_Lover",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135b04ed9512be67647d7:63a7db4a3e491955e65fb88b:streets-of-tarkov": {
+      "file": "pin-images/wiki-chekannaya15apartmentbuilding-661fd992.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Glory_to_CPSU_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135bbc115f907b14700a6:639135bbc115f907b14700a7:streets-of-tarkov": {
+      "file": "pin-images/item-638df4cc7b560b03794a18d2-f6507001.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Audiophile",
+      "credit": "tarkov.dev"
+    },
+    "639135bbc115f907b14700a6:63a7d8f404d3dc28a52a2104:streets-of-tarkov": {
+      "file": "pin-images/wiki-apartment10outside-0bcd948c.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Audiophile",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135c3744e452011470807:63a7d767f32fa1316250c3da:streets-of-tarkov": {
+      "file": "pin-images/wiki-chekannaya15apartmentbuilding-661fd992.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/House_Arrest",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135c3744e452011470807:6a5a95f70cfa2d5efcf39d77:streets-of-tarkov": {
+      "file": "pin-images/wiki-westernstaircaseway1-b240c1f7.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/House_Arrest",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135cd8ba6894d155e77cb:63a7dbc31943b749b5021ec3:streets-of-tarkov": {
+      "file": "pin-images/wiki-westernstaircaseway1-b240c1f7.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/House_Arrest_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135cd8ba6894d155e77cb:63a7dbefee7b4d0d5507baf8:streets-of-tarkov": {
+      "file": "pin-images/wiki-chekannaya15apartmentbuilding-661fd992.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/House_Arrest_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135d89444fb141f4e6eea:639135d89444fb141f4e6eeb:streets-of-tarkov": {
+      "file": "pin-images/item-638e0057ab150a5f56238960-27c2f8e4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Population_Census",
+      "credit": "tarkov.dev"
+    },
+    "639135e0fa894f0a866afde6:639135e0fa894f0a866afde7:streets-of-tarkov": {
+      "file": "pin-images/item-63927b29c115f907b14700b9-1b992b5e.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Urban_Medicine",
+      "credit": "tarkov.dev"
+    },
+    "639135e0fa894f0a866afde6:63a7d64710b7a13eb015961f:streets-of-tarkov": {
+      "file": "pin-images/wiki-urban-24d026f4.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Urban_Medicine",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639135e8c115f907b14700aa:639135e8c115f907b14700ab:streets-of-tarkov": {
+      "file": "pin-images/item-638dfc803083a019d447768e-662d1667.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Surveillance",
+      "credit": "tarkov.dev"
+    },
+    "639135f286e646067c176a87:63927f14744e452011470816:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Streets_of_Tarkov",
+      "credit": "tarkov.dev"
+    },
+    "639135f286e646067c176a87:63927f2d8ba6894d155e77e6:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Streets_of_Tarkov",
+      "credit": "tarkov.dev"
+    },
+    "639135f286e646067c176a87:63927f349444fb141f4e6f24:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Streets_of_Tarkov",
+      "credit": "tarkov.dev"
+    },
+    "639136d68ba6894d155e77cf:63a7d53904d3dc28a52a2100:streets-of-tarkov": {
+      "file": "pin-images/wiki-lexosclaymoreoverview-925592af.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Green_Corridor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639136d68ba6894d155e77cf:63a7d58004d3dc28a52a2102:streets-of-tarkov": {
+      "file": "pin-images/wiki-streetsconvoy-f3508858.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Green_Corridor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639136df4b15ca31f76bc31f:639285879444fb141f4e6f25:reserve": {
+      "file": "pin-images/wiki-thehuntsmanpathadministratormapbear-5df905ab.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Administrator",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639136df4b15ca31f76bc31f:63aaccae87413d64ae079631:reserve": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Administrator",
+      "credit": "tarkov.dev"
+    },
+    "639136fa9444fb141f4e6eee:639136fa9444fb141f4e6eef:streets-of-tarkov": {
+      "file": "pin-images/item-638e9d5536b3b72c944e2fc7-1a257f28.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Watching_You",
+      "credit": "tarkov.dev"
+    },
+    "639136fa9444fb141f4e6eee:63a7d8665199ab1f7d4a7747:streets-of-tarkov": {
+      "file": "pin-images/wiki-pinewoodhotelnorthbuilding-c7a97c19.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Watching_You",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63913715f8e5dd32bf4e3aaa:63a7d99804d3dc28a52a2106:streets-of-tarkov": {
+      "file": "pin-images/wiki-sparjastoreoutside-824d990c.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6391372c8ba6894d155e77d7:63a7d6d61f06d111271f5aeb:streets-of-tarkov": {
+      "file": "pin-images/wiki-abandonedfactorynorthernbuilding-32eba9f0.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_4",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6391d912f8e5dd32bf4e3ab2:6391d9c5f8e5dd32bf4e3ab4:lighthouse": {
+      "file": "pin-images/item-6331bb0d1aa9f42b804997a6-0d6a2490.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends",
+      "credit": "tarkov.dev"
+    },
+    "6391d912f8e5dd32bf4e3ab2:63ab7189b4313a7bac606706:lighthouse": {
+      "file": "pin-images/wiki-insidericon-94fc413d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6391d9144b15ca31f76bc323:6391d9ba4b15ca31f76bc325:lighthouse": {
+      "file": "pin-images/item-6331bb0d1aa9f42b804997a6-0d6a2490.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends",
+      "credit": "tarkov.dev"
+    },
+    "639282134ed9512be67647ed:63a7d444f32fa1316250c3d5:streets-of-tarkov": {
+      "file": "pin-images/wiki-streetsconvoy-f3508858.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Road_Closed",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639282134ed9512be67647ed:63a7d461f32fa1316250c3d7:streets-of-tarkov": {
+      "file": "pin-images/wiki-lexosclaymoreoverview-925592af.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Road_Closed",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63966fbeea19ac7ed845db2e:63990a1ddcdd126fef1771c1:streets-of-tarkov": {
+      "file": "pin-images/item-63989ced706b793c7d60cfef-eb5f3d41.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Missing_Informant",
+      "credit": "tarkov.dev"
+    },
+    "63966fbeea19ac7ed845db2e:63a7cee004d3dc28a52a20f8:streets-of-tarkov": {
+      "file": "pin-images/wiki-hideoutbackupkeyspawnroom-c8353d31.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Missing_Informant",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63966fccac6f8f3c677b9d89:6399b45d98e4ed53fa4632db:lighthouse": {
+      "file": "pin-images/item-6398a0861c712b1e1d4dadf1-e867e262.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Snatch",
+      "credit": "tarkov.dev"
+    },
+    "63966fccac6f8f3c677b9d89:6399c929d65735732c6ba766:reserve": {
+      "file": "pin-images/item-6398a072e301557ae24cec92-dc3bec4a.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Snatch",
+      "credit": "tarkov.dev"
+    },
+    "63966fccac6f8f3c677b9d89:6399ca5fe101160ce05706ac:reserve": {
+      "file": "pin-images/item-6398a0861c712b1e1d4dadf1-e867e262.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Snatch",
+      "credit": "tarkov.dev"
+    },
+    "63966fd9ea19ac7ed845db30:63a9ad4cc31b00242d28a99d:reserve": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Payback",
+      "credit": "tarkov.dev"
+    },
+    "63966fe7ea74a47c2d3fc0e6:639914b61c712b1e1d4dafcb:woods": {
+      "file": "pin-images/wiki-rttblacksvu-b1092192.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Return_the_Favor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63966fe7ea74a47c2d3fc0e6:639915f339cb4711771bedc6:woods": {
+      "file": "pin-images/item-6389c8c5dbfd5e4b95197e6b-74efd31b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Return_the_Favor",
+      "credit": "tarkov.dev"
+    },
+    "63966fe7ea74a47c2d3fc0e6:63991601deadb12b2d7c6027:woods": {
+      "file": "pin-images/item-6389c8c5dbfd5e4b95197e6b-74efd31b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Return_the_Favor",
+      "credit": "tarkov.dev"
+    },
+    "63966ff54c3ef01b6f3ffad8:639a76e3e4aa7349085cb6e3:interchange": {
+      "file": "pin-images/wiki-kibafencedcrate-1f8861fe.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provocation",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63966ff54c3ef01b6f3ffad8:639a77b97cb1a8023d49f683:interchange": {
+      "file": "pin-images/item-635a758bfefc88a93f021b8a-a452bc6c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provocation",
+      "credit": "tarkov.dev"
+    },
+    "63966ff54c3ef01b6f3ffad8:639a78046402c537c15d012f:interchange": {
+      "file": "pin-images/item-5d1b376e86f774252519444e-35ad4b45.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provocation",
+      "credit": "tarkov.dev"
+    },
+    "63966ff54c3ef01b6f3ffad8:639a78c27cb1a8023d49f684:interchange": {
+      "file": "pin-images/item-5c13cef886f774072e618e82-9cee4d92.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provocation",
+      "credit": "tarkov.dev"
+    },
+    "6396700fea19ac7ed845db32:639c359f0a20a7001f00c7a8:streets-of-tarkov": {
+      "file": "pin-images/item-62811fa609427b40ab14e765-9b6591c4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Spotter",
+      "credit": "tarkov.dev"
+    },
+    "6396700fea19ac7ed845db32:639c39807c1532d85b0162a9:streets-of-tarkov": {
+      "file": "pin-images/item-5a1eaa87fcdbcb001865f75e-0d49d559.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Spotter",
+      "credit": "tarkov.dev"
+    },
+    "6396700fea19ac7ed845db32:63a7d2acee7b4d0d5507baf2:streets-of-tarkov": {
+      "file": "pin-images/wiki-concordiabuilding-e30b7881.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Spotter",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6396700fea19ac7ed845db32:63a7d315f32fa1316250c3d2:streets-of-tarkov": {
+      "file": "pin-images/wiki-spotterapartment8outside-513ff8c0.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Spotter",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63967028c4a91c5cb76abd81:639aea2228d8a21b593a3491:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Trouble_in_the_Big_City",
+      "credit": "tarkov.dev"
+    },
+    "63967028c4a91c5cb76abd81:63bd64552803ffbfad0e3e48:streets-of-tarkov": {
+      "file": "pin-images/wiki-lightkeeper-quest-portrait-e8ae9338.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Trouble_in_the_Big_City",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63967028c4a91c5cb76abd81:63bd64ba3d34b0e64b0d0a17:streets-of-tarkov": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Trouble_in_the_Big_City",
+      "credit": "tarkov.dev"
+    },
+    "639dbaf17c898a131e1cffff:63a7cd3aee7b4d0d5507baee:streets-of-tarkov": {
+      "file": "pin-images/wiki-pinewoodhotelnorthbuilding-c7a97c19.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Debtor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639dbaf17c898a131e1cffff:6a5a9710671cbfe928bbfde2:streets-of-tarkov": {
+      "file": "pin-images/wiki-hotelroom206door-98036cec.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Debtor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63a511ea30d85e10e375b045:63ac22b8f627f540861d1b2d:streets-of-tarkov": {
+      "file": "pin-images/wiki-broadcast-e4e925bc.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_3",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63a88045abf76d719f42d715:63a98cfbc31b00242d28a95b:streets-of-tarkov": {
+      "file": "pin-images/wiki-thedelicioussausageshestyorochka-479f92e7.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Delicious_Sausage",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63a88045abf76d719f42d715:63a98d24655ec5555b4aa9e7:streets-of-tarkov": {
+      "file": "pin-images/wiki-sparjastoreoutside-824d990c.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Delicious_Sausage",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63a88045abf76d719f42d715:63a98d39da7999196148ba3a:streets-of-tarkov": {
+      "file": "pin-images/wiki-thedelicioussausagepinewoodsparja-aba540ea.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Delicious_Sausage",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63a88045abf76d719f42d715:63a98d60c0f61a5d8731cd9f:streets-of-tarkov": {
+      "file": "pin-images/wiki-thedelicioussausagegoshanoutside-f05fa39c.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Delicious_Sausage",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64e7b99017ab941a6f7bf9d7:64e7bc2c5e6d3e61ca2ca097:streets-of-tarkov": {
+      "file": "pin-images/wiki-stylobatebanner-50107f67.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Gendarmerie_-_Mall_Cop",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64e7b9a4aac4cd0a726562cb:64e7bd0c6393886f74119f41:streets-of-tarkov": {
+      "file": "pin-images/wiki-rodinatheater-271abbf6.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Gendarmerie_-_Tickets%2C_Please",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64ee99639878a0569d6ec8c9:64ee9a979878a0569d6ec8cb:streets-of-tarkov": {
+      "file": "pin-images/wiki-broadcastpart5banner-3f9674d2.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_5",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64ee99639878a0569d6ec8c9:64ee9b5a1a5f313cb144bf87:streets-of-tarkov": {
+      "file": "pin-images/item-5fc64ea372b0dd78d51159dc-5c354ec4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_5",
+      "credit": "tarkov.dev"
+    },
+    "64ee9df4496db64f9b7a4432:64ee9df4496db64f9b7a4433:streets-of-tarkov": {
+      "file": "pin-images/wiki-insidericon-94fc413d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Door",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64ee9df4496db64f9b7a4432:64ee9df4496db64f9b7a4435:streets-of-tarkov": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Door",
+      "credit": "tarkov.dev"
+    },
+    "64ee9df4496db64f9b7a4432:64eea6059878a0569d6ec98b:streets-of-tarkov": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Door",
+      "credit": "tarkov.dev"
+    },
+    "64f3176921045e77405d63b5:64f3176921045e77405d63ba:streets-of-tarkov": {
+      "file": "pin-images/item-64f09c02b63b74469b6c149f-9e64ca48.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Paramedic",
+      "credit": "tarkov.dev"
+    },
+    "64f5aac4b63b74469b6c14c2:64f5aac4b63b74469b6c14c7:streets-of-tarkov": {
+      "file": "pin-images/wiki-cpsupart2outside-8e8e5451.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Glory_to_CPSU",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64f5aac4b63b74469b6c14c2:64f5b876a2a5bb727b61c5ad:streets-of-tarkov": {
+      "file": "pin-images/item-64f07f7726cfa02c506f8ac0-a4c29fbc.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Glory_to_CPSU",
+      "credit": "tarkov.dev"
+    },
+    "64f5aac4b63b74469b6c14c2:6a26943d55478d73e6b4fadf:streets-of-tarkov": {
+      "file": "pin-images/wiki-cpsupart2inside-687793d0.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Glory_to_CPSU",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64f5e20652fc01298e2c61e3:64f6a9e6dd44b6417729b535:streets-of-tarkov": {
+      "file": "pin-images/item-64f69b4267e11a7c6206e010-17e48aaa.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Beyond_the_Red_Meat",
+      "credit": "tarkov.dev"
+    },
+    "64f6aafd67e11a7c6206e0d0:64f6aafd67e11a7c6206e0d1:streets-of-tarkov": {
+      "file": "pin-images/item-64f5b4f71a5f313cb144c06c-0d706006.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Secret_Recipe",
+      "credit": "tarkov.dev"
+    },
+    "64f731ab83cfca080a361e42:64f731fa39e45b527a7c4300:streets-of-tarkov": {
+      "file": "pin-images/wiki-streetsoftarkovvetclinic-524a4f70.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64f731ab83cfca080a361e42:64f732240e186112c4455d84:streets-of-tarkov": {
+      "file": "pin-images/wiki-vetclinic1-d6e1fb99.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64f731ab83cfca080a361e42:6a568465f58d7f6b0a60fe7f:streets-of-tarkov": {
+      "file": "pin-images/wiki-vetclinic2-415d689b.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64f731ab83cfca080a361e42:6a56846efc5f232676a88d09:streets-of-tarkov": {
+      "file": "pin-images/wiki-vetclinic3-e7eea3b3.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64f731ab83cfca080a361e42:6a56847638efe4385b7efdb3:streets-of-tarkov": {
+      "file": "pin-images/wiki-vetclinic4-11572774.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:6572e876dc0d635f633a5718:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:65730579d50436e87723dae4:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:6573058b4e3f646b0e364add:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:6573058d6a542c099ce5d92b:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:6573058f5c2ba64444301c25:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:657305913186869491d7f5fd:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:65730593d4b1bd9359203a74:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:65730595fd5ec1426ebd5484:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:65730597d64537696cc661c6:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:657305989d1d1fe81237e9e7:streets-of-tarkov": {
+      "file": "pin-images/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6572e876dc0d635f633a5714:6a5b8db01dc53f0f3ec7f0d9:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "tarkov.dev"
+    },
+    "657315ddab5a49b71f098853:65732ac3c67dcd96adffa3c7:ground-zero": {
+      "file": "pin-images/wiki-first-in-line-banner-43fa96cd.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/First_in_Line",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315df034d76585f032e01:657333fee3fbaa77d3b5cd7c:ground-zero": {
+      "file": "pin-images/wiki-shooting-cans-banner-9d1732d5.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shooting_Cans",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315df034d76585f032e01:6573340403f471fb2bb12df1:ground-zero": {
+      "file": "pin-images/wiki-shooting-cans-banner-9d1732d5.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shooting_Cans",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315e1dccd301f1301416a:6575aa67197bd678a0c3f552:ground-zero": {
+      "file": "pin-images/wiki-winestoregroundzero-68db8075.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Luxurious_Life",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315e1dccd301f1301416a:65817cabba2ba6ef71fc72ca:ground-zero": {
+      "file": "pin-images/item-6582bd252b50c61c565828e2-211d47c7.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Luxurious_Life",
+      "credit": "tarkov.dev"
+    },
+    "657315e4a6af4ab4b50f3459:6575a524a39d2be74e620546:ground-zero": {
+      "file": "pin-images/wiki-savingthemoleway-613715a9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Saving_the_Mole",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315e4a6af4ab4b50f3459:6575a62a62028c6d5cb43cb7:ground-zero": {
+      "file": "pin-images/wiki-savingthemoleway-613715a9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Saving_the_Mole",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315e4a6af4ab4b50f3459:6575a64d3fc09bdfb38b713d:ground-zero": {
+      "file": "pin-images/wiki-savingthemoleway-613715a9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Saving_the_Mole",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315e4a6af4ab4b50f3459:65817fbbb454159976c91917:ground-zero": {
+      "file": "pin-images/item-6575a6ca8778e96ded05a802-f368db06.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Saving_the_Mole",
+      "credit": "tarkov.dev"
+    },
+    "65733403eefc2c312a759ddb:65733403eefc2c312a759ddc:streets-of-tarkov": {
+      "file": "pin-images/wiki-developer-27s-secrets-part-1-banner-a4259730.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Corporate_Perks",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "65733403eefc2c312a759ddb:65801ad655315fdce2096bec:streets-of-tarkov": {
+      "file": "pin-images/wiki-developer-27s-secrets-part-1-banner-a4259730.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Corporate_Perks",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573382e557ff128bf3da536:6573382e557ff128bf3da537:streets-of-tarkov": {
+      "file": "pin-images/wiki-developer-27s-secrets-part-2-banner-ff7e0141.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Secret_to_Productivity",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573387d0b26ed4fde798de3:6573387d0b26ed4fde798de4:streets-of-tarkov": {
+      "file": "pin-images/wiki-pets-won-27t-need-it-part-2-banner-4a0519bd.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573387d0b26ed4fde798de3:657338ded9b444e1fb07b1a8:streets-of-tarkov": {
+      "file": "pin-images/wiki-pets-won-27t-need-it-part-2-banner-4a0519bd.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573387d0b26ed4fde798de3:657338ed8e8e3a05445b760d:streets-of-tarkov": {
+      "file": "pin-images/wiki-pets-won-27t-need-it-part-2-banner-4a0519bd.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573397ef3f8344c4575cd87:6573397ef3f8344c4575cd88:streets-of-tarkov": {
+      "file": "pin-images/wiki-properties-all-around-banner-03fd5ba7.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Properties_All_Around",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573397ef3f8344c4575cd87:6581676e7a18ff402fd23e68:streets-of-tarkov": {
+      "file": "pin-images/item-657acb2ac900be5902191ac9-cd5d2906.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Properties_All_Around",
+      "credit": "tarkov.dev"
+    },
+    "65734c186dc1e402c80dc19e:657356c410becd24bc776f55:streets-of-tarkov": {
+      "file": "pin-images/item-60bf74184a63fc79b60c57f6-08226e32.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Dandies",
+      "credit": "tarkov.dev"
+    },
+    "65734c186dc1e402c80dc19e:657356d0a95a1e7e1a8d8d99:streets-of-tarkov": {
+      "file": "pin-images/item-5aa2b9aee5b5b00015693121-bfa9ebf2.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Dandies",
+      "credit": "tarkov.dev"
+    },
+    "6578ec473dbd035d04531a8d:6578ec473dbd035d04531a92:woods": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Steady_Signal",
+      "credit": "tarkov.dev"
+    },
+    "658027799634223183395339:65802779963422318339533c:interchange": {
+      "file": "pin-images/wiki-no-swiping-banner-fa61580b.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_Swiping",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "658027799634223183395339:65802779963422318339533c:shoreline": {
+      "file": "pin-images/wiki-no-swiping-banner-fa61580b.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_Swiping",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "65802b627b44fa5e14638899:65802b627b44fa5e1463889a:shoreline": {
+      "file": "pin-images/wiki-nothing-fishy-about-this-banner-5c7f3d40.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Nothing_Fishy_About_This",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058cb22cee99303f1ba067:6606b709f7ce34bb26221cab:customs": {
+      "file": "pin-images/wiki-easymoneypart1customsmap1-a0da1f42.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Easy_Money_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058cbd9f59e625462acc8e:660a9dc64c0927ead4fcfeef:ground-zero": {
+      "file": "pin-images/wiki-distraction1mapguide-e2e43bc7.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Create_a_Distraction_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058ccbc7f3584787181478:664ef2e5c11296c444642040:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Against_the_Conscience_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058ccbc7f3584787181478:664ef37c4c1e8a2e6c4b1e9a:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Against_the_Conscience_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058ccf06ef1d50a60c1f48:664fd7aba8d870609d099fed:customs": {
+      "file": "pin-images/wiki-compromisinginformationlocation-95fba8b8.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Between_Two_Fires",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058ccf06ef1d50a60c1f48:6658eb28849643547f210708:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Between_Two_Fires",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058cd19f59e625462acc90:664fd86520fa1bd9f8fa5489:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Decisions%2C_Decisions",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "665eec4a4dfc83b0ed0a9dca:6661a14545909ae2e92ca2d5:woods": {
+      "file": "pin-images/wiki-thirstydeliverywoodslocation-434f176b.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Thirsty_-_Delivery",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "665eec4a4dfc83b0ed0a9dca:6661a170945719c63f28d9c6:woods": {
+      "file": "pin-images/item-59fafb5d86f774067a6f2084-19ba120f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Thirsty_-_Delivery",
+      "credit": "tarkov.dev"
+    },
+    "665eec4a4dfc83b0ed0a9dca:6661a18a12e8457716d59f5d:customs": {
+      "file": "pin-images/wiki-thirstydeliverycustomsstore-d75de609.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Thirsty_-_Delivery",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "665eec4a4dfc83b0ed0a9dca:6661a1a1b1953d6c96da8f0e:customs": {
+      "file": "pin-images/item-59fafb5d86f774067a6f2084-19ba120f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Thirsty_-_Delivery",
+      "credit": "tarkov.dev"
+    },
+    "665eeca45d86b6c8aa03c79d:6660785fc37356435d193ae4:shoreline": {
+      "file": "pin-images/wiki-thirstyechoroom-f9dffaa4.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Thirsty_-_Echo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "665eeca45d86b6c8aa03c79d:66607896f2ea02201517c203:shoreline": {
+      "file": "pin-images/item-666073159916667083033cb9-97c87991.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Thirsty_-_Echo",
+      "credit": "tarkov.dev"
+    },
+    "66631493312343839d032d22:666733e0c62a5c652f3c4b45:shoreline": {
+      "file": "pin-images/item-5fc64ea372b0dd78d51159dc-5c354ec4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Small_Business_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "66631493312343839d032d22:666733e3f2c2969cf600991b:shoreline": {
+      "file": "pin-images/item-5fc64ea372b0dd78d51159dc-5c354ec4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Small_Business_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "66631493312343839d032d22:666733e565831d5bafa18bbb:woods": {
+      "file": "pin-images/item-5fc64ea372b0dd78d51159dc-5c354ec4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Small_Business_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "66631493312343839d032d22:666733e7430c8972d6a5f438:woods": {
+      "file": "pin-images/item-5fc64ea372b0dd78d51159dc-5c354ec4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Small_Business_-_Part_3",
+      "credit": "tarkov.dev"
+    },
+    "666314b8312343839d032d24:6672edebec0c3e2ad7d4e489:woods": {
+      "file": "pin-images/item-62178c4d4ecf221597654e3d-abd31de5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Airmail",
+      "credit": "tarkov.dev"
+    },
+    "666314bc1d3ec95634095e77:667a958eb30fe2e2938a6387:interchange": {
+      "file": "pin-images/item-667a8ef464eea5fdef0db135-bd6bfe20.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Minute_of_Fame",
+      "credit": "tarkov.dev"
+    },
+    "666314bd920800278d0f6748:667bf8370849ce7edf2b124e:woods": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Viewer",
+      "credit": "tarkov.dev"
+    },
+    "666314bd920800278d0f6748:667bf840981b1c594af358ce:shoreline": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Viewer",
+      "credit": "tarkov.dev"
+    },
+    "666314bd920800278d0f6748:66d07fa69d373d977f437fe0:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Viewer",
+      "credit": "tarkov.dev"
+    },
+    "666314bf1cd52e3d040a2e78:667571ad6889d3af44af7be2:shoreline": {
+      "file": "pin-images/item-66760b3deb51b08bd40c2b08-31087456.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Serious_Allegations",
+      "credit": "tarkov.dev"
+    },
+    "666314c3acf8442f8b0531a3:667442da875be5fb415df535:woods": {
+      "file": "pin-images/item-5bc9bc53d4351e00367fbcee-598a902d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Proper_Comeback",
+      "credit": "tarkov.dev"
+    },
+    "666314c3acf8442f8b0531a3:6682873d755938fa4cb73073:shoreline": {
+      "file": "pin-images/item-5bc9bc53d4351e00367fbcee-598a902d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Proper_Comeback",
+      "credit": "tarkov.dev"
+    },
+    "666314c3acf8442f8b0531a3:66d080533a3c33d823a3477d:factory": {
+      "file": "pin-images/item-5bc9bc53d4351e00367fbcee-598a902d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Proper_Comeback",
+      "credit": "tarkov.dev"
+    },
+    "666314c5a9290f9e0806cca5:6679884cef969161e3e9d64d:streets-of-tarkov": {
+      "file": "pin-images/item-66687bc89111279d600b5062-ea6d1cba.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Key_to_the_City",
+      "credit": "tarkov.dev"
+    },
+    "669fa38fad7f1eac2607ed46:669faeb6a6e02d00c47ad812:factory": {
+      "file": "pin-images/item-66c0b39ca1f68fcc1d0c0cc3-f82e66d5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/One_Less_Loose_End",
+      "credit": "tarkov.dev"
+    },
+    "669fa38fad7f1eac2607ed46:669faecceb01bf6324de66c4:woods": {
+      "file": "pin-images/item-66c0b39ca1f68fcc1d0c0cc3-f82e66d5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/One_Less_Loose_End",
+      "credit": "tarkov.dev"
+    },
+    "669fa3979b0ce3feae01a130:669fb1ffe34e78d618792b41:factory": {
+      "file": "pin-images/wiki-claustrophobia-banner-0cf6c992.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Claustrophobia",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "669fa399033a3ce9870338a8:669fb4a56e66d3d79183a5c9:factory": {
+      "file": "pin-images/item-66c0b90c8398582e4b0c2e27-f7ab2043.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Possessor",
+      "credit": "tarkov.dev"
+    },
+    "669fa39b91b0a8c9680fc467:669fb647a5be751be095da27:factory": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Black_Swan",
+      "credit": "tarkov.dev"
+    },
+    "669fa39c64ea11e84c0642a6:669fb5c58c03e61e1a33ddf0:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Walls_Have_Eyes",
+      "credit": "tarkov.dev"
+    },
+    "669fa39c64ea11e84c0642a6:669fb5c7d5fbaaa7b285e83d:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Walls_Have_Eyes",
+      "credit": "tarkov.dev"
+    },
+    "669fa39c64ea11e84c0642a6:669fb5c9d798aa41b9bd60b5:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Walls_Have_Eyes",
+      "credit": "tarkov.dev"
+    },
+    "669fa39ee749756c920d02c8:669fb6c859bdae826f7325d4:factory": {
+      "file": "pin-images/item-669fac549b0ce3feae01a137-022bd8cd.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/All_Is_Revealed",
+      "credit": "tarkov.dev"
+    },
+    "669fa3a08b4a64b332041ff7:66a0e692281e56a89b717b7d:factory": {
+      "file": "pin-images/item-66a0e523e749756c920d02d0-d5918341.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Dragnet",
+      "credit": "tarkov.dev"
+    },
+    "669fa3a3ad7f1eac2607ed48:66a0f391676953651bd8b796:factory": {
+      "file": "pin-images/item-66a0f0926fee20fa70036da6-7c9e4fa9.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Health_Care_Privacy_-_Part_6",
+      "credit": "tarkov.dev"
+    },
+    "66aa58245ab22944110db6e9:66aa5b2cecad9c067780924b:ground-zero": {
+      "file": "pin-images/wiki-marathonnewdaynewpathsgz-6cd43a58.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/New_Paths",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66aa58245ab22944110db6e9:66aa5bb281dff8466b076894:ground-zero": {
+      "file": "pin-images/wiki-marathonnewdaynewpathsgz-6cd43a58.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/New_Paths",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66aa74571e5e199ecd094f18:66ab97a5c74ce045d6c32578:customs": {
+      "file": "pin-images/item-66b22630a6b4e5ec7c02cdb7-47f6c50b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Secrets_of_Polikhim",
+      "credit": "tarkov.dev"
+    },
+    "66aa74571e5e199ecd094f18:66ab97d56cb6e3bfd7c79fbc:factory": {
+      "file": "pin-images/item-66b22630a6b4e5ec7c02cdb7-47f6c50b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Secrets_of_Polikhim",
+      "credit": "tarkov.dev"
+    },
+    "66ab970848ddbe9d4a0c49a8:66ab9c5c60199cdb0902f8cc:woods": {
+      "file": "pin-images/item-5d0375ff86f774186372f685-f22290e0.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Special_Comms",
+      "credit": "tarkov.dev"
+    },
+    "66ab970848ddbe9d4a0c49a8:66ab9c7ea3a7219e87d4b75e:reserve": {
+      "file": "pin-images/item-619cbfeb6b8a1b37a54eebfa-ec845111.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Special_Comms",
+      "credit": "tarkov.dev"
+    },
+    "66b38c7bf85b8bf7250f9cb6:66b38c7bf85b8bf7250f9cb7:woods": {
+      "file": "pin-images/wiki-roughtarkovsandbags-92a467ec.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rough_Tarkov",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66b38c7bf85b8bf7250f9cb6:66b38de6a97d8cbafd711846:ground-zero": {
+      "file": "pin-images/wiki-roughtarkovsandbags-92a467ec.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rough_Tarkov",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66b38e144f2ab7cc530c3fe7:66b38e144f2ab7cc530c3fe8:factory": {
+      "file": "pin-images/wiki-hcpp5-7ae79238.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Every_Hunter_Knows_This",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66b38e144f2ab7cc530c3fe7:66b38e144f2ab7cc530c3fea:customs": {
+      "file": "pin-images/wiki-hcpp5-7ae79238.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Every_Hunter_Knows_This",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66d9cbb67b491f9d5304f6e6:66d9cbb67b491f9d5304f6e9:streets-of-tarkov": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66d9cbb67b491f9d5304f6ea:streets-of-tarkov": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66d9cbb67b491f9d5304f6eb:streets-of-tarkov": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dacf2a88c7001436a67390:streets-of-tarkov": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1d7811532f53e472c13:ground-zero": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1d941756590432b0eaa:ground-zero": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1dbb16caebe0e214d89:ground-zero": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1ddec53b0df3b10a1b9:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1de93c8fcffd5790d89:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1e0703b718902451ee4:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1e21e7ef28d17a69a93:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1e607181e2f78a3a0a2:reserve": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1e843a718561db0fdd3:reserve": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1ebc5c8e6cd26dd1d31:reserve": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1edbc4fdd0c6eb38c5e:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1f00e049ac7abb6d801:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66dad1f22edc2103eb176de8:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66db1f8d7539f4b4eb640aff:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66db1f8f564045697071d934:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66db1f928d59a9fe511dfc25:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66db1f94a147d9840ec0dfba:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66db1f98b8e22a92437fe5c6:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66db1f9b4f7bf01d937eb150:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66db1ff798d52a5a8e4ed1f8:factory": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66debf2b9e4ce2ef233ee5b7:woods": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66debf2e1e254957b82711ff:shoreline": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6:66debf30802386a45d0adb60:shoreline": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Is_This_a_Reference%3F",
+      "credit": "tarkov.dev"
+    },
+    "671a49f77d49aea42c029b5f:671a5941cb557f8656561a12:interchange": {
+      "file": "pin-images/item-671a406a6d315b526708f103-e9c0b6cf.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Irresistible",
+      "credit": "tarkov.dev"
+    },
+    "673f2cd5d3346c2167020484:673f2d938504a2d993bc2e68:woods": {
+      "file": "pin-images/wiki-woodstraindepotexit2-5075d013.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shipping_Delay_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "673f2cd5d3346c2167020484:673f2d9a73ff76dd6d5a6344:woods": {
+      "file": "pin-images/wiki-woodstraindepotexit-3a4fecf4.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shipping_Delay_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "673f2cd5d3346c2167020484:673f2da118e615f9f5550544:woods": {
+      "file": "pin-images/wiki-woodstraindepotexit2-5075d013.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shipping_Delay_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "673f4e956f1b89c7bc0f56ef:673f507029a1128d5c4d7498:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hot_Wheels",
+      "credit": "tarkov.dev"
+    },
+    "673f5a4976553f78350bdac1:673f5a9537550b9d7fd30777:reserve": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hot_Wheels_-_Let's_Try_Again",
+      "credit": "tarkov.dev"
+    },
+    "673f61a066e6a521aa04b62b:673f61d9c2bc3dc676297fde:reserve": {
+      "file": "pin-images/item-67499b9b909d2013670a5029-d90c5e27.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Order_From_Outside",
+      "credit": "tarkov.dev"
+    },
+    "673f61a066e6a521aa04b62b:673f61ea87e01cfaf780a482:woods": {
+      "file": "pin-images/item-67499b9b909d2013670a5029-d90c5e27.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Order_From_Outside",
+      "credit": "tarkov.dev"
+    },
+    "6740a02a69a58fceba0ff399:6740a0c33c7152ccfe151146:shoreline": {
+      "file": "pin-images/item-5d1b36a186f7742523398433-6fe7ac57.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Natural_Exchange",
+      "credit": "tarkov.dev"
+    },
+    "6740a02a69a58fceba0ff399:6740a0d5b05fb787316fe7d5:shoreline": {
+      "file": "pin-images/item-5d1b36a186f7742523398433-6fe7ac57.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Natural_Exchange",
+      "credit": "tarkov.dev"
+    },
+    "6740a15566e6a521aa051b15:6740a202086cf3dbf687279a:shoreline": {
+      "file": "pin-images/item-67499adbeca8acb2d2061634-95ca117b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Forge_a_Friendship",
+      "credit": "tarkov.dev"
+    },
+    "6740b60c60a98cad1b0e0aa0:6740b64f024f0e44fbed2c48:woods": {
+      "file": "pin-images/wiki-only-businessbanner-3608b507.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Another_Shipping_Delay",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "674492b6909d2013670a347a:674492e56e8d2d5239a3fd37:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ask_for_Directions",
+      "credit": "tarkov.dev"
+    },
+    "674492b6909d2013670a347a:674492ebf6f84f7d09ef1abb:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ask_for_Directions",
+      "credit": "tarkov.dev"
+    },
+    "674492b6909d2013670a347a:674492f0636d0661476732f2:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ask_for_Directions",
+      "credit": "tarkov.dev"
+    },
+    "674492b6909d2013670a347a:674492f30f45cb752f21df39:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ask_for_Directions",
+      "credit": "tarkov.dev"
+    },
+    "6744ab1def61d56e020b5c56:6744ab1def61d56e020b5c5f:woods": {
+      "file": "pin-images/item-67499d4deca8acb2d206163b-e3cba14c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Protect_the_Sky",
+      "credit": "tarkov.dev"
+    },
+    "6744aca8d3346c216702c583:6744ae5cc771515803d615ec:woods": {
+      "file": "pin-images/item-5e340dcdcb6d5863cc5e5efb-e651901f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Discombobulate",
+      "credit": "tarkov.dev"
+    },
+    "6744aca8d3346c216702c583:6744ae63b3b4be24ffc607a4:woods": {
+      "file": "pin-images/item-5e340dcdcb6d5863cc5e5efb-e651901f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Discombobulate",
+      "credit": "tarkov.dev"
+    },
+    "6744aca8d3346c216702c583:6744ae65f8c1438fb9374575:woods": {
+      "file": "pin-images/item-5e340dcdcb6d5863cc5e5efb-e651901f.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Discombobulate",
+      "credit": "tarkov.dev"
+    },
+    "6744af0969a58fceba101fed:6745c8ccb4adeab3910332cc:customs": {
+      "file": "pin-images/item-67499d0eeca8acb2d2061639-c0cb05d8.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6744af0969a58fceba101fed:6745c8de22c7ee46e3319c34:reserve": {
+      "file": "pin-images/item-67499d0eeca8acb2d2061639-c0cb05d8.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6744af0969a58fceba101fed:6745c986a3e10e0bf6472d8e:lighthouse": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6744af0969a58fceba101fed:6745c992bf76b3aeaf6370e0:lighthouse": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6745cbee909d2013670a4a55:6745cbee909d2013670a4a60:customs": {
+      "file": "pin-images/item-67499d0eeca8acb2d2061639-c0cb05d8.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6745cbee909d2013670a4a55:6745cbee909d2013670a4a63:reserve": {
+      "file": "pin-images/item-67499d0eeca8acb2d2061639-c0cb05d8.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6745cbee909d2013670a4a55:6745cbee909d2013670a4a6a:lighthouse": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6745cbee909d2013670a4a55:6745cbee909d2013670a4a6c:lighthouse": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Price_of_Independence",
+      "credit": "tarkov.dev"
+    },
+    "6745fdddd3346c216702e0bf:6745fe81eae30b9fb3bb6166:reserve": {
+      "file": "pin-images/item-67499b3eeca8acb2d2061636-79791008.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Simple_Side_Job",
+      "credit": "tarkov.dev"
+    },
+    "6745fdddd3346c216702e0bf:6745fe8d48cd7aeda7152b24:woods": {
+      "file": "pin-images/item-67499b3eeca8acb2d2061636-79791008.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Simple_Side_Job",
+      "credit": "tarkov.dev"
+    },
+    "674600a366e6a521aa05eb66:67460118d3498f1b35e0a025:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Route_Deviation",
+      "credit": "tarkov.dev"
+    },
+    "674600a366e6a521aa05eb66:6746011dfd1dc9d0f502e55d:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Route_Deviation",
+      "credit": "tarkov.dev"
+    },
+    "674600a366e6a521aa05eb66:674601247aa943781a1cf3fc:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Route_Deviation",
+      "credit": "tarkov.dev"
+    },
+    "674600a366e6a521aa05eb66:674601282043d1ef3c6b2eec:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Route_Deviation",
+      "credit": "tarkov.dev"
+    },
+    "674600a366e6a521aa05eb66:6746012a35218bb89951248e:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Route_Deviation",
+      "credit": "tarkov.dev"
+    },
+    "674600a366e6a521aa05eb66:6746012d871e69a9abb5873d:streets-of-tarkov": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Route_Deviation",
+      "credit": "tarkov.dev"
+    },
+    "674602307e3818d5bb069489:674602682cb1c1f5999f27aa:woods": {
+      "file": "pin-images/wiki-hindsight-banner-b1f00e93.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hindsight_20%2F20",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "674602307e3818d5bb069489:674da90a45aa075a44b4d687:woods": {
+      "file": "pin-images/item-648983d6b5a2df1c815a04ec-b34f2d20.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hindsight_20%2F20",
+      "credit": "tarkov.dev"
+    },
+    "674602307e3818d5bb069489:674da90f96d4f32d517cb770:woods": {
+      "file": "pin-images/item-648983d6b5a2df1c815a04ec-b34f2d20.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hindsight_20%2F20",
+      "credit": "tarkov.dev"
+    },
+    "674602307e3818d5bb069489:674da9141cc05673dc69e7e7:woods": {
+      "file": "pin-images/item-648983d6b5a2df1c815a04ec-b34f2d20.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hindsight_20%2F20",
+      "credit": "tarkov.dev"
+    },
+    "674605df60a98cad1b0ec799:6746061983996c4aa4765025:woods": {
+      "file": "pin-images/item-67499d2c69a58fceba104a43-7a5093b3.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Killer_Argument",
+      "credit": "tarkov.dev"
+    },
+    "6752f6d83038f7df520c83e8:6752f86d538945df8cc3fc3a:woods": {
+      "file": "pin-images/item-67499a9669a58fceba104a41-a1db94c1.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/A_Helping_Hand",
+      "credit": "tarkov.dev"
+    },
+    "675c03d1f7da9792a405549a:675c0444db2b69f48942f37c:customs": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "tarkov.dev"
+    },
+    "675c03d1f7da9792a405549a:6a574fe188bf38e4f6c954f6:customs": {
+      "file": "pin-images/wiki-warehouse17-448f4675.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c03d1f7da9792a405549a:6a574ff13e5804d879146872:customs": {
+      "file": "pin-images/wiki-boilerbuilding-196b6d00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c03d1f7da9792a405549a:6a574ff78f1b3fc8bdbb8755:customs": {
+      "file": "pin-images/wiki-boilerbuilding-196b6d00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c03d1f7da9792a405549a:6a574ffc261a237f28375818:customs": {
+      "file": "pin-images/wiki-boilerbuilding-196b6d00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c03d1f7da9792a405549a:6a575000eddb07c675a2567c:customs": {
+      "file": "pin-images/wiki-boilerbuilding-196b6d00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c03d1f7da9792a405549a:6a575004d14917ff71ab6aec:customs": {
+      "file": "pin-images/wiki-boilerbuilding-196b6d00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c03d1f7da9792a405549a:6a57500b923ac62ea96d47aa:customs": {
+      "file": "pin-images/wiki-boilerbuilding-196b6d00.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Abandoned_Cargo",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c047fa46173572a0bd878:675c04b3fc6b273a36ed294a:customs": {
+      "file": "pin-images/item-675f7acc4076a741a3061566-fd503869.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shipment_Tracking",
+      "credit": "tarkov.dev"
+    },
+    "675c04f4db8807b75d0f38e8:675c04f4db8807b75d0f38eb:customs": {
+      "file": "pin-images/item-675f7b168d28a25ec7007dbb-a8b32e23.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Closer_to_the_People",
+      "credit": "tarkov.dev"
+    },
+    "675c085d59b0575973005f52:675c14f54662a2fae349dbb9:customs": {
+      "file": "pin-images/item-588892092459774ac91d4b11-34ca94f4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Break_the_Deal",
+      "credit": "tarkov.dev"
+    },
+    "675c085d59b0575973005f52:675c152299549b5b62094f06:customs": {
+      "file": "pin-images/item-5888988e24597752fe43a6fa-332c7dac.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Break_the_Deal",
+      "credit": "tarkov.dev"
+    },
+    "675c085d59b0575973005f52:675c153ae96d38136d02f670:customs": {
+      "file": "pin-images/item-57ac965c24597706be5f975c-c057c23b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Break_the_Deal",
+      "credit": "tarkov.dev"
+    },
+    "675c085d59b0575973005f52:67604476b1ae3717835ccaed:customs": {
+      "file": "pin-images/item-65702566bfc87b3a3409324d-381744f0.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Break_the_Deal",
+      "credit": "tarkov.dev"
+    },
+    "675c1570526ff496850895d9:675c15916580a378dc0f012f:customs": {
+      "file": "pin-images/item-675f80d4fe1b59cf490d3527-d2e9e56c.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Passion_for_Ergonomics",
+      "credit": "tarkov.dev"
+    },
+    "675c15fbf7da9792a4059871:675c1c87caddcfa893af10e9:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provide_Viewership",
+      "credit": "tarkov.dev"
+    },
+    "675c15fbf7da9792a4059871:675c1c980fd114390c638b89:customs": {
+      "file": "pin-images/wiki-photo-hunt-banner-4a8eb397.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provide_Viewership",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c15fbf7da9792a4059871:676047054c9696a7d071bc08:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provide_Viewership",
+      "credit": "tarkov.dev"
+    },
+    "675c15fbf7da9792a4059871:6760470877d1b7790af5de11:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provide_Viewership",
+      "credit": "tarkov.dev"
+    },
+    "675c15fbf7da9792a4059871:6760470b7d65f702a6295820:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provide_Viewership",
+      "credit": "tarkov.dev"
+    },
+    "675c1cf4a757ddd00404f0a3:675c1cf4a757ddd00404f0a6:customs": {
+      "file": "pin-images/wiki-zb-1012-c5edfb7e.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Work_Smarter",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c1ec7a46173572a0bf20a:675c1f040a1128e59422a876:customs": {
+      "file": "pin-images/wiki-rite-of-passage-d719fa9d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rite_of_Passage",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c1ec7a46173572a0bf20a:675c1f17cf59d5433be7ae77:customs": {
+      "file": "pin-images/wiki-rite-of-passage-d719fa9d.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rite_of_Passage",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c3582f6ddc329a90f9c6d:675c37d2da4b531ba8daaadd:customs": {
+      "file": "pin-images/item-675f7f224076a741a3061568-fe4a5502.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Private_Club",
+      "credit": "tarkov.dev"
+    },
+    "67a09636b8725511260bc421:67a0a91f4681b4e43d13892b:ground-zero": {
+      "file": "pin-images/wiki-shady-contractor-banner-9931ec77.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shady_Contractor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a09636b8725511260bc421:67a0ab610345d81cb3cbb24c:ground-zero": {
+      "file": "pin-images/item-679b9a1a4e4ed4b3b40ae5c2-9265a734.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shady_Contractor",
+      "credit": "tarkov.dev"
+    },
+    "67a0964e972c11a3f507731b:67a0bc81fcbc1c559d09b58f:ground-zero": {
+      "file": "pin-images/wiki-needle-in-a-haystack-banner-58302bb4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Needle_in_a_Haystack",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a0964e972c11a3f507731b:67a0bc83182c4b0c71edd0ce:interchange": {
+      "file": "pin-images/wiki-needle-in-a-haystack-banner-58302bb4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Needle_in_a_Haystack",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a0964e972c11a3f507731b:67a0bc84f19d5b1120a55762:interchange": {
+      "file": "pin-images/wiki-needle-in-a-haystack-banner-58302bb4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Needle_in_a_Haystack",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a0964e972c11a3f507731b:67a0bc87c60a93d7a3f28b23:streets-of-tarkov": {
+      "file": "pin-images/wiki-needle-in-a-haystack-banner-58302bb4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Needle_in_a_Haystack",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a0964e972c11a3f507731b:67a0bc8848d9d2cbd274ffd9:shoreline": {
+      "file": "pin-images/wiki-needle-in-a-haystack-banner-58302bb4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Needle_in_a_Haystack",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a0964e972c11a3f507731b:67a0bc8ab12fe4b1baa60e4c:shoreline": {
+      "file": "pin-images/wiki-needle-in-a-haystack-banner-58302bb4.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Needle_in_a_Haystack",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a096577e86e067eb045733:67a0bf7103442ae640dba835:shoreline": {
+      "file": "pin-images/wiki-hidden-layer-banner-e69b3780.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hidden_Layer",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a096577e86e067eb045733:67dbdd4d6a2e4b8e002b647d:shoreline": {
+      "file": "pin-images/wiki-hidden-layer-banner-e69b3780.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hidden_Layer",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a09673972c11a3f507731d:67a0d92a6cf4a5745d0bc94f:ground-zero": {
+      "file": "pin-images/item-679b98e429acd1f2f60985a3-482c7da5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Tarkov_Butcher",
+      "credit": "tarkov.dev"
+    },
+    "67a09673972c11a3f507731d:6a57565d0c4e021f681b32f0:streets-of-tarkov": {
+      "file": "pin-images/item-679b98e429acd1f2f60985a3-482c7da5.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Tarkov_Butcher",
+      "credit": "tarkov.dev"
+    },
+    "67e993b1ac26bf29380a320b:67e993b1ac26bf29380a320e:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Surprise_Gift",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67e993b1ac26bf29380a320b:67e993b1ac26bf29380a3210:customs": {
+      "file": "pin-images/wiki-compromisinginformationlocation-95fba8b8.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Surprise_Gift",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6834145ebc1f443d7603c8a7:6834145ebc1f443d7603c8ab:customs": {
+      "file": "pin-images/wiki-easymoneypart1customsmap1-a0da1f42.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Easy_Money_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "68341c4babec72d95d0c1260:68341c4babec72d95d0c1263:ground-zero": {
+      "file": "pin-images/wiki-distraction1mapguide-e2e43bc7.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Create_a_Distraction_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6834233fecd5cf3a440d855b:6834233fecd5cf3a440d855f:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Against_the_Conscience_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6834233fecd5cf3a440d855b:6834233fecd5cf3a440d8561:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Against_the_Conscience_-_Part_1",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6834254f2f0e2a7eb90b62ef:6834254f2f0e2a7eb90b62f1:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Decisions%2C_Decisions",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "683425dd8f5b18d29a05d9d1:683425dd8f5b18d29a05d9d4:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Between_Two_Fires",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "683425dd8f5b18d29a05d9d1:683425dd8f5b18d29a05d9d6:customs": {
+      "file": "pin-images/wiki-compromisinginformationlocation-95fba8b8.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Between_Two_Fires",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "683427418f5b18d29a05d9e3:683427418f5b18d29a05d9e5:customs": {
+      "file": "pin-images/wiki-dormoverseerkeydoor-a0b3f3f9.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Surprise_Gift",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "683427418f5b18d29a05d9e3:683427418f5b18d29a05d9e7:customs": {
+      "file": "pin-images/wiki-compromisinginformationlocation-95fba8b8.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Surprise_Gift",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "684009026ceedc792c09b2a7:68406fd3b614b3db64e6097d:reserve": {
+      "file": "pin-images/item-683ed6aed885538c4102d8c8-d2c96d79.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "tarkov.dev"
+    },
+    "684009026ceedc792c09b2a7:684070a1a550c194cf2f833a:customs": {
+      "file": "pin-images/item-683ed6c2e4b1dd7ec4069dc8-41ad462d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "tarkov.dev"
+    },
+    "684009026ceedc792c09b2a7:6840711071516aad97bd9156:reserve": {
+      "file": "pin-images/wiki-hobby-club-banner-4c59377e.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "684009026ceedc792c09b2a7:6840714469caa738cc1225c3:customs": {
+      "file": "pin-images/wiki-hobby-club-banner-4c59377e.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "684009026ceedc792c09b2a7:685e95c44b14e68996ad6590:customs": {
+      "file": "pin-images/item-67d0576f29f580ebc10efd08-a2401a35.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "tarkov.dev"
+    },
+    "684009026ceedc792c09b2a7:685e95d28ba62d57a3235675:customs": {
+      "file": "pin-images/item-683ed6ccd9a096739b0c9228-8bec09d7.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "tarkov.dev"
+    },
+    "684009026ceedc792c09b2a7:685e95def338135da83ff978:customs": {
+      "file": "pin-images/item-683ed6aed885538c4102d8c8-d2c96d79.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "tarkov.dev"
+    },
+    "684009026ceedc792c09b2a7:685e95f0ac5f975749f6c1f3:customs": {
+      "file": "pin-images/item-683ed6c2e4b1dd7ec4069dc8-41ad462d.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "tarkov.dev"
+    },
+    "68400953506db3b4db0700e7:6841814c20c9a6c68800ab79:woods": {
+      "file": "pin-images/item-683ed6ccd9a096739b0c9228-8bec09d7.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fair_Price_-_Part_2",
+      "credit": "tarkov.dev"
+    },
+    "68400953506db3b4db0700e7:6841815b3d5e6b08d1f6e474:woods": {
+      "file": "pin-images/wiki-hobby-club-banner-4c59377e.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fair_Price_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "69c27158e350f01390049e77:69c2740bdbeade0b8e55eeea:woods": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Saving_Private_Roman",
+      "credit": "tarkov.dev"
+    },
+    "69c27158e350f01390049e77:69c2745137b8de0e367891c6:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Saving_Private_Roman",
+      "credit": "tarkov.dev"
+    },
+    "6a45208043b8d7604d00b8d5:6a45208043b8d7604d00b8d7:lighthouse": {
+      "file": "pin-images/wiki-thehuntsmanpathadministratormapbear-5df905ab.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Administrator",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6a45208043b8d7604d00b8d5:6a45208043b8d7604d00b8d9:lighthouse": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Administrator",
+      "credit": "tarkov.dev"
+    },
+    "6a5c1578f2689567c30eb0f3:6a667849c90044ddde3e7c26:woods": {
+      "file": "pin-images/wiki-spatour-b3132aa8.webp",
+      "kind": "quest-infobox",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hiking",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6a763f35ce9a947b4d0918b6:6a763f75f576e81b8e6b8f67:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scope_the_Clearing",
+      "credit": "tarkov.dev"
+    },
+    "6a763f35ce9a947b4d0918b6:6a763f7f1ededcaf200ca692:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scope_the_Clearing",
+      "credit": "tarkov.dev"
+    },
+    "6a763f35ce9a947b4d0918b6:6a763f8ad239ab959b01b406:lighthouse": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Scope_the_Clearing",
+      "credit": "tarkov.dev"
+    },
+    "6a764462e432ba0a190a7fe9:6a7644d7cd5859d2bae67b94:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ease_the_Move",
+      "credit": "tarkov.dev"
+    },
+    "6a764462e432ba0a190a7fe9:6a7644e7e4bd2d87892d3cfb:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ease_the_Move",
+      "credit": "tarkov.dev"
+    },
+    "6a764462e432ba0a190a7fe9:6a7644f49281c8eb4d773659:lighthouse": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Ease_the_Move",
+      "credit": "tarkov.dev"
+    },
+    "6a7ae35b2dbf91eb050af95a:6a7ae5f20bc48d094a928d3d:lighthouse": {
+      "file": "pin-images/item-637b60c3b7afa97bfc3d7001-301c4ae6.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Invasive_Therapy",
+      "credit": "tarkov.dev"
+    },
+    "6a7ae35b2dbf91eb050af95a:6a7ae5f45e291533cfe8bafa:lighthouse": {
+      "file": "pin-images/item-637b60c3b7afa97bfc3d7001-301c4ae6.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Invasive_Therapy",
+      "credit": "tarkov.dev"
+    },
+    "6a7ae35b2dbf91eb050af95a:6a7ae5f66e0065c75adca672:lighthouse": {
+      "file": "pin-images/item-637b60c3b7afa97bfc3d7001-301c4ae6.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Invasive_Therapy",
+      "credit": "tarkov.dev"
+    },
+    "6a7aef2360157cb5e3029a5f:6a7af0a1ab2c638179e73c4c:lighthouse": {
+      "file": "pin-images/item-6a898d53c891636d94044435-0c0b189a.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Stimulating_Demand",
+      "credit": "tarkov.dev"
+    },
+    "6a7b0df31ea00c9a980e2742:6a7b0e38c6bb6d4b1474bf8a:woods": {
+      "file": "pin-images/item-6a898f9486c2a3db7e01ab25-a3f548c7.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Sisyphus",
+      "credit": "tarkov.dev"
+    },
+    "6a7b0df31ea00c9a980e2742:6a7b0e6d485bcb39de7288de:reserve": {
+      "file": "pin-images/item-6a898f9486c2a3db7e01ab25-a3f548c7.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Sisyphus",
+      "credit": "tarkov.dev"
+    },
+    "6a7b0df31ea00c9a980e2742:6a7b0e8a60e1bf7f0ccd78cf:woods": {
+      "file": "pin-images/item-6a899014c891636d94044439-a2c34bd1.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Sisyphus",
+      "credit": "tarkov.dev"
+    },
+    "6a7b0df31ea00c9a980e2742:6a7b0ea2a83358328235f137:lighthouse": {
+      "file": "pin-images/item-6a899014c891636d94044439-a2c34bd1.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Sisyphus",
+      "credit": "tarkov.dev"
+    },
+    "6a880f5d9438980c42076efe:6a8811ef8bf6d40f4d233b16:customs": {
+      "file": "pin-images/item-5b4391a586f7745321235ab2-b2fad428.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_False_Call",
+      "credit": "tarkov.dev"
+    },
+    "6a880f5d9438980c42076efe:6a884c7b2b8b030e6ab462b8:customs": {
+      "file": "pin-images/item-624c0b3340357b5f566e8766-4db093be.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_False_Call",
+      "credit": "tarkov.dev"
+    },
+    "6a8814d20d25ca7b2908e13e:6a88159cbdede7eda07cc034:woods": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_Clip_Their_Wings",
+      "credit": "tarkov.dev"
+    },
+    "6a8814d20d25ca7b2908e13e:6a88198560482e63f34d17de:woods": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_Clip_Their_Wings",
+      "credit": "tarkov.dev"
+    },
+    "6a8814d20d25ca7b2908e13e:6a882f2172a90c8a1ce5a88c:customs": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_Clip_Their_Wings",
+      "credit": "tarkov.dev"
+    },
+    "6a8814d20d25ca7b2908e13e:6a885119e48c1d77ffbc248d:shoreline": {
+      "file": "pin-images/item-5ac78a9b86f7741cca0bbd8d-fa170256.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_Clip_Their_Wings",
+      "credit": "tarkov.dev"
+    },
+    "6a88255e8636c03a2d09ba37:6a882691ba99684bb7ee794f:reserve": {
+      "file": "pin-images/item-6389c8c5dbfd5e4b95197e6b-74efd31b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_The_Other_Side",
+      "credit": "tarkov.dev"
+    },
+    "6a88255e8636c03a2d09ba37:6a8826a6bf5264603897739a:streets-of-tarkov": {
+      "file": "pin-images/item-6389c8c5dbfd5e4b95197e6b-74efd31b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_The_Other_Side",
+      "credit": "tarkov.dev"
+    },
+    "6a88255e8636c03a2d09ba37:6a8826b7496918fb7c186c54:customs": {
+      "file": "pin-images/item-6389c8c5dbfd5e4b95197e6b-74efd31b.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_The_Other_Side",
+      "credit": "tarkov.dev"
+    },
+    "6afff81825e7cd0e1237ed7f:6afff81825e7cd0e1237ed80:customs": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_One_Walks_Away_from_This_Business",
+      "credit": "tarkov.dev"
+    },
+    "6afff81825e7cd0e1237ed7f:6afff81825e7cd0e1237ed82:shoreline": {
+      "file": "pin-images/item-5991b51486f77447b112d44f-25242ed4.webp",
+      "kind": "item",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_One_Walks_Away_from_This_Business",
+      "credit": "tarkov.dev"
+    },
+    "6afff81825e7cd0e1237ed7f:6afff81825e7cd0e1237ed89:shoreline": {
+      "file": "pin-images/wiki-shorelinelockedvillabackentrance-01e2f983.webp",
+      "kind": "location",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_One_Walks_Away_from_This_Business",
+      "credit": "Escape from Tarkov Wiki"
+    }
+  }
+}

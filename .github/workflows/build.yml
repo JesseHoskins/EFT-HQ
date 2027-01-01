@@ -44,6 +44,9 @@ jobs:
           if (Test-Path data/tarkov-meta.json) { Copy-Item data/tarkov-meta.json dist/data/ }
           # maps-meta.json is refreshed by scripts/fetch_maps.py; ship it if present
           if (Test-Path data/maps-meta.json) { Copy-Item data/maps-meta.json dist/data/ }
+          # pin_images.json + pin-images/ ship as static data alongside the app (never in /api/snapshot).
+          if (Test-Path data/pin_images.json) { Copy-Item data/pin_images.json dist/data/ }
+          if (Test-Path data/pin-images) { Copy-Item -Recurse -Force data/pin-images dist/data/pin-images }
       - name: Zip package
         shell: pwsh
         run: |

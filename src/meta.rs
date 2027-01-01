@@ -1404,6 +1404,23 @@ impl Meta {
 
 const EMBEDDED_MAPS_META: &[u8] = include_bytes!("../data/maps-meta.json");
 const EMBEDDED_SEASON_OVERRIDES: &[u8] = include_bytes!("../data/season_overrides.json");
+const EMBEDDED_PIN_IMAGES: &[u8] = include_bytes!("../data/pin_images.json");
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+pub struct PinImageEntry {
+    pub file: String,
+    pub kind: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub credit: String,
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+struct PinImagesFile {
+    #[serde(default)]
+    images: BTreeMap<String, PinImageEntry>,
+}
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct MapLabel {
@@ -1575,6 +1592,8 @@ pub struct MapsMeta {
     pub extract_classes: BTreeMap<String, ExtractClassMap>,
     #[serde(skip)]
     pub label_additions: BTreeMap<String, Vec<MapLabelAddition>>,
+    #[serde(skip)]
+    pub pin_images: BTreeMap<String, PinImageEntry>,
 }
 
 impl MapsMeta {
@@ -1602,6 +1621,44 @@ impl MapsMeta {
             self.extract_classes = curated.extract_classes;
             self.label_additions = curated.map_label_additions;
         }
+        let pin_img_bytes = data_dir
+            .and_then(|d| std::fs::read(d.join("pin_images.json")).ok())
+            .unwrap_or_else(|| EMBEDDED_PIN_IMAGES.to_vec());
+        if let Ok(pin_file) = serde_json::from_slice::<PinImagesFile>(&pin_img_bytes) {
+            self.pin_images = pin_file.images;
+        }
+    }
+
+    /// Look up the bundled image for a pin's `(quest_id, objective_id, map_id)`.
+    /// Checks the primary objective id first, then any merged objective on the pin.
+    /// Returns `None` if no curated image exists — never guesses or falls back.
+    fn pin_image_for<'a>(
+        &self,
+        map_id: &str,
+        quest_id: &str,
+        primary_obj_id: &str,
+        objective_ids: impl IntoIterator<Item = &'a str>,
+    ) -> Option<&PinImageEntry> {
+        if !primary_obj_id.is_empty() {
+            let key = format!("{quest_id}:{primary_obj_id}:{map_id}");
+            if let Some(entry) = self.pin_images.get(&key) {
+                if !entry.file.trim().is_empty() {
+                    return Some(entry);
+                }
+            }
+        }
+        for oid in objective_ids {
+            if oid.is_empty() || oid == primary_obj_id {
+                continue;
+            }
+            let key = format!("{quest_id}:{oid}:{map_id}");
+            if let Some(entry) = self.pin_images.get(&key) {
+                if !entry.file.trim().is_empty() {
+                    return Some(entry);
+                }
+            }
+        }
+        None
     }
 
     /// The curated class of one extract on one map, matched on
@@ -2118,7 +2175,7 @@ impl MapsMeta {
                     _ => "exact",
                 };
                 let group_key = format!("{}:{}", p.quest_id, legend_number);
-                pin_json.push(serde_json::json!({
+                let mut pin_val = serde_json::json!({
                     "legend_number": legend_number,
                     "group_key": group_key,
                     "zone_index": zidx + 1,
@@ -2138,7 +2195,28 @@ impl MapsMeta {
                     "objective_text": first_text,
                     "objectives": objs_json,
                     "multi_map": p.multi_map,
-                }));
+                });
+                if let Some(img) = self.pin_image_for(
+                    &map.id,
+                    &p.quest_id,
+                    first_id,
+                    p.objectives.iter().map(|o| o.id.as_str()),
+                ) {
+                    let fname = img.file.rsplit('/').next().unwrap_or(&img.file);
+                    if let Some(obj) = pin_val.as_object_mut() {
+                        obj.insert(
+                            "image".to_string(),
+                            serde_json::json!({
+                                "file": img.file,
+                                "path": format!("/pin-images/{fname}"),
+                                "kind": img.kind,
+                                "source_url": img.source_url,
+                                "credit": img.credit,
+                            }),
+                        );
+                    }
+                }
+                pin_json.push(pin_val);
             }
         }
 
@@ -3677,5 +3755,113 @@ mod tests {
                 Some("maps-meta" | "season_overrides")
             ));
         }
+    }
+
+    #[test]
+    fn pin_images_are_additive_disk_first_and_exist_on_disk() {
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        let maps = MapsMeta::load(&data_dir);
+        let mut baseline = maps.clone();
+        baseline.pin_images.clear();
+
+        // Build an all-tasks-active snapshot across all 9 maps.
+        let mut seen = std::collections::HashSet::new();
+        let mut quests = Vec::new();
+        for m in maps.maps.values() {
+            for (qid, t) in &m.tasks {
+                if seen.insert(qid.clone()) {
+                    quests.push(serde_json::json!({
+                        "id": qid,
+                        "key": qid,
+                        "name": t.name,
+                        "trader": t.trader.clone().unwrap_or_default(),
+                        "state": "active",
+                        "map": m.name,
+                        "maps": [m.name],
+                        "leverage": 1.0,
+                        "objectives": [],
+                    }));
+                }
+            }
+        }
+        let snap = serde_json::json!({ "v": 1, "quests": quests });
+        assert_eq!(maps.maps.len(), 9);
+
+        let mut total_pins = 0usize;
+        let mut total_with_image = 0usize;
+        for map_id in maps.maps.keys() {
+            let v_with = maps.build_map_view(map_id, &snap).unwrap();
+            let v_base = baseline.build_map_view(map_id, &snap).unwrap();
+            let pins_with = v_with["pins"].as_array().unwrap();
+            let pins_base = v_base["pins"].as_array().unwrap();
+            assert_eq!(pins_with.len(), pins_base.len(), "map {map_id} pin count changed");
+            for (pw, pb) in pins_with.iter().zip(pins_base.iter()) {
+                total_pins += 1;
+                let mut stripped = pw.clone();
+                if let Some(obj) = stripped.as_object_mut() {
+                    if let Some(img) = obj.remove("image") {
+                        total_with_image += 1;
+                        let rel = img["file"].as_str().unwrap();
+                        let path = img["path"].as_str().unwrap();
+                        assert!(path.starts_with("/pin-images/"), "bad path: {path}");
+                        assert!(data_dir.join(rel).is_file(), "missing image file: {rel}");
+                        let credit = img["credit"].as_str().unwrap();
+                        assert!(
+                            matches!(credit, "Escape from Tarkov Wiki" | "tarkov.dev"),
+                            "unexpected credit: {credit}"
+                        );
+                        let kind = img["kind"].as_str().unwrap();
+                        assert!(
+                            matches!(kind, "item" | "location" | "quest-infobox"),
+                            "unexpected kind: {kind}"
+                        );
+                    }
+                }
+                assert_eq!(&stripped, pb, "non-additive pin change on map {map_id}");
+            }
+        }
+        assert!(total_pins > 500, "expected full pin set, got {total_pins}");
+        assert!(total_with_image > 500, "expected matched images, got {total_with_image}");
+
+        // Disk-first curation override takes effect without rebuild.
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "eft-hq-pin-img-ov-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let first_key = maps.pin_images.keys().next().unwrap().clone();
+        let map_id = first_key.split(':').nth(2).unwrap().to_string();
+        let custom_manifest = serde_json::json!({
+            "version": 1,
+            "images": {
+                first_key: {
+                    "file": "pin-images/custom-swap.webp",
+                    "kind": "location",
+                    "source_url": "https://escapefromtarkov.fandom.com/wiki/Swap",
+                    "credit": "Escape from Tarkov Wiki"
+                }
+            }
+        });
+        std::fs::write(
+            tmp_dir.join("pin_images.json"),
+            serde_json::to_vec(&custom_manifest).unwrap(),
+        )
+        .unwrap();
+        let overridden = MapsMeta::load(&tmp_dir);
+        assert_eq!(overridden.pin_images.len(), 1);
+        let ov_view = overridden.build_map_view(&map_id, &snap).unwrap();
+        let found = ov_view["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p.get("image").is_some())
+            .expect("overridden pin should carry custom image");
+        assert_eq!(found["image"]["path"], "/pin-images/custom-swap.webp");
+        assert_eq!(found["image"]["credit"], "Escape from Tarkov Wiki");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

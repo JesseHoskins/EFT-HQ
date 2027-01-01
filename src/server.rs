@@ -113,6 +113,55 @@ fn binary_response(status: u16, ct: &str, body: &[u8]) -> Response<std::io::Curs
         .with_status_code(status)
 }
 
+fn pin_image_content_type(filename: &str) -> Option<&'static str> {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else if lower.ends_with(".gif") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+fn is_safe_pin_image_name(filename: &str) -> bool {
+    !filename.is_empty()
+        && filename.len() <= 128
+        && !filename.contains("..")
+        && !filename.contains('/')
+        && !filename.contains('\\')
+        && filename
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn serve_pin_image(data_dir: &Path, req_path: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let Some(filename) = req_path.strip_prefix("/pin-images/") else {
+        return json_response(404, &json!({ "error": "not found" }));
+    };
+    if !is_safe_pin_image_name(filename) {
+        return json_response(404, &json!({ "error": "not found" }));
+    }
+    let Some(ct) = pin_image_content_type(filename) else {
+        return json_response(404, &json!({ "error": "not found" }));
+    };
+    let path = data_dir.join("pin-images").join(filename);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let cache = Header::from_bytes(&b"Cache-Control"[..], &b"no-cache"[..]).unwrap();
+            Response::from_data(bytes)
+                .with_header(header(ct))
+                .with_header(cache)
+                .with_status_code(200)
+        }
+        Err(_) => json_response(404, &json!({ "error": "not found" })),
+    }
+}
+
 fn header(ct: &str) -> Header {
     Header::from_bytes(&b"Content-Type"[..], ct.as_bytes()).unwrap()
 }
@@ -1479,6 +1528,9 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                 },
             },
             (Method::Get, "/favicon.ico") => text_response(404, "text/plain", ""),
+            (Method::Get, p) if p.starts_with("/pin-images/") => {
+                serve_pin_image(&cfg.data_dir, p)
+            }
             (Method::Get, p) if p.starts_with("/assets/") => match embedded_asset(p) {
                 Some((ct, bytes)) => binary_response(200, ct, bytes),
                 None => json_response(404, &json!({ "error": "not found" })),
@@ -1810,6 +1862,49 @@ mod tests {
         let s3 = state::load_snapshot(&data_dir);
         assert!(s3.get("fresh_sentinel").is_none());
         assert_eq!(s3.get("build_version").and_then(|v| v.as_str()), Some("2222222"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serve_pin_image_serves_valid_and_rejects_traversal() {
+        let cfg_path = temp_config_path("pin-img-srv");
+        let dir = cfg_path.parent().unwrap().to_path_buf();
+        let img_dir = dir.join("data").join("pin-images");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let sample = b"RIFF\x04\x00\x00\x00WEBP";
+        std::fs::write(img_dir.join("ok-test_1.webp"), sample).unwrap();
+
+        let data_dir = dir.join("data");
+        let ok_resp = serve_pin_image(&data_dir, "/pin-images/ok-test_1.webp");
+        assert_eq!(ok_resp.status_code().0, 200);
+        let mut ct = String::new();
+        let mut cc = String::new();
+        for h in ok_resp.headers() {
+            if h.field.equiv("Content-Type") {
+                ct = h.value.as_str().to_string();
+            } else if h.field.equiv("Cache-Control") {
+                cc = h.value.as_str().to_string();
+            }
+        }
+        assert_eq!(ct, "image/webp");
+        assert_eq!(cc, "no-cache");
+
+        for bad in [
+            "/pin-images/../manual.json",
+            "/pin-images/..%2fmanual.json",
+            "/pin-images/sub/ok-test_1.webp",
+            "/pin-images/bad\\ok-test_1.webp",
+            "/pin-images/missing.webp",
+            "/pin-images/script.html",
+            "/pin-images/",
+        ] {
+            assert_eq!(
+                serve_pin_image(&data_dir, bad).status_code().0,
+                404,
+                "expected 404 for {bad}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
