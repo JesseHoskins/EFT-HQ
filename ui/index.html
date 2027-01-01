@@ -45,28 +45,18 @@
   </header>
 
   <div id="err-bar" class="err-bar hidden" role="alert"></div>
-  <section id="rep-toggle-bar" class="rep-bar hidden" aria-label="Trader rep priority"></section>
   <section id="watch-for-global" class="watch-strip hidden" aria-label="Global Watch For"></section>
 
   <main class="main">
     <section id="view-dispatch" class="view on">
       <div id="dispatch-logs-banner" class="logs-banner hidden" role="status" aria-live="polite"></div>
-      <section id="pre-raid-strip" class="pre-raid-strip hidden" aria-label="Turn in before raid"></section>
-      <div class="dispatch-grid">
-        <aside class="rail-col" aria-label="Ranked maps and player status">
-          <div class="panel rail-panel">
-            <div class="rail-head">
-              <span>Maps</span>
-              <span class="rail-head-sub">Ready · Unlocks</span>
-            </div>
-            <div id="map-list" class="map-list"></div>
-          </div>
-        </aside>
-
-        <section class="stage-col" aria-label="Raid brief">
-          <div id="dispatch-pulse" class="dispatch-pulse" aria-label="Account pulse"></div>
-          <div id="raid-brief" class="raid-brief"></div>
+      <div id="dispatch-map-strip" class="dispatch-map-strip" aria-label="Ranked maps"></div>
+      <div id="dispatch-toolbar" class="dispatch-toolbar" aria-label="Dispatch controls"></div>
+      <div class="dispatch-split">
+        <section id="dispatch-list-col" class="dispatch-list-col" aria-label="Map quests">
+          <div id="raid-brief" class="dispatch-quest-list"></div>
         </section>
+        <aside id="dispatch-rail-col" class="dispatch-rail-col" aria-label="Raid summary"></aside>
       </div>
     </section>
 

@@ -122,7 +122,13 @@ let S = null;
 let activeView = "dispatch";
 let selectedMap = null;
 let lens = "all";
-let bgOpen = false;
+let dispatchLens = "priority"; // priority | zone | action | prep (NEW, separate from milestone `lens`)
+let weightsOpen = false;
+let dispatchClusterFilter = null;
+let bgOpen = true;
+const expandedDispatchKeys = new Set();
+const dispatchMapLoadingIds = new Set();
+const dispatchMapMissingIds = new Set();
 let unidOpen = false;
 let unidHasAutoOpened = false;
 let dailiesOpen = false;
@@ -1205,6 +1211,8 @@ async function load(url = "/api/snapshot", opts) {
     } else {
       mapsListLoaded = false;
       mapDataCache.clear();
+      dispatchMapMissingIds.clear();
+      if (activeView === "dispatch") renderDispatch();
     }
     syncCapturePolling();
   } catch (err) {
@@ -1560,11 +1568,16 @@ function syncStickyOffsets() {
   const root = document.documentElement;
   const topbar = document.querySelector("header.topbar");
   const watch = $("#watch-for-global");
-  const topH = topbar ? Math.round(topbar.getBoundingClientRect().height) : 47;
+  const strip = $("#dispatch-map-strip");
+  const toolbar = $("#dispatch-toolbar");
+  const topH = topbar ? Math.round(topbar.getBoundingClientRect().height) : 40;
   const watchVisible = watch && !watch.classList.contains("hidden");
   const watchH = watchVisible ? Math.round(watch.getBoundingClientRect().height) : 0;
+  const stripH = strip && activeView === "dispatch" ? Math.round(strip.getBoundingClientRect().height) : 0;
+  const toolbarH = toolbar && activeView === "dispatch" ? Math.round(toolbar.getBoundingClientRect().height) : 0;
   root.style.setProperty("--topbar-h", `${topH}px`);
   root.style.setProperty("--watch-h", `${watchH}px`);
+  root.style.setProperty("--dispatch-chrome-h", `${topH + stripH + toolbarH || 126}px`);
 }
 
 function render() {
@@ -1592,132 +1605,20 @@ function render() {
 function renderRepToggleBar() {
   const el = $("#rep-toggle-bar");
   if (!el) return;
-  // v2.19 scoped the NEED REP bar to Dispatch + Tasks; v2.20A corrects
-  // that to Dispatch ONLY — it re-ranks rep quests there, and on every
-  // other tab (Tasks is now a neutral ledger) it was decoration eating
-  // vertical space.
-  if (activeView !== "dispatch") {
-    el.classList.add("hidden");
-    el.innerHTML = "";
-    return;
-  }
-  const toggles = Array.isArray(S?.rep_toggles) ? S.rep_toggles : [];
-  if (!toggles.length) {
-    el.classList.add("hidden");
-    el.innerHTML = "";
-    return;
-  }
-  el.classList.remove("hidden");
-  el.innerHTML = `<div class="rep-bar-inner">
-    <span class="rep-bar-label">Need Rep</span>
-    <div class="rep-bar-items">${toggles.map((t) => {
-      const trader = String(t.trader || "");
-      const isOn = !!t.need_rep;
-      const isAuto = !!t.auto_default;
-      const hasOverride = t.override !== null && t.override !== undefined;
-      const isJaeger = trader === "Jaeger";
-      const hasV2 = t.has_trader_state === true;
-      const llParts = [];
-      if (hasV2) {
-        if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
-        if (t.binding_gap === "rep" && t.rep_gap != null && Number.isFinite(Number(t.rep_gap)) && Number(t.rep_gap) > 0) {
-          llParts.push(`${Number(t.rep_gap).toFixed(2)} rep to go`);
-        } else if (t.binding_gap === "level" && t.next_level != null) {
-          llParts.push(`LVL ${t.next_level}`);
-        } else if (t.binding_gap === "met") {
-          llParts.push("met");
-        } else if (t.next_level != null) {
-          llParts.push(`L${t.next_level}`);
-        }
-      } else {
-        if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
-        if (t.next_level != null) llParts.push(`L${t.next_level}`);
-      }
-      const hint = llParts.join(" · ");
-      const tipParts = [
-        `${trader}: ${isOn ? "Need Rep ON" : "Need Rep OFF"}`,
-      ];
-      if (hasV2) {
-        if (t.next_level != null) {
-          const lvlGap = Number(t.level_gap);
-          const lvlNote = Number.isFinite(lvlGap)
-            ? (lvlGap <= 0 ? "met" : `${lvlGap} lvl to go`)
-            : "";
-          tipParts.push(`LVL ${t.next_level}${lvlNote ? ` (${lvlNote})` : ""}`);
-        }
-        if (t.next_rep != null) {
-          const curRepStr = t.current_rep != null && Number.isFinite(Number(t.current_rep))
-            ? Number(t.current_rep).toFixed(2)
-            : "?";
-          const nextRepStr = Number(t.next_rep).toFixed(2);
-          const repGap = t.rep_gap != null ? Number(t.rep_gap) : NaN;
-          const repNote = Number.isFinite(repGap)
-            ? (repGap <= 0 ? "met" : `${repGap.toFixed(2)} rep to go`)
-            : "";
-          tipParts.push(`Rep ${curRepStr}/${nextRepStr}${repNote ? ` (${repNote})` : ""}`);
-        }
-        const reasonMap = {
-          jaeger: "Always ON by default (Jaeger)",
-          level: "Auto ON (level within 3)",
-          rep: "Auto ON (rep gap <= 0.50)",
-          "level+rep": "Auto ON (level within 3, rep gap <= 0.50)",
-          fallback: isAuto ? "Auto ON (fallback)" : "Auto OFF (fallback)",
-        };
-        tipParts.push(reasonMap[t.auto_reason] || (isAuto ? "Auto ON" : "Auto OFF"));
-      } else {
-        tipParts.push(isJaeger ? "Always ON by default (Jaeger)" : isAuto ? "Auto ON (within 3 levels)" : "Auto OFF");
-      }
-      if (hasOverride) tipParts.push("Manual override (Shift+click or ↺ to reset)");
-      const cls = [
-        "rep-chip",
-        isOn ? "on" : "",
-        isAuto ? "is-auto" : "",
-        isJaeger ? "is-jaeger" : "",
-        hasOverride ? "is-override" : "",
-      ].filter(Boolean).join(" ");
-      const disabled = pendingRepTraders.has(trader) ? "disabled" : "";
-      const resetHtml = hasOverride
-        ? `<button type="button" class="rep-reset" data-rep-reset="${esc(trader)}" title="Reset to auto" aria-label="Reset ${esc(trader)} to auto" ${disabled}>↺</button>`
-        : "";
-      const modeTag = hasOverride ? "manual" : "auto";
-      return `<span class="${cls}">
-        <button type="button" class="rep-toggle-btn" data-rep-trader="${esc(trader)}" aria-pressed="${isOn ? "true" : "false"}" title="${esc(tipParts.join(" — "))}" ${disabled}>
-          ${isOn ? `<span class="rep-check" aria-hidden="true">✓</span>` : ""}
-          ${renderTraderDot(trader)}
-          <span class="rep-trader-name">${esc(trader)}</span>
-          ${hint ? `<span class="rep-ll num">${esc(hint)}</span>` : ""}
-          <span class="rep-mode-tag">${modeTag}</span>
-        </button>
-        ${resetHtml}
-      </span>`;
-    }).join("")}</div>
-  </div>
-  <p class="rep-bar-explainer">Need Rep: traders you're still pushing to their next loyalty level. Their rep quests rank higher. Click when a trader's rep is already banked.</p>`;
-
-  el.querySelectorAll("[data-rep-trader]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      const trader = btn.dataset.repTrader;
-      if (e.shiftKey) {
-        patchNeedRep(trader, null);
-        return;
-      }
-      const entry = (S?.rep_toggles || []).find((x) => x.trader === trader);
-      const nextVal = entry ? !entry.need_rep : true;
-      patchNeedRep(trader, nextVal);
-    });
-  });
-
-  el.querySelectorAll("[data-rep-reset]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      patchNeedRep(btn.dataset.repReset, null);
-    });
-  });
+  // Phase 3: NEED REP moved into the Weights popover in Dispatch's toolbar.
+  el.classList.add("hidden");
+  el.innerHTML = "";
 }
 
 function renderPreRaidStrip() {
   const el = $("#pre-raid-strip");
   if (!el) return;
+  // Phase 3 / DESIGN.md: turn-in is removed as a UI element everywhere on Dispatch.
+  if (activeView === "dispatch") {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
   const turnIns = (S?.quests || []).filter((q) => isReadyToTurnIn(q));
   if (!turnIns.length) {
     el.classList.add("hidden");
@@ -3825,122 +3726,768 @@ function renderStashRow(q, opts = {}) {
 }
 
 function renderStashBrief() {
-  const { turnins, stash, undoc, total } = stashSlateQuests();
-  const headHtml = `<div class="panel stage-head stage-head-neutral">
-    <div class="stage-head-content">
-      <div class="stage-title">
-        <h1>Stash / Menu</h1>
-      </div>
-      <div class="stage-stats">
-        <span><span class="num">${total}</span> ${total === 1 ? "action" : "actions"} · no raid needed</span>
-        ${turnins.length ? `<span class="alert"><span class="num">${turnins.length}</span> ready to hand in</span>` : ""}
-        ${undoc.length ? `<span class="muted"><span class="num">${undoc.length}</span> undocumented</span>` : ""}
-      </div>
-    </div>
-  </div>`;
+  // Phase 3 / DESIGN.md: turn-in is removed as a UI element everywhere on Dispatch.
+  // Show only non-turn-in stash actions and undocumented quests here.
+  const all = (S?.quests || []).filter((q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && !isBlockedQuest(q) && !isReadyToTurnIn(q));
+  const stash = all.filter((q) => questClass(q) === "stash").sort(compareOpportunistic);
+  const undoc = all.filter((q) => questClass(q) === "undocumented").sort(compareOpportunistic);
+  const total = stash.length + undoc.length;
   const section = (label, rows, opts) => rows.length
-    ? `<div class="panel band">
-        <div class="band-head"><span>${esc(label)} (<span class="num">${rows.length}</span>)</span></div>
-        <div class="stash-list">${rows.map((q) => renderStashRow(q, opts)).join("")}</div>
+    ? `<div class="d-group">
+        <div class="d-group-head"><span>${esc(label)}</span><span class="d-group-count num">${rows.length}</span></div>
+        <div class="d-flat-list">${rows.map((q) => renderDispatchQuestRow(q, { ...opts, isStash: true })).join("")}</div>
       </div>`
     : "";
   const body = total
-    ? `${section("Turn-ins ready", turnins, { turnin: true })}${section("Stash actions", stash, {})}${section("Undocumented", undoc, { undoc: true })}`
-    : `<div class="panel empty-msg">Nothing waiting on the stash or menus right now.</div>`;
-  return `${headHtml}${body}${renderUnidentifiedSection("dispatch")}`;
+    ? `${section("Stash actions", stash, {})}${section("Undocumented", undoc, { undoc: true })}`
+    : `<div class="d-empty">Nothing waiting on the stash or menus right now.</div>`;
+  return `${body}${renderUnidentifiedSection("dispatch")}`;
+}
+
+function canonicalMapNameClient(m) {
+  const t = String(m || "").trim();
+  if (t === "Night Factory") return "Factory";
+  if (t === "Ground Zero 21+") return "Ground Zero";
+  return t;
+}
+
+function dispatchMapIdForName(mapName) {
+  const canon = canonicalMapNameClient(mapName);
+  const list = Array.isArray(mapsList?.maps) ? mapsList.maps : [];
+  const found = list.find((m) => canonicalMapNameClient(m?.name || "") === canon);
+  return found?.id ? String(found.id) : slugify(canon);
+}
+
+function dispatchMapDataForName(mapName) {
+  if (!mapName || mapName === STASH_SLATE) return null;
+  const mapId = dispatchMapIdForName(mapName);
+  return mapDataCache.get(mapId) || null;
+}
+
+async function ensureDispatchMapData(mapName) {
+  if (!mapName || mapName === STASH_SLATE) return;
+  const mapId = dispatchMapIdForName(mapName);
+  if (!mapId || mapDataCache.has(mapId) || dispatchMapLoadingIds.has(mapId) || dispatchMapMissingIds.has(mapId)) {
+    return;
+  }
+  dispatchMapLoadingIds.add(mapId);
+  try {
+    const r = await fetch(`/api/map?id=${encodeURIComponent(mapId)}`);
+    if (!r.ok) {
+      dispatchMapMissingIds.add(mapId);
+      return;
+    }
+    const data = await r.json();
+    mapDataCache.set(mapId, data);
+    if (activeView === "dispatch" && selectedMap === mapName) {
+      const sy = window.scrollY;
+      renderDispatch();
+      if (window.scrollY !== sy) window.scrollTo(0, sy);
+    }
+  } catch {
+    dispatchMapMissingIds.add(mapId);
+  } finally {
+    dispatchMapLoadingIds.delete(mapId);
+  }
+}
+
+function stepsForQuestOnMap(q, mapName, mapData) {
+  const active = canonicalMapNameClient(mapName);
+  const qid = q?.id ? String(q.id) : "";
+  const serverSteps = qid && mapData?.quest_steps && Array.isArray(mapData.quest_steps[qid])
+    ? mapData.quest_steps[qid]
+    : null;
+  if (serverSteps && serverSteps.length) return serverSteps;
+  const raw = Array.isArray(q?.steps) ? q.steps : [];
+  if (!raw.length) return [];
+  if (!active) return raw;
+  return raw.map((s) => {
+    const maps = Array.isArray(s?.maps)
+      ? [...new Set(s.maps.map(canonicalMapNameClient).filter(Boolean))]
+      : [];
+    const offMap = maps.length > 0 && !maps.includes(active);
+    return {
+      ...s,
+      maps,
+      off_map: offMap,
+      map_tag: offMap ? maps.join(", ") : null,
+    };
+  });
+}
+
+function collapsedObjectivesForQuest(q) {
+  if (Array.isArray(q?.collapsed_objectives) && q.collapsed_objectives.length) {
+    return q.collapsed_objectives;
+  }
+  const fallback = (Array.isArray(q?.milestones) && q.milestones.length) ? q.milestones : (q?.objectives || []);
+  return fallback.map((text) => ({
+    verb: "",
+    text: String(text || ""),
+    count: 1,
+    optional: false,
+    maps: [],
+  })).filter((o) => o.text);
+}
+
+function grabEntriesForQuest(q) {
+  const b = q?.bring && typeof q.bring === "object" ? q.bring : null;
+  if (b && Array.isArray(b.grab)) {
+    return b.grab.filter((g) => g && (g.name || g.item || g.label));
+  }
+  // Legacy fallback if snapshot predates Phase 2 bring.grab
+  const out = [];
+  if (b) {
+    for (const qi of b.quest_items || []) {
+      const name = String(qi?.name || qi?.item || "").trim();
+      if (name) out.push({ bucket: "quest_item", name, count: Number(qi?.count) > 0 ? Number(qi.count) : 1, label: `Grab: ${name}` });
+    }
+    for (const fi of b.fir_items || []) {
+      const name = String(fi?.name || fi?.item || "").trim();
+      if (name) out.push({ bucket: "fir", name, count: Number(fi?.count) > 0 ? Number(fi.count) : 1, label: `Grab: ${name}` });
+    }
+  }
+  return out;
+}
+
+function packEntriesForQuest(q) {
+  const b = q?.bring && typeof q.bring === "object" ? q.bring : null;
+  if (b && Array.isArray(b.pack)) {
+    return b.pack.filter((p) => p && (p.name || p.item));
+  }
+  const out = [];
+  if (b) {
+    for (const k of b.keys || []) out.push({ bucket: "key", name: k?.name || k?.item, count: 1, icon: k?.icon });
+    for (const m of b.markers || []) out.push({ bucket: "marker", name: m?.name || m?.item, count: Number(m?.count) > 0 ? Number(m.count) : 1, icon: m?.icon });
+    for (const it of b.items || []) out.push({ bucket: "item", name: it?.name || it?.item, count: Number(it?.count) > 0 ? Number(it.count) : 1, icon: it?.icon });
+    for (const kt of b.kit || []) out.push({ bucket: "kit", name: kt?.name || kt?.item, count: 1, icon: kt?.icon });
+  }
+  return out;
+}
+
+function sourcedClustersForMap(mapData, pool) {
+  const raw = Array.isArray(mapData?.clusters) ? mapData.clusters : [];
+  if (!raw.length) return [];
+  const poolById = new Map();
+  for (const q of pool || []) {
+    if (q.id) poolById.set(String(q.id), q);
+    if (q.key) poolById.set(String(q.key), q);
+  }
+  const out = [];
+  for (const cl of raw) {
+    const name = typeof cl?.name === "string" ? cl.name.trim() : "";
+    // Real sourced POI names only — never invent or emit "N quests here".
+    if (!name || /\bquests?\s+here\b/i.test(name)) continue;
+    const rawIds = Array.isArray(cl?.quest_ids) ? cl.quest_ids.map(String) : [];
+    const matched = [];
+    const seen = new Set();
+    for (const id of rawIds) {
+      const q = poolById.get(id);
+      if (q && !seen.has(q.key)) {
+        seen.add(q.key);
+        matched.push(q);
+      }
+    }
+    if (pool && pool.length && !matched.length) continue;
+    const maxLev = matched.length
+      ? matched.reduce((mx, q) => Math.max(mx, Number(q.leverage) || 0), 0)
+      : (Number(cl?.max_leverage) || 0);
+    out.push({
+      id: String(cl?.id || name),
+      name,
+      label_source: cl?.label_source || null,
+      quest_ids: rawIds,
+      matchedQuests: matched,
+      quest_count: matched.length || Number(cl?.quest_count || 0),
+      max_leverage: maxLev,
+    });
+  }
+  out.sort((a, b) => (b.max_leverage - a.max_leverage) || (b.quest_count - a.quest_count) || a.name.localeCompare(b.name));
+  return out;
+}
+
+function dispatchActionGroupLabel(q) {
+  const collapsed = collapsedObjectivesForQuest(q);
+  const verb = String(collapsed[0]?.verb || "").toLowerCase();
+  if (verb === "mark" || verb === "plant" || verb === "place" || verb === "install") return { key: "mark", label: "Mark / Plant", order: 1 };
+  if (verb === "visit" || verb === "locate" || verb === "find") return { key: "visit", label: "Locate / Visit", order: 2 };
+  if (verb === "pickup" || verb === "grab" || verb === "collect" || verb === "obtain") return { key: "grab", label: "Pick up / Grab", order: 3 };
+  if (verb === "shoot" || verb === "eliminate" || verb === "kill") return { key: "shoot", label: "Eliminate", order: 4 };
+  if (verb === "extract" || verb === "transit" || verb === "survive") return { key: "extract", label: "Extract / Transit", order: 5 };
+  if (verb === "use" || verb === "build") return { key: "use", label: "Use / Build", order: 6 };
+  const txt = String(collapsed[0]?.text || (q.objectives && q.objectives[0]) || "").toLowerCase();
+  if (/\b(mark|plant|place|stash|install|beacon|jammer|camera)\b/.test(txt)) return { key: "mark", label: "Mark / Plant", order: 1 };
+  if (/\b(locate|visit|inspect|reach|discover)\b/.test(txt)) return { key: "visit", label: "Locate / Visit", order: 2 };
+  if (/\b(pick\s?up|obtain|retrieve|collect|find in raid)\b/.test(txt)) return { key: "grab", label: "Pick up / Grab", order: 3 };
+  if (/\b(eliminate|kill|shoot|neutralize|headshot)\b/.test(txt)) return { key: "shoot", label: "Eliminate", order: 4 };
+  if (/\b(extract|transit|survive)\b/.test(txt)) return { key: "extract", label: "Extract / Transit", order: 5 };
+  return { key: "other", label: "Other objectives", order: 7 };
+}
+
+function dispatchPrepGroupLabel(q) {
+  const pack = packEntriesForQuest(q);
+  const hasKey = pack.some((p) => p.bucket === "key") || (Array.isArray(q.keys) && q.keys.length > 0);
+  const hasMarker = pack.some((p) => p.bucket === "marker" || p.bucket === "item");
+  const hasKit = pack.some((p) => p.bucket === "kit");
+  if (hasKey) return { key: "key", label: "Key required", order: 1, tone: "crimson" };
+  if (hasMarker) return { key: "gear", label: "Bring markers / gear", order: 2, tone: "crimson" };
+  if (hasKit) return { key: "kit", label: "Kit required", order: 3, tone: "amber" };
+  if (questRequiresNight(q)) return { key: "night", label: "Night only", order: 4, tone: "muted" };
+  return { key: "none", label: "No gear needed", order: 5, tone: "emerald" };
+}
+
+function groupDispatchQuests(allPool, mapName, mapData) {
+  if (dispatchLens === "zone") {
+    const clusters = sourcedClustersForMap(mapData, allPool);
+    if (!clusters.length) {
+      const loading = dispatchMapLoadingIds.has(dispatchMapIdForName(mapName));
+      return [{
+        key: "unzoned",
+        label: loading ? "Loading zone clusters…" : "All quests (no POI clusters for this map)",
+        quests: [...allPool].sort(compareLeverage),
+        meta: "",
+      }];
+    }
+    const assigned = new Set();
+    const groups = [];
+    for (const cl of clusters) {
+      const qs = cl.matchedQuests.filter((q) => !assigned.has(q.key)).sort(compareLeverage);
+      if (!qs.length) continue;
+      for (const q of qs) assigned.add(q.key);
+      groups.push({
+        key: `cluster:${cl.id}`,
+        clusterId: cl.id,
+        label: cl.name,
+        meta: `LEV ${cl.max_leverage.toFixed(1)}`,
+        quests: qs,
+      });
+    }
+    const rest = allPool.filter((q) => !assigned.has(q.key)).sort(compareLeverage);
+    if (rest.length) {
+      groups.push({
+        key: "unzoned",
+        label: "Unzoned / map-wide",
+        meta: "",
+        quests: rest,
+      });
+    }
+    return groups;
+  }
+  if (dispatchLens === "action") {
+    const buckets = new Map();
+    for (const q of allPool) {
+      const g = dispatchActionGroupLabel(q);
+      if (!buckets.has(g.key)) buckets.set(g.key, { ...g, quests: [] });
+      buckets.get(g.key).quests.push(q);
+    }
+    return [...buckets.values()]
+      .sort((a, b) => a.order - b.order)
+      .map((g) => ({ key: `action:${g.key}`, label: g.label, meta: "", quests: g.quests.sort(compareLeverage) }));
+  }
+  if (dispatchLens === "prep") {
+    const buckets = new Map();
+    for (const q of allPool) {
+      const g = dispatchPrepGroupLabel(q);
+      if (!buckets.has(g.key)) buckets.set(g.key, { ...g, quests: [] });
+      buckets.get(g.key).quests.push(q);
+    }
+    return [...buckets.values()]
+      .sort((a, b) => a.order - b.order)
+      .map((g) => ({ key: `prep:${g.key}`, label: g.label, tone: g.tone, meta: "", quests: g.quests.sort(compareLeverage) }));
+  }
+  // Default: priority — one flat list ordered by leverage.
+  return [{ key: "priority", label: "", meta: "", quests: [...allPool].sort(compareLeverage) }];
+}
+
+function renderDispatchMapStrip(maps, stashTotal) {
+  const el = $("#dispatch-map-strip");
+  if (!el) return;
+  const maxImp = maps.reduce((mx, m) => Math.max(mx, Number(m.importance) || 0), 1);
+  const pills = maps.map((m) => {
+    const isOn = m.map === selectedMap;
+    const imp = Number(m.importance) || 0;
+    const pct = Math.max(4, Math.min(100, Math.round((imp / maxImp) * 100)));
+    const cls = [
+      "d-map-pill",
+      isOn ? "on" : "",
+      m.runnable.length === 0 ? "is-empty" : "",
+    ].filter(Boolean).join(" ");
+    const tip = `${m.map} · ${m.runnable.length} doable · LEV ${imp.toFixed(1)}${m.unlock_sum > 0 ? ` · +${m.unlock_sum} unlocks` : ""}${m.blocked.length ? ` · ${m.blocked.length} blocked` : ""}`;
+    return `<button type="button" class="${cls}" style="${mapAccentStyle(m.map)}" data-map="${esc(m.map)}" aria-pressed="${isOn ? "true" : "false"}" title="${esc(tip)}">
+      <span class="d-map-pill-top">
+        <span class="d-map-pill-name">${esc(m.map)}</span>
+        <span class="d-map-pill-count num">${m.runnable.length}</span>
+        <span class="d-map-pill-lev num">${imp.toFixed(1)}</span>
+      </span>
+      <span class="d-map-pill-bar" aria-hidden="true"><span class="d-map-pill-bar-fill" style="width:${pct}%"></span></span>
+    </button>`;
+  }).join("");
+  const stashCls = ["d-map-pill", "is-stash", selectedMap === STASH_SLATE ? "on" : ""].filter(Boolean).join(" ");
+  const stashBtn = `<button type="button" class="${stashCls}" data-map="${esc(STASH_SLATE)}" aria-pressed="${selectedMap === STASH_SLATE ? "true" : "false"}" title="Stash / Menu actions (no raid needed)">
+    <span class="d-map-pill-top">
+      <span class="d-map-pill-name">Stash</span>
+      <span class="d-map-pill-count num">${stashTotal}</span>
+    </span>
+    <span class="d-map-pill-bar" aria-hidden="true"><span class="d-map-pill-bar-fill" style="width:${stashTotal ? 28 : 0}%"></span></span>
+  </button>`;
+  el.innerHTML = `<div class="d-map-strip-inner">${pills}${stashBtn}</div>`;
+}
+
+function renderWeightsPopoverHtml() {
+  const toggles = Array.isArray(S?.rep_toggles) ? S.rep_toggles : [];
+  const gates = pulseGates();
+  const rows = toggles.map((t) => {
+    const trader = String(t.trader || "");
+    const isOn = !!t.need_rep;
+    const isAuto = !!t.auto_default;
+    const hasOverride = t.override !== null && t.override !== undefined;
+    const isJaeger = trader === "Jaeger";
+    const hasV2 = t.has_trader_state === true;
+    const llParts = [];
+    if (hasV2) {
+      if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
+      if (t.binding_gap === "rep" && t.rep_gap != null && Number.isFinite(Number(t.rep_gap)) && Number(t.rep_gap) > 0) {
+        llParts.push(`${Number(t.rep_gap).toFixed(2)} rep to go`);
+      } else if (t.binding_gap === "level" && t.next_level != null) {
+        llParts.push(`LVL ${t.next_level}`);
+      } else if (t.binding_gap === "met") {
+        llParts.push("met");
+      } else if (t.next_level != null) {
+        llParts.push(`L${t.next_level}`);
+      }
+    } else {
+      if (t.next_ll != null) llParts.push(`LL${t.next_ll}`);
+      if (t.next_level != null) llParts.push(`L${t.next_level}`);
+    }
+    const hint = llParts.join(" · ");
+    let repDetail = "";
+    if (hasV2 && t.next_rep != null) {
+      const curRepStr = t.current_rep != null && Number.isFinite(Number(t.current_rep)) ? Number(t.current_rep).toFixed(2) : "?";
+      const nextRepStr = Number(t.next_rep).toFixed(2);
+      repDetail = `Rep ${curRepStr}/${nextRepStr}`;
+    }
+    let lvlDetail = "";
+    if (hasV2 && t.next_level != null) {
+      const lvlGap = Number(t.level_gap);
+      lvlDetail = Number.isFinite(lvlGap) ? (lvlGap <= 0 ? `LVL ${t.next_level} met` : `${lvlGap} lvl to L${t.next_level}`) : `L${t.next_level}`;
+    }
+    const tipParts = [`${trader}: ${isOn ? "Need Rep ON" : "Need Rep OFF"}`];
+    if (lvlDetail) tipParts.push(lvlDetail);
+    if (repDetail) tipParts.push(repDetail);
+    const reasonMap = {
+      jaeger: "Always ON by default (Jaeger)",
+      level: "Auto ON (level within 3)",
+      rep: "Auto ON (rep gap ≤ 0.50)",
+      "level+rep": "Auto ON (level within 3, rep gap ≤ 0.50)",
+      fallback: isAuto ? "Auto ON (fallback)" : "Auto OFF (fallback)",
+    };
+    if (hasV2) tipParts.push(reasonMap[t.auto_reason] || (isAuto ? "Auto ON" : "Auto OFF"));
+    else tipParts.push(isJaeger ? "Always ON by default (Jaeger)" : isAuto ? "Auto ON (within 3 levels)" : "Auto OFF");
+    if (hasOverride) tipParts.push("Manual override (Shift+click or ↺ to reset)");
+    const disabled = pendingRepTraders.has(trader) ? "disabled" : "";
+    const modeTag = hasOverride ? "manual" : "auto";
+    const cls = ["w-trader-row", isOn ? "on" : "", isJaeger ? "is-jaeger" : "", hasOverride ? "is-override" : ""].filter(Boolean).join(" ");
+    const resetHtml = hasOverride
+      ? `<button type="button" class="w-reset" data-rep-reset="${esc(trader)}" title="Reset ${esc(trader)} to auto" aria-label="Reset ${esc(trader)} to auto" ${disabled}>↺</button>`
+      : "";
+    return `<div class="${cls}">
+      <button type="button" class="w-trader-toggle" data-rep-trader="${esc(trader)}" aria-pressed="${isOn ? "true" : "false"}" title="${esc(tipParts.join(" — "))}" ${disabled}>
+        <span class="w-check" aria-hidden="true">${isOn ? "✓" : ""}</span>
+        ${renderTraderDot(trader)}
+        <span class="w-trader-main">
+          <span class="w-trader-top">
+            <span class="w-trader-name">${esc(trader)}</span>
+            ${hint ? `<span class="w-ll num">${esc(hint)}</span>` : ""}
+          </span>
+          ${(repDetail || lvlDetail) ? `<span class="w-trader-sub num">${esc([repDetail, lvlDetail].filter(Boolean).join(" · "))}</span>` : ""}
+        </span>
+        <span class="w-mode">${modeTag}</span>
+      </button>
+      ${resetHtml}
+    </div>`;
+  }).join("");
+  return `<div class="weights-popover" id="weights-popover" role="dialog" aria-label="Trader rep weights">
+    <div class="weights-pop-head">
+      <span>Need Rep weights</span>
+      <span class="weights-pop-sub">Re-ranks rep quests on Dispatch</span>
+    </div>
+    ${gates.length ? `<div class="weights-gates">Closest gates: ${gates.map((g) => `<span class="num">${esc(g)}</span>`).join(" · ")}</div>` : ""}
+    <div class="weights-list">${rows || `<div class="d-empty">No trader state loaded.</div>`}</div>
+    <p class="weights-explainer">Traders you're still pushing to their next loyalty level rank higher. Click to toggle; Shift+click or ↺ resets to auto.</p>
+  </div>`;
+}
+
+function renderDispatchToolbar(mapEntry, split) {
+  const el = $("#dispatch-toolbar");
+  if (!el) return;
+  const isStash = !mapEntry;
+  const title = isStash ? "Stash / Menu" : mapEntry.map;
+  const ago = !isStash && mapEntry.last_raid_utc ? fmtAgo(mapEntry.last_raid_utc) : "";
+  const count = !isStash && split ? split.pool.length : 0;
+  const lensSeg = pulseLensSegment();
+  const toggles = Array.isArray(S?.rep_toggles) ? S.rep_toggles : [];
+  const repOnCount = toggles.filter((t) => !!t.need_rep).length;
+  const lensItems = [
+    ["priority", "Priority"],
+    ["zone", "By Zone"],
+    ["action", "By Action"],
+    ["prep", "By Prep"],
+  ];
+  const lensSwitcherHtml = isStash ? "" : `<div class="d-lens-switcher" role="group" aria-label="Dispatch view lens">
+    ${lensItems.map(([id, label]) => `<button type="button" class="d-lens-btn${dispatchLens === id ? " on" : ""}" data-dispatch-lens="${id}" aria-pressed="${dispatchLens === id ? "true" : "false"}">${label}</button>`).join("")}
+  </div>`;
+  const weightsBtnHtml = `<div class="weights-anchor">
+    <button type="button" id="weights-toggle" class="weights-btn${weightsOpen ? " on" : ""}" aria-expanded="${weightsOpen ? "true" : "false"}" aria-controls="weights-popover" title="Trader rep / LL state and Need Rep weights">
+      <span>Weights</span>
+      <span class="weights-count num">${repOnCount}</span>
+    </button>
+    ${weightsOpen ? renderWeightsPopoverHtml() : ""}
+  </div>`;
+  const openRunHtml = isStash ? "" : `<button type="button" class="d-open-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Open this map's run in the Maps view — full sweep, leverage-ordered">Open run →</button>`;
+  el.innerHTML = `<div class="d-toolbar-left">
+      <h1 class="d-toolbar-title">${esc(title)}</h1>
+      ${!isStash ? `<span class="d-toolbar-meta num">${count} ${count === 1 ? "quest" : "quests"}${ago ? ` · last ${esc(ago)}` : ""}</span>` : `<span class="d-toolbar-meta">no raid needed</span>`}
+      ${lensSeg ? `<span class="d-toolbar-target">${lensSeg}</span>` : ""}
+    </div>
+    <div class="d-toolbar-right">
+      ${lensSwitcherHtml}
+      ${weightsBtnHtml}
+      ${openRunHtml}
+    </div>`;
+}
+
+function renderDispatchQuestRow(q, opts = {}) {
+  const isExp = expandedDispatchKeys.has(q.key);
+  const isMs = matchesLens(q);
+  const msType = questMilestone(q);
+  const hasLev = hasLeverageScore(q);
+  const levVal = Number(q.leverage) || 0;
+  const levPct = hasLev ? Math.max(4, Math.min(100, Math.round(levVal))) : 0;
+  const levFillCls = isMs ? "is-amber" : "is-emerald";
+  const displayName = questDisplayName(q);
+  const wikiUrl = safeUrl(q.wiki);
+  const collapsed = collapsedObjectivesForQuest(q);
+  const reqObjs = collapsed.filter((o) => !o.optional);
+  const optObjs = collapsed.filter((o) => o.optional);
+  const objLineHtml = reqObjs.length || optObjs.length
+    ? `<div class="d-row-objs">${reqObjs.map((o) => esc(o.text)).join(" · ")}${optObjs.length ? `${reqObjs.length ? " · " : ""}<span class="d-row-obj-opt">${optObjs.map((o) => `${esc(o.text)} (opt)`).join(" · ")}</span>` : ""}</div>`
+    : "";
+
+  const grabs = grabEntriesForQuest(q);
+  const grabHtml = grabs.length
+    ? `<span class="d-row-grab">Grab: ${grabs.map((g) => {
+        const nm = String(g.name || g.item || String(g.label || "").replace(/^Grab:\s*/i, "")).trim();
+        const cnt = Number(g.count) > 1 ? ` ×<span class="num">${Number(g.count)}</span>` : "";
+        const fir = g.bucket === "fir" ? ` <span class="d-mini-tag">FiR</span>` : "";
+        return `${esc(nm)}${cnt}${fir}`;
+      }).join(", ")}</span>`
+    : "";
+
+  const pack = packEntriesForQuest(q);
+  const keyCount = pack.filter((p) => p.bucket === "key").length;
+  const markerCount = pack.filter((p) => p.bucket === "marker").length;
+  const packCueParts = [];
+  if (keyCount) packCueParts.push(`<span class="d-cue-crimson">Key${keyCount > 1 ? ` ×${keyCount}` : ""}</span>`);
+  if (markerCount) packCueParts.push(`<span class="d-cue-crimson">Marker${markerCount > 1 ? ` ×${markerCount}` : ""}</span>`);
+
+  const steps = opts.mapName ? stepsForQuestOnMap(q, opts.mapName, opts.mapData) : [];
+  const offMapSteps = steps.filter((s) => s && s.off_map);
+  const offMapInlineHtml = !isExp && offMapSteps.length
+    ? offMapSteps.map((s) => `<span class="d-offmap-inline"><span class="d-step-map-tag">${esc(s.map_tag || (s.maps || []).join(", "))}</span> ${esc(s.text || "")}</span>`).join("")
+    : "";
+
+  const tags = [];
+  if (opts.undoc) tags.push(`<span class="d-tag d-tag-amber">Undocumented</span>`);
+  if (msType) tags.push(`<span class="d-tag ${isMs ? "d-tag-amber" : "d-tag-muted"}">${msType === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
+  if (q.time_gated === true) tags.push(`<span class="d-tag d-tag-amber">Timer</span>`);
+  if (questRequiresNight(q)) tags.push(`<span class="d-tag d-tag-muted">Night only</span>`);
+  if (opts.conflict) tags.push(`<span class="d-tag d-tag-crimson">${esc(opts.conflict)}</span>`);
+  if (opts.armed) tags.push(`<span class="d-tag d-tag-emerald">Armed</span>`);
+  if (opts.skipped) tags.push(`<span class="d-tag d-tag-skipped">Skipped</span>`);
+
+  const rowCls = [
+    "d-row",
+    isExp ? "is-expanded" : "",
+    isMs ? "is-milestone" : "",
+    opts.skipped ? "is-skipped" : "",
+    opts.rideAlong ? "is-ridealong" : "",
+  ].filter(Boolean).join(" ");
+
+  let detailHtml = "";
+  if (isExp) {
+    const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
+    const stepsHtml = steps.length
+      ? `<ul class="d-steps">${steps.map((s) => `<li class="${s.off_map ? "is-off-map" : ""}">${s.off_map && s.map_tag ? `<span class="d-step-map-tag">${esc(s.map_tag)}</span> ` : ""}${esc(s.text || "")}${s.optional ? ` <span class="d-row-obj-opt">(opt)</span>` : ""}</li>`).join("")}</ul>`
+      : "";
+    const packDetailHtml = pack.length
+      ? `<div class="d-detail-pack"><span class="d-detail-label">Pack</span>${pack.map((p) => {
+          const cnt = Number(p.count) > 1 ? ` ×<span class="num">${Number(p.count)}</span>` : "";
+          const cls = p.bucket === "key" || p.bucket === "marker" ? "d-pack-crimson" : "d-pack-item";
+          return `<span class="${cls}">${esc(p.name || p.item)}${cnt}</span>`;
+        }).join(" · ")}</div>`
+      : "";
+    const stashArr = Array.isArray(q.bring?.stash) ? q.bring.stash : [];
+    const stashHtml = stashArr.length
+      ? `<div class="d-detail-meta">Stash: ${stashArr.map((f) => f.kind === "buildWeapon" ? `Build ${esc(f.name)}` : `${Number(f.count) > 0 ? Number(f.count) : 1}× ${esc(f.name)}${f.fir ? " (FiR)" : ""}`).join(", ")}</div>`
+      : "";
+    detailHtml = `<div class="d-row-detail">
+      ${whyText ? `<div class="d-detail-why">${esc(whyText)}</div>` : ""}
+      ${opts.stale ? `<div class="d-detail-stale">Now the top quest on this map</div>` : ""}
+      ${stepsHtml}
+      ${packDetailHtml}
+      ${stashHtml}
+      ${q.note ? `<div class="d-detail-note"><span class="d-detail-label">Note</span>${esc(q.note)}</div>` : ""}
+      <div class="d-detail-meta">
+        ${q.trader ? `<span>${esc(q.trader)}</span>` : ""}
+        ${q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
+        ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
+      </div>
+    </div>`;
+  }
+
+  return `<article class="${rowCls}" data-d-row="${esc(q.key)}">
+    <div class="d-row-hit" data-d-toggle="${esc(q.key)}" role="button" tabindex="0" aria-expanded="${isExp ? "true" : "false"}">
+      <div class="d-lev-col" title="${hasLev ? `Leverage ${fmtLeverage(q)}` : "Unmapped seasonal"}">
+        <span class="d-lev-num num">${hasLev ? esc(fmtLeverage(q)) : "—"}</span>
+        <span class="d-lev-bar" aria-hidden="true">${hasLev ? `<span class="d-lev-bar-fill ${levFillCls}" style="width:${levPct}%"></span>` : ""}</span>
+      </div>
+      <div class="d-row-body">
+        <div class="d-row-top">
+          ${q.trader ? renderTraderDot(q.trader) : ""}
+          <span class="d-row-name">${esc(displayName)}</span>
+          ${tags.join("")}
+          ${packCueParts.join("")}
+          ${q.pct != null ? `<span class="d-row-pct num">${esc(q.pct)}%</span>` : ""}
+          ${wikiUrl ? `<a class="d-row-wiki" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
+        </div>
+        ${objLineHtml}
+        ${(grabHtml || offMapInlineHtml || opts.stale) ? `<div class="d-row-sub">${grabHtml}${offMapInlineHtml}${opts.stale ? `<span class="d-tag d-tag-amber">Now top quest</span>` : ""}</div>` : ""}
+      </div>
+    </div>
+    ${detailHtml}
+  </article>`;
+}
+
+function renderDispatchBreakdown(split) {
+  const pool = split?.pool || [];
+  let milestone = 0, high = 0, standard = 0, conditional = 0, skipped = 0;
+  for (const q of pool) {
+    if (isSkipped(split.mapName, q)) { skipped += 1; continue; }
+    if (questConflict(q, split.mapName)) { conditional += 1; continue; }
+    if (lens === "all" ? !!questMilestone(q) : matchesLens(q)) { milestone += 1; continue; }
+    if ((Number(q.leverage) || 0) >= 50) { high += 1; continue; }
+    standard += 1;
+  }
+  const total = pool.length;
+  // Priority mix only — NO turn-in slice (DESIGN.md / Phase 3).
+  const segs = [
+    { key: "ms", label: "Milestone", count: milestone, cls: "is-amber" },
+    { key: "hi", label: "High", count: high, cls: "is-emerald" },
+    { key: "std", label: "Standard", count: standard, cls: "is-std" },
+    { key: "cond", label: "Conditional", count: conditional, cls: "is-crimson" },
+    { key: "skip", label: "Skipped", count: skipped, cls: "is-skip" },
+  ];
+  const barHtml = total
+    ? segs.filter((s) => s.count > 0).map((s) => {
+        const pct = (s.count / total) * 100;
+        return `<span class="d-brk-seg ${s.cls}" style="width:${pct.toFixed(2)}%" title="${esc(s.label)}: ${s.count}"></span>`;
+      }).join("")
+    : `<span class="d-brk-empty"></span>`;
+  const legendHtml = segs.filter((s) => s.count > 0 || s.key === "ms" || s.key === "hi" || s.key === "std").map((s) =>
+    `<span class="d-brk-item"><span class="d-brk-dot ${s.cls}" aria-hidden="true"></span><span>${esc(s.label)}</span><span class="num d-brk-num">${s.count}</span></span>`
+  ).join("");
+  return `<section class="d-rail-sec" aria-label="Priority breakdown">
+    <div class="d-rail-head">
+      <span>Priority mix</span>
+      <span class="num d-rail-head-num">${total}</span>
+    </div>
+    <div class="d-brk-bar" role="img" aria-label="${esc(segs.filter((s) => s.count > 0).map((s) => `${s.label} ${s.count}`).join(", "))}">${barHtml}</div>
+    <div class="d-brk-legend">${legendHtml}</div>
+  </section>`;
+}
+
+function renderDispatchClusters(mapEntry, mapData, split) {
+  const clusters = sourcedClustersForMap(mapData, split.pool);
+  const mapId = dispatchMapIdForName(mapEntry.map);
+  const isLoading = dispatchMapLoadingIds.has(mapId);
+  if (!clusters.length) {
+    return `<section class="d-rail-sec" aria-label="Zone clusters">
+      <div class="d-rail-head"><span>Zones</span></div>
+      <div class="d-rail-empty">${isLoading ? "Loading POI zones…" : "No sourced POI clusters for this map."}</div>
+    </section>`;
+  }
+  const rows = clusters.map((cl) => {
+    const isSel = dispatchLens === "zone" && dispatchClusterFilter === cl.id;
+    return `<button type="button" class="d-cluster-row${isSel ? " on" : ""}" data-d-cluster="${esc(cl.id)}" title="Show ${esc(cl.name)} quests in By Zone lens">
+      <span class="d-cluster-name">${esc(cl.name)}</span>
+      <span class="d-cluster-meta num">${cl.quest_count} · ${cl.max_leverage.toFixed(1)}</span>
+    </button>`;
+  }).join("");
+  return `<section class="d-rail-sec" aria-label="Zone clusters">
+    <div class="d-rail-head">
+      <span>Zones</span>
+      <span class="num d-rail-head-num">${clusters.length}</span>
+    </div>
+    <div class="d-cluster-list">${rows}</div>
+  </section>`;
+}
+
+function renderDispatchPackRail(mapEntry, split) {
+  // Strictly PACK (bring.pack) — GRAB stays inline as "Grab:" text on quest rows.
+  const groups = buildPackGroups(mapEntry, { quests: split.bringQuests, includeObtain: false });
+  const total = groups.reduce((n, g) => n + g.entries.length, 0);
+  const sections = groups.map((g) => {
+    const kindCls = g.kind === "keys" ? "key" : g.kind === "markers" ? "marker" : g.kind;
+    const heading = g.kind === "keys" ? "KEYS" : g.label.toUpperCase();
+    const capKey = `dispatch:${g.kind}`;
+    const expanded = expandedPackKinds.has(capKey);
+    const shown = expanded ? g.entries : g.entries.slice(0, 12);
+    const moreBtn = g.entries.length > shown.length
+      ? `<button type="button" class="d-pack-more" data-pack-more="${esc(capKey)}">+<span class="num">${g.entries.length - shown.length}</span> more</button>`
+      : "";
+    const items = shown.map((e) => {
+      const pid = `${mapEntry.map}|${kindCls}|${e.name}`;
+      const checked = packedItems.has(pid);
+      const qty = e.count > 1 ? `<span class="d-pack-qty num">×${e.count}</span>` : "";
+      const cautions = [];
+      if (g.kind === "keys" && e.quests.length > 1) cautions.push(`shared ×${e.quests.length}`);
+      if (g.kind === "markers") cautions.push("consumed");
+      if (e.opt) cautions.push("ride-along");
+      const cautionHtml = cautions.length ? `<span class="d-pack-caution">${esc(cautions.join(" · "))}</span>` : "";
+      return `<label class="d-pack-row kind-${kindCls}${checked ? " checked" : ""}" title="${esc(e.quests.join(", "))}">
+        <input type="checkbox" data-pack="${esc(pid)}" ${checked ? "checked" : ""}>
+        <span class="d-pack-name">${esc(e.name)}</span>
+        ${qty}
+        ${cautionHtml}
+      </label>`;
+    }).join("");
+    return `<div class="d-pack-group">
+      <div class="d-pack-group-head${g.kind === "keys" ? " is-keys" : ""}"><span>${heading}</span><span class="num">${g.entries.length}</span></div>
+      ${items}${moreBtn}
+    </div>`;
+  }).join("");
+  return `<section class="d-rail-sec" aria-label="Pack list">
+    <div class="d-rail-head">
+      <span class="${total ? "is-crimson" : ""}">Pack</span>
+      <span class="num d-rail-head-num">${total}</span>
+    </div>
+    ${total ? sections : `<div class="d-rail-empty">Nothing to pack from stash.</div>`}
+  </section>`;
+}
+
+function renderDispatchBlockedRail(mapEntry) {
+  const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
+  const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
+  const all = [...softBlocked, ...hardBlocked];
+  const rows = bgOpen && all.length
+    ? all.map((q) => {
+        const isSoft = blockedKindOf(q) === "soft";
+        return `<div class="d-blocked-row">
+          <div class="d-blocked-top">
+            <span class="d-blocked-name">${esc(questDisplayName(q))}</span>
+            <span class="d-tag ${isSoft ? "d-tag-crimson" : "d-tag-muted"}">${isSoft ? "Key" : "Hard"}</span>
+          </div>
+          <div class="d-blocked-reason">${esc(blockedReasonText(q))}</div>
+        </div>`;
+      }).join("")
+    : "";
+  return `<section class="d-rail-sec" aria-label="Blocked quests">
+    <button type="button" class="d-rail-head d-rail-toggle" id="bg-toggle" aria-expanded="${bgOpen ? "true" : "false"}">
+      <span class="${all.length ? "is-crimson" : ""}">Blocked</span>
+      <span class="num d-rail-head-num">${all.length} ${bgOpen ? "▾" : "▸"}</span>
+    </button>
+    ${bgOpen ? (all.length ? `<div class="d-blocked-list">${rows}</div>` : `<div class="d-rail-empty">Nothing blocked on this map.</div>`) : ""}
+  </section>`;
 }
 
 function renderDispatch() {
   const maps = computeMaps();
-  const mapListEl = $("#map-list");
+  const stripEl = $("#dispatch-map-strip");
+  const toolbarEl = $("#dispatch-toolbar");
   const briefEl = $("#raid-brief");
-  renderDispatchLogsBanner(maps);
-  renderPulse();
-  const slate = stashSlateQuests();
+  const railEl = $("#dispatch-rail-col");
+  if (!stripEl || !toolbarEl || !briefEl || !railEl) return;
 
-  if (!maps.length && slate.total === 0) {
+  renderDispatchLogsBanner(maps);
+  const nonTurnInStashTotal = (S?.quests || []).filter(
+    (q) => isLiveQuest(q) && !isUnidentifiedQuest(q) && !isBlockedQuest(q) && !isReadyToTurnIn(q)
+      && (questClass(q) === "stash" || questClass(q) === "undocumented")
+  ).length;
+
+  if (!maps.length && nonTurnInStashTotal === 0) {
+    stripEl.innerHTML = "";
+    toolbarEl.innerHTML = "";
+    railEl.innerHTML = "";
     if (!logsFound() && !hasParsedLogData()) {
-      mapListEl.innerHTML = `<div class="empty-msg">No Escape from Tarkov logs found.</div>`;
       briefEl.innerHTML = renderNoLogsCard({ includeFeedback: true });
       wireLogsPickerEvents(briefEl);
+      syncStickyOffsets();
       return;
     }
-    mapListEl.innerHTML = `<div class="empty-msg">No active quests right now.</div>`;
-    briefEl.innerHTML = `<div class="panel empty-msg">Run a digest or add quests to see a raid brief.</div>`;
+    briefEl.innerHTML = `<div class="d-empty">No active quests right now.</div>`;
+    syncStickyOffsets();
     return;
   }
 
-  // Always select the top-ranked map on load (or if current selection disappears).
-  // v2.25B: the Stash / Menu slate is a valid selection alongside maps.
   if (!selectedMap || (selectedMap !== STASH_SLATE && !maps.some((m) => m.map === selectedMap))) {
     selectedMap = maps.length ? maps[0].map : STASH_SLATE;
   }
 
-  // v2.25B: pinned Stash / Menu item above the MAPS divider.
-  const stashRowHtml = `<button type="button" class="map-row stash-row ${selectedMap === STASH_SLATE ? "on" : ""}" data-map="${esc(STASH_SLATE)}">
-      <span class="map-thumb map-thumb-neutral" aria-hidden="true"></span>
-      <div class="map-row-body">
-        <div class="map-line1">
-          <span class="map-name">Stash / Menu</span>
-          <span class="map-counts"><span class="map-ready"><span class="num">${slate.total}</span> no-raid</span></span>
-        </div>
-        <div class="map-line2">
-          <span class="map-frict">${slate.turnins.length ? `<span class="frict-alert"><span class="num">${slate.turnins.length}</span> ready to hand in</span>` : `<span class="faint">hand-ins · builds · menus</span>`}</span>
-        </div>
-      </div>
-    </button>
-    <div class="rail-divider">Maps</div>`;
-
-  mapListEl.innerHTML = stashRowHtml + maps.map((m) => {
-    const isOn = m.map === selectedMap;
-    const ago = fmtAgo(m.last_raid_utc);
-    const art = MAP_ART[m.map];
-    const thumbHtml = art
-      ? `<span class="map-thumb ${art.night ? "is-night" : ""}" style="background-image:url('${esc(art.src)}')" aria-hidden="true"></span>`
-      : `<span class="map-thumb map-thumb-neutral" aria-hidden="true"></span>`;
-    const frict = [];
-    if (m.milestoneCount > 0 && lens !== "all") {
-      frict.push(`<span class="frict-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"} <span class="num">${m.milestoneCount}</span></span>`);
-    }
-    if (m.keyCount > 0) {
-      frict.push(`<span class="frict-alert"><span class="num">${m.keyCount}</span> ${m.keyCount === 1 ? "key needed" : "keys needed"}</span>`);
-    }
-    if (m.markerCount > 0) {
-      frict.push(`<span class="frict-alert"><span class="num">${m.markerCount}</span> ${m.markerCount === 1 ? "marker" : "markers"}</span>`);
-    }
-    if (m.blocked.length > 0) {
-      frict.push(`<span class="faint"><span class="num">${m.blocked.length}</span> blocked</span>`);
-    }
-    const cls = ["map-row", isOn ? "on" : "", m.runnable.length === 0 ? "empty" : "", m.milestoneCount > 0 && lens !== "all" ? "has-milestone" : ""].filter(Boolean).join(" ");
-    const unlkHtml = m.unlock_sum > 0
-      ? `<span class="map-unlk hi"><span class="num">+${m.unlock_sum}</span> ${m.unlock_sum === 1 ? "unlock" : "unlocks"}</span>`
-      : `<span class="map-unlk"><span class="num">0</span> unlocks</span>`;
-    return `<button type="button" class="${cls}" style="${mapAccentStyle(m.map)}" data-map="${esc(m.map)}">
-      ${thumbHtml}
-      <div class="map-row-body">
-        <div class="map-line1">
-          <span class="map-name">${esc(m.map)}</span>
-          <span class="map-counts">
-            <span class="map-ready"><span class="num">${m.runnable.length}</span> ready</span>
-            <span class="map-score" title="Map ranking score — max-dominant leverage of ready quests (v2.18); this number orders the rail"><span class="map-score-label">LEV</span><span class="num">${esc(Number(m.importance || 0).toFixed(1))}</span></span>
-            ${unlkHtml}
-          </span>
-        </div>
-        <div class="map-line2">
-          <span class="map-frict">${frict.join(" · ") || `<span class="faint">${m.runnable.length === 1 ? "1 quest ready" : `${m.runnable.length} quests ready`}</span>`}</span>
-          ${ago ? `<span class="map-recency num">${esc(ago)}</span>` : ""}
-        </div>
-      </div>
-    </button>`;
-  }).join("");
+  renderDispatchMapStrip(maps, nonTurnInStashTotal);
 
   if (selectedMap === STASH_SLATE) {
+    renderDispatchToolbar(null, null);
     briefEl.innerHTML = renderStashBrief();
+    railEl.innerHTML = `<section class="d-rail-sec"><div class="d-rail-head"><span>Stash / Menu</span></div><div class="d-rail-empty">No raid gear required for stash actions.</div></section>`;
   } else {
     const cur = maps.find((m) => m.map === selectedMap) || maps[0];
-    briefEl.innerHTML = renderRaidBrief(cur);
+    const mapData = dispatchMapDataForName(cur.map);
+    ensureDispatchMapData(cur.map);
+    const split = sweepSplit(cur);
+    renderDispatchToolbar(cur, split);
+
+    const groups = groupDispatchQuests(split.pool, cur.map, mapData);
+    const listHtml = split.pool.length
+      ? groups.map((g) => {
+          const head = g.label
+            ? `<div class="d-group-head${g.clusterId && dispatchClusterFilter === g.clusterId ? " is-focus" : ""}"${g.clusterId ? ` data-d-zone-head="${esc(g.clusterId)}"` : ""}><span>${esc(g.label)}</span><span class="d-group-meta num">${g.meta ? `${esc(g.meta)} · ` : ""}${g.quests.length}</span></div>`
+            : "";
+          const rows = g.quests.map((q) => {
+            const conflict = questConflict(q, split.mapName);
+            return renderDispatchQuestRow(q, {
+              mapName: split.mapName,
+              mapData,
+              conflict,
+              armed: !!conflict && isArmed(split.mapName, q),
+              skipped: isSkipped(split.mapName, q),
+              stale: split.staleSkipKeys.has(q.key) || (q.id && split.staleSkipKeys.has(String(q.id))),
+            });
+          }).join("");
+          return `<div class="d-group">${head}<div class="d-flat-list">${rows}</div></div>`;
+        }).join("")
+      : `<div class="d-empty">No doable quests on this map.</div>`;
+
+    const rides = globalRideAlongs();
+    const rideBandHtml = rides.length
+      ? `<section class="d-ride-band" aria-label="Any-map ride-alongs">
+          <div class="d-group-head">
+            <span>Any-map ride-alongs</span>
+            <span class="d-group-meta num">${rides.length} · progress on any raid</span>
+          </div>
+          <div class="d-flat-list">${rides.map((q) => renderDispatchQuestRow(q, {
+            rideAlong: true,
+            conflict: questConflict(q, split.mapName),
+          })).join("")}</div>
+        </section>`
+      : "";
+
+    briefEl.innerHTML = `${listHtml}${rideBandHtml}`;
+
+    const prepHtml = renderPrepStrip(cur);
+    railEl.innerHTML = `${renderDispatchBreakdown(split)}${prepHtml ? `<div class="d-rail-prep">${prepHtml}</div>` : ""}${renderDispatchClusters(cur, mapData, split)}${renderDispatchPackRail(cur, split)}${renderDispatchBlockedRail(cur)}${renderUnidentifiedSection("dispatch")}`;
   }
+
   wireDispatchEvents();
+  syncStickyOffsets();
 }
 
 // v2.20B: ONE pack derivation for the Maps BRING strip and the
@@ -3984,38 +4531,56 @@ function buildPackGroups(mapEntry, opts = {}) {
   const quests = Array.isArray(opts.quests) ? opts.quests : (mapEntry?.runnable || []);
   for (const q of quests) {
     const b = q.bring && typeof q.bring === "object" ? q.bring : null;
-    const bringKeys = b && Array.isArray(b.keys) ? b.keys : [];
-    if (bringKeys.length) {
-      for (const k of bringKeys) add(buckets.keys, k?.name || k?.item, k?.icon, 1, q);
+    if (b && Array.isArray(b.pack)) {
+      // Phase 2: re-keyed onto strict `bring.pack` (key | marker | item | kit).
+      for (const p of b.pack) {
+        const bk = String(p?.bucket || "");
+        const nm = p?.name || p?.item;
+        const ic = p?.icon || icons[String(nm || "")];
+        const cnt = Number(p?.count) > 0 ? Number(p.count) : 1;
+        if (bk === "key") add(buckets.keys, nm, ic, 1, q, "max");
+        else if (bk === "marker") add(buckets.markers, nm, ic, cnt, q, "sum");
+        else if (bk === "item") add(buckets.items, nm, ic, cnt, q, "sum");
+        else if (bk === "kit") add(buckets.kit, nm, ic, 1, q, "max");
+      }
     } else {
-      for (const kn of q.keys || []) add(buckets.keys, kn, icons[String(kn)], 1, q);
-    }
-    if (b) {
-      for (const it of b.items || []) add(buckets.items, it?.name || it?.item, it?.icon, it?.count, q, "sum");
-      for (const kt of b.kit || []) add(buckets.kit, kt?.name || kt?.item, kt?.icon, 1, q);
-    }
-    // v2.25B addendum: markers come from the server's bring.markers
-    // (real markerItem requirements with counts) whenever the
-    // snapshot carries the field; the text-pattern detection remains
-    // only as a fallback for older snapshots.
-    if (b && Array.isArray(b.markers)) {
-      for (const mk of b.markers) add(buckets.markers, mk?.name || mk?.item, mk?.icon, mk?.count, q, "sum");
-    } else {
-      for (const mk of detectMarkers(q)) add(buckets.markers, mk, icons[mk], 1, q, "sum");
+      const bringKeys = b && Array.isArray(b.keys) ? b.keys : [];
+      if (bringKeys.length) {
+        for (const k of bringKeys) add(buckets.keys, k?.name || k?.item, k?.icon, 1, q);
+      } else {
+        for (const kn of q.keys || []) add(buckets.keys, kn, icons[String(kn)], 1, q);
+      }
+      if (b) {
+        for (const it of b.items || []) add(buckets.items, it?.name || it?.item, it?.icon, it?.count, q, "sum");
+        for (const kt of b.kit || []) add(buckets.kit, kt?.name || kt?.item, kt?.icon, 1, q);
+      }
+      if (b && Array.isArray(b.markers)) {
+        for (const mk of b.markers) add(buckets.markers, mk?.name || mk?.item, mk?.icon, mk?.count, q, "sum");
+      } else {
+        for (const mk of detectMarkers(q)) add(buckets.markers, mk, icons[mk], 1, q, "sum");
+      }
     }
   }
-  // v2.29: the obtain section — quest items and FiR finds the run
-  // must PRODUCE, from the same per-quest bring data. Before this,
-  // buildPackGroups never read quest_items/fir_items, so those
-  // obligations were invisible in BRING at any scope.
-  const obtainQuests = Array.isArray(opts.obtainQuests) ? opts.obtainQuests : quests;
-  for (const q of obtainQuests) {
-    const b = q.bring && typeof q.bring === "object" ? q.bring : null;
-    if (b) {
-      for (const f of b.quest_items || []) add(buckets.obtain, f?.name || f?.item, f?.icon, f?.count, q, "sum", { questItem: true });
-      for (const f of b.fir_items || []) add(buckets.obtain, f?.name || f?.item, f?.icon, f?.count, q, "sum", { fir: true });
-    } else {
-      for (const f of q.fir_items || []) add(buckets.obtain, f?.name || f?.item, icons[String(f?.name || f?.item || "")], f?.count, q, "sum", { fir: true });
+  // Phase 2 / Maps compatibility: obtain reads strict `bring.grab` when present.
+  // Dispatch PACK passes `includeObtain: false` so PACK != GRAB strictly.
+  if (opts.includeObtain !== false) {
+    const obtainQuests = Array.isArray(opts.obtainQuests) ? opts.obtainQuests : quests;
+    for (const q of obtainQuests) {
+      const b = q.bring && typeof q.bring === "object" ? q.bring : null;
+      if (b && Array.isArray(b.grab)) {
+        for (const g of b.grab) {
+          const bk = String(g?.bucket || "");
+          const nm = g?.name || g?.item;
+          const ic = g?.icon || icons[String(nm || "")];
+          const cnt = Number(g?.count) > 0 ? Number(g.count) : 1;
+          add(buckets.obtain, nm, ic, cnt, q, "sum", bk === "fir" ? { fir: true } : { questItem: true });
+        }
+      } else if (b) {
+        for (const f of b.quest_items || []) add(buckets.obtain, f?.name || f?.item, f?.icon, f?.count, q, "sum", { questItem: true });
+        for (const f of b.fir_items || []) add(buckets.obtain, f?.name || f?.item, f?.icon, f?.count, q, "sum", { fir: true });
+      } else {
+        for (const f of q.fir_items || []) add(buckets.obtain, f?.name || f?.item, icons[String(f?.name || f?.item || "")], f?.count, q, "sum", { fir: true });
+      }
     }
   }
   if (opts.topKeys) {
@@ -4612,75 +5177,120 @@ function renderRaidBrief(mapEntry) {
 }
 
 function wireDispatchEvents() {
-  document.querySelectorAll("#map-list .map-row").forEach((el) => {
+  const preserveScroll = (fn) => {
+    const sy = window.scrollY;
+    fn();
+    if (window.scrollY !== sy) window.scrollTo(0, sy);
+  };
+
+  document.querySelectorAll("#dispatch-map-strip [data-map]").forEach((el) => {
     el.addEventListener("click", () => {
       selectedMap = el.dataset.map;
+      dispatchClusterFilter = null;
       editingNoteKey = null;
       openStateKey = null;
       renderDispatch();
     });
   });
 
-  // v2.29: Open run — the single Dispatch → Maps handoff. What
-  // crosses is the map name only; the run is derived on Maps.
-  document.querySelectorAll("#raid-brief [data-setup-run]").forEach((btn) => {
+  document.querySelectorAll("#dispatch-toolbar [data-dispatch-lens]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.dispatchLens;
+      if (!next || next === dispatchLens) return;
+      dispatchLens = next;
+      dispatchClusterFilter = null;
+      preserveScroll(() => renderDispatch());
+    });
+  });
+
+  const weightsBtn = $("#weights-toggle");
+  if (weightsBtn) {
+    weightsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      weightsOpen = !weightsOpen;
+      preserveScroll(() => renderDispatch());
+    });
+  }
+
+  document.querySelectorAll("#weights-popover [data-rep-trader]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const trader = btn.dataset.repTrader;
+      if (e.shiftKey) {
+        patchNeedRep(trader, null);
+        return;
+      }
+      const entry = (S?.rep_toggles || []).find((x) => x.trader === trader);
+      patchNeedRep(trader, entry ? !entry.need_rep : true);
+    });
+  });
+
+  document.querySelectorAll("#weights-popover [data-rep-reset]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      patchNeedRep(btn.dataset.repReset, null);
+    });
+  });
+
+  document.querySelectorAll("#dispatch-toolbar [data-setup-run]").forEach((btn) => {
     btn.addEventListener("click", () => {
       setupRun(btn.dataset.setupRun);
     });
   });
 
-  document.querySelectorAll("#raid-brief [data-pack]").forEach((cb) => {
+  document.querySelectorAll("#raid-brief [data-d-toggle]").forEach((hit) => {
+    const toggle = (e) => {
+      if (e.target.closest("a")) return;
+      const key = hit.dataset.dToggle;
+      if (expandedDispatchKeys.has(key)) expandedDispatchKeys.delete(key);
+      else expandedDispatchKeys.add(key);
+      preserveScroll(() => renderDispatch());
+    };
+    hit.addEventListener("click", toggle);
+    hit.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggle(e);
+      }
+    });
+  });
+
+  document.querySelectorAll("#dispatch-rail-col [data-d-cluster]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cid = btn.dataset.dCluster;
+      dispatchLens = "zone";
+      dispatchClusterFilter = cid;
+      renderDispatch();
+      const head = document.querySelector(`[data-d-zone-head="${CSS.escape(cid)}"]`);
+      if (head) head.scrollIntoView({ behavior: "auto", block: "start" });
+    });
+  });
+
+  document.querySelectorAll("#dispatch-rail-col [data-pack]").forEach((cb) => {
     cb.addEventListener("change", () => {
       const id = cb.dataset.pack;
       if (cb.checked) packedItems.add(id);
       else packedItems.delete(id);
-      cb.closest(".pack-chip")?.classList.toggle("checked", cb.checked);
+      cb.closest(".d-pack-row")?.classList.toggle("checked", cb.checked);
     });
   });
 
-  document.querySelectorAll("#raid-brief [data-state-toggle]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const key = btn.dataset.stateToggle;
-      openStateKey = openStateKey === key ? null : key;
-      renderDispatch();
+  document.querySelectorAll("#dispatch-rail-col [data-pack-more]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      expandedPackKinds.add(btn.dataset.packMore);
+      preserveScroll(() => renderDispatch());
     });
   });
-
-  document.querySelectorAll("#raid-brief [data-ts]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setQuestTstate(btn.dataset.key, btn.dataset.ts);
-    });
-  });
-
-  document.querySelectorAll("#raid-brief [data-opp-toggle]").forEach((row) => {
-    row.addEventListener("click", (e) => {
-      if (e.target.closest(".state-picker")) return;
-      if (e.target.closest("a")) return;
-      const key = row.dataset.oppToggle;
-      if (expandedOppKeys.has(key)) expandedOppKeys.delete(key);
-      else expandedOppKeys.add(key);
-      renderDispatch();
-    });
-  });
-
-  // v2.29.3: the Dispatch skipped band (and its restore/reset/
-  // collapse wiring) is removed — skipped quests render in the one
-  // list, and restore/reset live on Maps. The brief's note-edit
-  // wiring is removed with it: the one list renders bare cards
-  // (no note editor), so no [data-note-*] elements can exist in
-  // #raid-brief anymore. (Quest notes still show read-only on the
-  // cards and in the Maps rail.)
 
   const bgBtn = $("#bg-toggle");
   if (bgBtn) {
     bgBtn.addEventListener("click", () => {
       bgOpen = !bgOpen;
-      renderDispatch();
+      preserveScroll(() => renderDispatch());
     });
   }
 
+  wireUnidentifiedEvents($("#dispatch-rail-col"));
   wireUnidentifiedEvents($("#raid-brief"));
 }
 
@@ -7651,9 +8261,39 @@ function renderMapsLegend(data) {
       }
     }
     const maxLev = Math.max(...members.map((m) => m.leverage ?? 0));
-    const key = `${mapSelectedId}:cluster:${bestLabel || members.map((m) => m.qid).join("+")}`;
-    return { members, name: bestLabel, maxLev, key };
+    const memberKey = members.map((m) => String(m.qid || "")).sort().join("+");
+    const key = `${mapSelectedId}:cluster:${memberKey}@${Math.round(cx)},${Math.round(cy)}`;
+    return { members, name: bestLabel, baseName: bestLabel, cx, cy, maxLev, key };
   }).sort((a, b) => b.maxLev - a.maxLev);
+
+  // Disambiguate duplicate display names deterministically while keeping
+  // the sourced POI name intact.
+  const byBaseName = new Map();
+  for (const sec of sections) {
+    if (sec.members.length < 2 || !sec.baseName) continue;
+    if (!byBaseName.has(sec.baseName)) byBaseName.set(sec.baseName, []);
+    byBaseName.get(sec.baseName).push(sec);
+  }
+  for (const [base, dupes] of byBaseName) {
+    if (dupes.length < 2) continue;
+    dupes.sort((a, b) => (a.cy - b.cy) || (a.cx - b.cx) || a.key.localeCompare(b.key));
+    if (dupes.length === 2) {
+      const dx = dupes[1].cx - dupes[0].cx;
+      const dy = dupes[1].cy - dupes[0].cy;
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) {
+        dupes[0].name = `${base} (#1)`;
+        dupes[1].name = `${base} (#2)`;
+      } else if (Math.abs(dx) >= Math.abs(dy)) {
+        dupes[0].name = `${base} (${dx >= 0 ? "W" : "E"})`;
+        dupes[1].name = `${base} (${dx >= 0 ? "E" : "W"})`;
+      } else {
+        dupes[0].name = `${base} (N)`;
+        dupes[1].name = `${base} (S)`;
+      }
+    } else {
+      dupes.forEach((sec, idx) => { sec.name = `${base} (#${idx + 1})`; });
+    }
+  }
 
   let pinsBody = "";
   if (!mapShowQuests) {
@@ -8109,12 +8749,20 @@ document.addEventListener("click", (e) => {
   if (searchOpen && !e.target.closest(".tb-search-wrap")) {
     closeItemResults();
   }
+  if (weightsOpen && !e.target.closest(".weights-anchor")) {
+    weightsOpen = false;
+    if (activeView === "dispatch") renderDispatch();
+  }
 });
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (searchOpen) {
       closeItemResults();
+    }
+    if (weightsOpen) {
+      weightsOpen = false;
+      if (activeView === "dispatch") renderDispatch();
     }
     if (openStateKey) {
       openStateKey = null;
@@ -8128,8 +8776,12 @@ function setView(view) {
   if (!view) return;
   activeView = view;
   openStateKey = null;
+  weightsOpen = false;
   renderTopBar();
-  if (activeView === "session") {
+  renderPreRaidStrip();
+  if (activeView === "dispatch") {
+    renderDispatch();
+  } else if (activeView === "session") {
     fetchCaptureStatus();
   } else if (activeView === "maps") {
     ensureMapsLoaded();
@@ -8140,6 +8792,7 @@ function setView(view) {
     fetchSettings();
     fetchCaptureStatus();
   }
+  syncStickyOffsets();
   syncCapturePolling();
 }
 
@@ -8235,6 +8888,8 @@ $("#refresh").addEventListener("click", async () => {
     } else {
       mapsListLoaded = false;
       mapDataCache.clear();
+      dispatchMapMissingIds.clear();
+      if (activeView === "dispatch") renderDispatch();
     }
     syncCapturePolling();
   } catch (err) {

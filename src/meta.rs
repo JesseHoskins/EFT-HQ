@@ -2299,7 +2299,7 @@ impl MapsMeta {
             let r = cfind(&mut cparent, i);
             cgroups.entry(r).or_default().push(i);
         }
-        let mut clusters_json: Vec<serde_json::Value> = Vec::new();
+        let mut raw_clusters: Vec<(String, Option<String>, Option<&'static str>, f64, f64, f64, Vec<&str>, Vec<&str>, usize, f64)> = Vec::new();
         for idxs in cgroups.into_values() {
             let count = idxs.len();
             let cx = idxs.iter().map(|&i| q_centroids[i].2).sum::<f64>() / count as f64;
@@ -2308,8 +2308,13 @@ impl MapsMeta {
                 .iter()
                 .map(|&i| q_centroids[i].4)
                 .fold(0.0_f64, f64::max);
-            let qids: Vec<&str> = idxs.iter().map(|&i| q_centroids[i].0.as_str()).collect();
-            let qnames: Vec<&str> = idxs.iter().map(|&i| q_centroids[i].1.as_str()).collect();
+            let mut pairs: Vec<(&str, &str)> = idxs
+                .iter()
+                .map(|&i| (q_centroids[i].0.as_str(), q_centroids[i].1.as_str()))
+                .collect();
+            pairs.sort_by(|a, b| a.0.cmp(b.0));
+            let qids: Vec<&str> = pairs.iter().map(|p| p.0).collect();
+            let qnames: Vec<&str> = pairs.iter().map(|p| p.1).collect();
             let mut best_name: Option<String> = None;
             let mut best_source: Option<&'static str> = None;
             let mut best_dist = f64::INFINITY;
@@ -2335,26 +2340,97 @@ impl MapsMeta {
                     };
                 }
             }
-            let cid = format!(
-                "{}:cluster:{}",
-                map.id,
-                best_name
-                    .as_deref()
-                    .unwrap_or_else(|| qids.first().copied().unwrap_or("zone"))
-            );
-            clusters_json.push(serde_json::json!({
-                "id": cid,
-                "name": best_name,
-                "label_source": best_source,
-                "label_distance": if best_dist.is_finite() { Some((best_dist * 1000.0).round() / 1000.0) } else { None },
-                "x": (cx * 100000.0).round() / 100000.0,
-                "y": (cy * 100000.0).round() / 100000.0,
-                "quest_ids": qids,
-                "quest_names": qnames,
-                "quest_count": count,
-                "max_leverage": max_lev,
-            }));
+            // Deterministic unique cluster ID derived from sorted member IDs + centroid.
+            let mut hash: u64 = 0xcbf29ce484222325;
+            for qid in &qids {
+                for b in qid.as_bytes() {
+                    hash ^= *b as u64;
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+                hash ^= 0xff;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            let cx_r = (cx * 1000.0).round() as i64;
+            let cy_r = (cy * 1000.0).round() as i64;
+            let cid = format!("{}:cluster:{:08x}-{}-{}", map.id, hash as u32, cx_r, cy_r);
+            raw_clusters.push((
+                cid,
+                best_name,
+                best_source,
+                best_dist,
+                cx,
+                cy,
+                qids,
+                qnames,
+                count,
+                max_lev,
+            ));
         }
+
+        // Disambiguate duplicate display names deterministically while keeping
+        // the sourced POI name intact (never inventing a callout name).
+        let mut by_base_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (idx, c) in raw_clusters.iter().enumerate() {
+            if let Some(ref base) = c.1 {
+                by_base_name.entry(base.clone()).or_default().push(idx);
+            }
+        }
+        let mut display_names: Vec<Option<String>> = raw_clusters.iter().map(|c| c.1.clone()).collect();
+        for (base, mut idxs) in by_base_name {
+            if idxs.len() < 2 {
+                continue;
+            }
+            idxs.sort_by(|&a, &b| {
+                raw_clusters[a]
+                    .5
+                    .total_cmp(&raw_clusters[b].5)
+                    .then_with(|| raw_clusters[a].4.total_cmp(&raw_clusters[b].4))
+                    .then_with(|| raw_clusters[a].0.cmp(&raw_clusters[b].0))
+            });
+            if idxs.len() == 2 {
+                let (i0, i1) = (idxs[0], idxs[1]);
+                let dx = raw_clusters[i1].4 - raw_clusters[i0].4;
+                let dy = raw_clusters[i1].5 - raw_clusters[i0].5;
+                if dx.abs() < 0.005 && dy.abs() < 0.005 {
+                    display_names[i0] = Some(format!("{} (#1)", base));
+                    display_names[i1] = Some(format!("{} (#2)", base));
+                } else if dx.abs() >= dy.abs() {
+                    if dx >= 0.0 {
+                        display_names[i0] = Some(format!("{} (W)", base));
+                        display_names[i1] = Some(format!("{} (E)", base));
+                    } else {
+                        display_names[i0] = Some(format!("{} (E)", base));
+                        display_names[i1] = Some(format!("{} (W)", base));
+                    }
+                } else {
+                    display_names[i0] = Some(format!("{} (N)", base));
+                    display_names[i1] = Some(format!("{} (S)", base));
+                }
+            } else {
+                for (rank, &idx) in idxs.iter().enumerate() {
+                    display_names[idx] = Some(format!("{} (#{})", base, rank + 1));
+                }
+            }
+        }
+
+        let mut clusters_json: Vec<serde_json::Value> = raw_clusters
+            .into_iter()
+            .zip(display_names)
+            .map(|((cid, _base, best_source, best_dist, cx, cy, qids, qnames, count, max_lev), name)| {
+                serde_json::json!({
+                    "id": cid,
+                    "name": name,
+                    "label_source": best_source,
+                    "label_distance": if best_dist.is_finite() { Some((best_dist * 1000.0).round() / 1000.0) } else { None },
+                    "x": (cx * 100000.0).round() / 100000.0,
+                    "y": (cy * 100000.0).round() / 100000.0,
+                    "quest_ids": qids,
+                    "quest_names": qnames,
+                    "quest_count": count,
+                    "max_leverage": max_lev,
+                })
+            })
+            .collect();
         clusters_json.sort_by(|a, b| {
             let la = a.get("max_leverage").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let lb = b.get("max_leverage").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -2364,6 +2440,25 @@ impl MapsMeta {
                 cb.cmp(&ca)
             })
         });
+
+        // Data Fix A: filter `quest_steps` to quests belonging to this map
+        // (pinned and unpinned quests keep their steps; unrelated active quests drop).
+        let mut map_qids: HashSet<String> = HashSet::new();
+        for p in &pin_json {
+            if let Some(qid) = p.get("quest_id").and_then(|v| v.as_str()) {
+                if !qid.is_empty() {
+                    map_qids.insert(qid.to_string());
+                }
+            }
+        }
+        for u in &unpinned_json {
+            if let Some(qid) = u.get("quest_id").and_then(|v| v.as_str()) {
+                if !qid.is_empty() {
+                    map_qids.insert(qid.to_string());
+                }
+            }
+        }
+        quest_steps_map.retain(|qid, _| map_qids.contains(qid));
 
         let pin_count = pin_json.len();
         let unpinned_count = unpinned_json.len();
@@ -3559,10 +3654,21 @@ mod tests {
             assert_eq!(lbl["name"], lbl["text"]);
         }
 
-        // Clusters carry real sourced POI callout names, never generic "N quests here".
+        // Data Fix A: unrelated active quests are excluded from `quest_steps`.
+        let customs_qids = customs["quest_steps"].as_object().unwrap();
+        assert!(customs_qids.contains_key("66b38e144f2ab7cc530c3fe7"));
+        let factory_qids = factory["quest_steps"].as_object().unwrap();
+        assert!(factory_qids.contains_key("66b38e144f2ab7cc530c3fe7"));
+        assert!(!factory_qids.contains_key("59c124d686f774189b3c843f"));
+
+        // Clusters carry real sourced POI callout names, never generic "N quests here",
+        // and every cluster id is unique.
         let clusters = customs["clusters"].as_array().unwrap();
         assert!(!clusters.is_empty());
+        let mut seen_ids = std::collections::HashSet::new();
         for cl in clusters {
+            let cid = cl["id"].as_str().unwrap();
+            assert!(seen_ids.insert(cid), "duplicate cluster id: {}", cid);
             let name = cl["name"].as_str().expect("cluster name sourced from labels");
             assert!(!name.is_empty());
             assert!(!name.contains("quests here"));
