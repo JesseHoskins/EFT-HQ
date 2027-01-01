@@ -42,8 +42,8 @@
       "next": null,
       "note": "The Guiding Hand chain (6afff81825e7cd0e1237ebba, 7/7). Type: Completion. Prereq: Last Trump Card. Location: End of the Line (6abfb97d7cf98258c40ebf11). Unlocks Sunset of the Old World - Part 1 (6afff81825e7cd0e1237ec92). Rewards (template): +65,000 EXP, 400,000 Roubles, 1x Weapon case, 1x Rad Soil project series data. Source: SP-Tushonka/SeasonBackport (main @ 32b98649).",
       "objectives": [
-        "Visit the elevator shaft on End of the Line (eol_elevator_shaft_visit)",
-        "Visit the ventilation shaft on End of the Line (eol_ventilation_shaft_visit)",
+        "Visit the elevator shaft on End of the Line",
+        "Visit the ventilation shaft on End of the Line",
         "Find and hand over the Case with NODE-3 research reports"
       ],
       "trader": "Jaeger"
@@ -54,9 +54,9 @@
       "next": "6afff81825e7cd0e1237ebbb",
       "note": "The Guiding Hand chain (6afff81825e7cd0e1237ebba, 1/7). Type: Exploration. Prereqs: Jaeger LL2, quest 68c6a4ece3e3d7f69d0a5bd9 (not in SeasonBackport or tarkov-meta). Rewards (template): +28,000 EXP, 275,000 Roubles, 2x CMS surgical kit. Source: SP-Tushonka/SeasonBackport (main @ 32b98649).",
       "objectives": [
-        "Visit the Woods transit area on Reserve (rezerve_eol_transit_woods_visit)",
-        "Visit the first guard barracks on Reserve (rezerve_eol_vohr_barracks_1_visit)",
-        "Visit the second guard barracks on Reserve (rezerve_eol_vohr_barracks_2_visit)"
+        "Visit the Woods transit area on Reserve",
+        "Visit the first guard barracks on Reserve",
+        "Visit the second guard barracks on Reserve"
       ],
       "trader": "Jaeger"
     },
@@ -78,9 +78,9 @@
       "next": "6b15df609298d1d930024d69",
       "note": "The Guiding Hand branch sub-quest (own chain 6b15e134e7c0016e0c0b0bae; contributes 1/3 to In Beast's Skin via quest variable 6b15e028b3961607ea08d699). Type: Completion. Prereq: Trails. Unlocks Killer's knife at Jaeger LL1 on accept. Rewards (template): +28,000 EXP, 275,000 Roubles, 2x Tokarev SVT-40 7.62x54R rifle, 4x SVT-40 10-round magazine, 4x 7.62x54mm R LPS gzh ammo pack (20 pcs). Source: SP-Tushonka/SeasonBackport (main @ 32b98649).",
       "objectives": [
-        "Stash a Killer's knife on Lighthouse, 15s (lighthouse_eol_alpinist_leave_item_knife)",
-        "Stash a Killer's knife on Reserve, 15s (rezerve_eol_alpinist_leave_item_knife)",
-        "Stash a Killer's knife on Shoreline, 15s (shoreline_eol_alpinist_leave_item_knife)"
+        "Stash a Killer's knife on Lighthouse, 15s",
+        "Stash a Killer's knife on Reserve, 15s",
+        "Stash a Killer's knife on Shoreline, 15s"
       ],
       "trader": "Jaeger"
     },
@@ -113,11 +113,11 @@
       "next": "6afff81825e7cd0e1237ec23",
       "note": "The Guiding Hand chain (6afff81825e7cd0e1237ebba, 4/7). Type: Multi. Prereq: In Beast's Skin. Location: End of the Line (6abfb97d7cf98258c40ebf11). Rewards (template): +65,000 EXP, 400,000 Roubles, 2x Grizzly medical kit, 2x Surv12 field surgical kit. Source: SP-Tushonka/SeasonBackport (main @ 32b98649).",
       "objectives": [
-        "Visit End of the Line for the first time (eol_visit_first_time)",
-        "Find Boris's body on End of the Line (eol_boris_body_find)",
+        "Visit End of the Line for the first time",
+        "Find Boris's body on End of the Line",
         "Listen to Boris's final recording (after finding Boris's body)",
-        "Visit Povodyr's prisoners' room (eol_povodyr_prisoners_room_visit)",
-        "Visit Povodyr's initiation place (eol_povodyr_initiation_place_visit)",
+        "Visit Povodyr's prisoners' room",
+        "Visit Povodyr's initiation place",
         "Find and hand over the Rostekhnadzor report",
         "Find the Tunnel map in raid",
         "Find and hand over A.P.'s order"
@@ -130,10 +130,10 @@
       "next": "6afff81825e7cd0e1237ec46",
       "note": "The Guiding Hand chain (6afff81825e7cd0e1237ebba, 5/7). Type: Completion. Prereq: Invitation. Location: End of the Line (6abfb97d7cf98258c40ebf11). Rewards (template): +65,000 EXP, 400,000 Roubles, 1x S I C C organizational pouch. Source: SP-Tushonka/SeasonBackport (main @ 32b98649).",
       "objectives": [
-        "Eliminate 5 Povodyr followers (followerPovadyr) on End of the Line",
-        "Search the laboratory hall on End of the Line (eol_laboratory_hall_search)",
-        "Search the laboratory security room on End of the Line (eol_laboratory_security_room_search)",
-        "Search the laboratory experiment zone on End of the Line (eol_laboratory_experiment_zone_search)",
+        "Eliminate 5 Povodyr followers on End of the Line",
+        "Search the laboratory hall on End of the Line",
+        "Search the laboratory security room on End of the Line",
+        "Search the laboratory experiment zone on End of the Line",
         "Find and hand over the Note to Pyotr"
       ],
       "trader": "Jaeger"
@@ -144,7 +144,7 @@
       "next": "6afff81825e7cd0e1237ebb0",
       "note": "The Guiding Hand chain (6afff81825e7cd0e1237ebba, 6/7). Type: Exploration. Prereq: Price of Scientific Discovery. Location: End of the Line (6abfb97d7cf98258c40ebf11). Rewards (template): +65,000 EXP, 400,000 Roubles, 1x HK G28 7.62x51 marksman rifle, 2x HK417/G28 20-round magazine, 4x 7.62x51mm M80 ammo pack (20 pcs). Source: SP-Tushonka/SeasonBackport (main @ 32b98649).",
       "objectives": [
-        "Visit the reactor hall on End of the Line (eol_reactor_hall_visit)",
+        "Visit the reactor hall on End of the Line",
         "Read the Engineers' note"
       ],
       "trader": "Jaeger"
@@ -687,7 +687,9 @@
           },
           "note": "Owner-confirmed gate: completing Decapitate the Hydra alone does not allow buying this case — Peacekeeper LL3 is required for the barter. In and Out runs parallel to Hydra and is not required."
         }
-      ]
+      ],
+      "variant_of": "ammo-case",
+      "slots": 63
     },
     {
       "id": "untar-medicine-case",
@@ -713,7 +715,9 @@
           },
           "note": "Curated pattern: Peacekeeper LL3 applied to mirror the owner-confirmed UNTAR Ammo Case gate. Verify in game once Radio Silence is complete; tarkov.dev barters lists Peacekeeper LL2 without a task unlock."
         }
-      ]
+      ],
+      "variant_of": "medicine-case",
+      "slots": 80
     },
     {
       "id": "untar-plate-case",
@@ -739,7 +743,9 @@
           },
           "note": "Curated pattern: Peacekeeper LL3 applied to mirror the owner-confirmed UNTAR Ammo Case gate. Verify in game once Crisis of Confidence is complete; tarkov.dev barters lists Peacekeeper LL3 without a task unlock."
         }
-      ]
+      ],
+      "variant_of": "plate-case",
+      "slots": 112
     },
     {
       "id": "untar-magazine-case",
@@ -769,7 +775,9 @@
           },
           "note": "Curated pattern: Peacekeeper LL3 applied to mirror the owner-confirmed UNTAR Ammo Case gate. Unlocks once EITHER Field Tribunal or Damage Control is complete (and Lv30). tarkov.dev barters lists Peacekeeper LL4 without a task unlock."
         }
-      ]
+      ],
+      "variant_of": "magazine-case",
+      "slots": 80
     },
     {
       "id": "ammo-case",
@@ -777,7 +785,9 @@
       "item_id": "5aafbde786f774389d0cbc0f",
       "derive_paths": true,
       "subtitle": "49-slot standard case — barters, trader buy & quest rewards",
-      "note": "Separate item from the 63-slot UNTAR Ammo Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards."
+      "note": "Separate item from the 63-slot UNTAR Ammo Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards.",
+      "variant_of": "untar-ammo-case",
+      "slots": 49
     },
     {
       "id": "medicine-case",
@@ -785,7 +795,9 @@
       "item_id": "5aafbcd986f7745e590fff23",
       "derive_paths": true,
       "subtitle": "64-slot standard case — barters, trader buy & quest rewards",
-      "note": "Separate item from the 80-slot UNTAR Medicine Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards."
+      "note": "Separate item from the 80-slot UNTAR Medicine Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards.",
+      "variant_of": "untar-medicine-case",
+      "slots": 64
     },
     {
       "id": "magazine-case",
@@ -793,7 +805,9 @@
       "item_id": "5c127c4486f7745625356c13",
       "derive_paths": true,
       "subtitle": "64-slot standard case — craft, barter, trader buy & quest rewards",
-      "note": "Separate item from the 80-slot UNTAR Magazine Case. Acquisition paths are derived from tarkov.dev barters, trader offers, crafts, and quest rewards."
+      "note": "Separate item from the 80-slot UNTAR Magazine Case. Acquisition paths are derived from tarkov.dev barters, trader offers, crafts, and quest rewards.",
+      "variant_of": "untar-magazine-case",
+      "slots": 64
     },
     {
       "id": "plate-case",
@@ -801,7 +815,9 @@
       "item_id": "67600929bd0a0549d70993f6",
       "derive_paths": true,
       "subtitle": "96-slot standard case — barter, trader buy & quest rewards",
-      "note": "Separate item from the 112-slot UNTAR Ballistic Plate Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards."
+      "note": "Separate item from the 112-slot UNTAR Ballistic Plate Case. Acquisition paths are derived from tarkov.dev barters, trader offers, and quest rewards.",
+      "variant_of": "untar-plate-case",
+      "slots": 96
     },
     {
       "id": "untar-line",
@@ -2467,6 +2483,17 @@
         "x": 0.61,
         "y": 0.269,
         "source": "shipped maps-meta extract position: Stylobate Building Elevator"
+      }
+    ]
+  },
+  "target_chain_groups": {
+    "untar": [
+      {
+        "members": [
+          "Decapitate the Hydra",
+          "In and Out"
+        ],
+        "note": "Both required before Full Disclosure"
       }
     ]
   }
