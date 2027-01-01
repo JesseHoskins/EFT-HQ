@@ -556,6 +556,42 @@ def main():
         "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "maps": out_maps,
     }
+    # Regression guard (Dec 31, 2026): tarkov.dev restructured its
+    # maps dataset — vehicle extracts renamed/removed upstream and
+    # raw internal ids (e.g. "woods_swimmer_exit") leaking as
+    # display names; total extracts dropped 141 -> 130. CI fetches
+    # live data before testing and packaging, so a degraded fetch
+    # must never overwrite the shipped last-known-good file.
+    # Doctrine: fetch failure preserves the dataset; fetch
+    # REGRESSION preserves it too.
+    if os.path.exists(OUT_META):
+        try:
+            with open(OUT_META, encoding="utf-8") as f:
+                existing = json.load(f)
+            old_total = sum(
+                len(m.get("extracts", []))
+                for m in existing.get("maps", {}).values()
+            )
+            new_total = sum(len(m.get("extracts", [])) for m in out_maps.values())
+            raw_names = [
+                e["name"]
+                for m in out_maps.values()
+                for e in m.get("extracts", [])
+                if "_" in e.get("name", "")
+            ]
+            if new_total < old_total * 0.95 or raw_names:
+                print(
+                    f"maps fetch REGRESSED: extracts {old_total} -> {new_total}, "
+                    f"raw internal names: {raw_names[:5]} — "
+                    "existing maps-meta.json preserved",
+                    file=sys.stderr,
+                )
+                return 1
+        except Exception as e:
+            print(
+                f"warn: regression guard could not read existing maps-meta ({e}); writing fresh data",
+                file=sys.stderr,
+            )
     os.makedirs(os.path.dirname(OUT_META), exist_ok=True)
     tmp_path = OUT_META + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:

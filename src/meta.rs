@@ -1718,6 +1718,23 @@ impl MapsMeta {
             let q_map = q.get("map").and_then(|v| v.as_str()).unwrap_or("");
             let q_map_matches = q_map.eq_ignore_ascii_case(&map.name)
                 || q_map.eq_ignore_ascii_case(&map.id);
+            // v2.29: a multi-map quest belongs to every map in its
+            // snapshot `maps` list, not only its primary map. The old
+            // rule (primary map OR this map's tasks dataset) silently
+            // dropped such quests from maps whose dataset lacks them
+            // — The Tarkov Shooter - Part 1 vanished from Ground Zero
+            // while Dispatch counted it runnable there. The client's
+            // computeMaps population uses the same maps list, so the
+            // two derivations now agree on membership; positionless
+            // inclusions land in the unpinned list, as before.
+            let q_maps: Vec<&str> = q
+                .get("maps")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            let q_maps_match = q_maps
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&map.name) || m.eq_ignore_ascii_case(&map.id));
 
             let task_opt: Option<&MapTaskMeta> = map.tasks.get(qid).or_else(|| {
                 if !crate::parser::is_24hex(qid) {
@@ -1729,7 +1746,7 @@ impl MapsMeta {
                 }
             });
 
-            if !q_map_matches && task_opt.is_none() {
+            if !q_map_matches && !q_maps_match && task_opt.is_none() {
                 continue;
             }
 
@@ -1744,7 +1761,9 @@ impl MapsMeta {
             if trader != "Unknown" {
                 traders_set.insert(trader.clone());
             }
-            let multi_map = task_opt.map(|t| !t.primary_map).unwrap_or(false);
+            let multi_map = task_opt
+                .map(|t| !t.primary_map)
+                .unwrap_or_else(|| q_maps.len() > 1 || (!q_map.is_empty() && q_maps_match && !q_map_matches));
             // v2.20B: carry the quest's Dispatch leverage into the map
             // view so the Maps rail can order and badge by it.
             let q_leverage = q.get("leverage").and_then(|v| v.as_f64());
@@ -2669,6 +2688,44 @@ mod tests {
     }
 
     #[test]
+    fn maps_meta_v229_multimap_quest_appears_on_secondary_map() {
+        // Regression (Track E divergence): The Tarkov Shooter - Part 1
+        // has no primary map and is absent from Ground Zero's tasks
+        // dataset, but its snapshot `maps` list includes Ground Zero.
+        // The map view must include it (as an unpinned entry — it has
+        // no zone data there), matching the client's runnable
+        // population for the map.
+        let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
+        let snapshot = serde_json::json!({
+            "quests": [{
+                "id": "5bc4776586f774512d07cf05",
+                "key": "5bc4776586f774512d07cf05",
+                "name": "The Tarkov Shooter - Part 1",
+                "trader": "Jaeger",
+                "maps": ["Customs", "Factory", "Ground Zero", "Woods"],
+                "state": "active"
+            }]
+        });
+        let view = maps.build_map_view("ground-zero", &snapshot).unwrap();
+        let in_pins = view["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["quest_name"] == "The Tarkov Shooter - Part 1");
+        let unpinned = view["unpinned"].as_array().unwrap();
+        let in_unpinned = unpinned
+            .iter()
+            .any(|u| u["quest_name"] == "The Tarkov Shooter - Part 1");
+        assert!(in_pins || in_unpinned, "multi-map quest must appear on Ground Zero");
+        assert!(in_unpinned, "no Ground Zero zone data — the entry is unpinned");
+        let entry = unpinned
+            .iter()
+            .find(|u| u["quest_name"] == "The Tarkov Shooter - Part 1")
+            .unwrap();
+        assert_eq!(entry["multi_map"], true);
+    }
+
+    #[test]
     fn maps_meta_embedded_woods_bundle_parses_cleanly() {
         let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
         let view = maps
@@ -2682,13 +2739,39 @@ mod tests {
 
     #[test]
     fn maps_meta_v228_extract_classes_join_with_draft_counts() {
-        // The shipped curation must reproduce the Phase 0 draft exactly:
-        // 141 extracts typed (PMC 52 / Scav 47 / Shared 18 / Co-op 9 /
-        // UNTAR 15) with 64 recorded requirements.
+        // The Phase 0 draft totals (141 extracts typed — PMC 52 /
+        // Scav 47 / Shared 18 / Co-op 9 / UNTAR 15 — with 64 recorded
+        // requirements) are asserted against the CURATION itself
+        // (season_overrides.json, which no fetcher ever writes), NOT
+        // against the joined view. CI's windows job fetches live
+        // upstream data before testing, and on Dec 31, 2026
+        // tarkov.dev restructured its maps dataset (extracts
+        // 141 -> 130, vehicle extracts renamed/removed): asserting
+        // shipped totals against the view made the suite hostage to
+        // upstream drift. The view assertions below are therefore
+        // join-consistency checks that hold at any upstream state:
+        // every view extract is validly typed, and every curation
+        // entry whose (id, faction) exists in the current maps-meta
+        // joins with its curated class and verbatim requirements.
         let maps = MapsMeta::load(Path::new("__nonexistent_dir_for_fallback__"));
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut total = 0usize;
         let mut req_total = 0usize;
+        for cmap in maps.extract_classes.values() {
+            for e in &cmap.extracts {
+                *counts.entry(e.class.clone()).or_default() += 1;
+                total += 1;
+                req_total += e.requirements.len();
+            }
+        }
+        assert_eq!(total, 141);
+        assert_eq!(counts.get("pmc"), Some(&52));
+        assert_eq!(counts.get("scav"), Some(&47));
+        assert_eq!(counts.get("shared"), Some(&18));
+        assert_eq!(counts.get("co-op"), Some(&9));
+        assert_eq!(counts.get("untar"), Some(&15));
+        assert_eq!(req_total, 64);
+
         for id in [
             "woods",
             "interchange",
@@ -2703,24 +2786,50 @@ mod tests {
             let view = maps
                 .build_map_view(id, &serde_json::json!({ "quests": [] }))
                 .unwrap();
-            for e in view["extracts"].as_array().unwrap() {
+            let view_extracts = view["extracts"].as_array().unwrap();
+            for e in view_extracts {
                 let t = e["type"].as_str().unwrap();
                 assert!(
                     matches!(t, "pmc" | "scav" | "shared" | "co-op" | "untar"),
                     "{id}: unexpected extract type {t}"
                 );
-                *counts.entry(t.to_string()).or_default() += 1;
-                total += 1;
-                req_total += e["requirements"].as_array().unwrap().len();
+            }
+            if let (Some(cmap), Some(raw)) = (
+                maps.extract_classes.get(id),
+                maps.maps.get(id),
+            ) {
+                for entry in &cmap.extracts {
+                    let present = raw
+                        .extracts
+                        .iter()
+                        .any(|x| x.id == entry.id && x.faction == entry.faction);
+                    if !present {
+                        continue;
+                    }
+                    let joined = view_extracts
+                        .iter()
+                        .find(|e| {
+                            e["id"].as_str() == Some(entry.id.as_str())
+                                && e["faction"].as_str() == Some(entry.faction.as_str())
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("{id}: curated extract {} missing from view", entry.id)
+                        });
+                    assert_eq!(
+                        joined["type"].as_str(),
+                        Some(entry.class.as_str()),
+                        "{id}: extract {} joined with the wrong class",
+                        entry.id
+                    );
+                    assert_eq!(
+                        joined["requirements"].as_array().unwrap().len(),
+                        entry.requirements.len(),
+                        "{id}: extract {} requirements did not ship verbatim",
+                        entry.id
+                    );
+                }
             }
         }
-        assert_eq!(total, 141);
-        assert_eq!(counts.get("pmc"), Some(&52));
-        assert_eq!(counts.get("scav"), Some(&47));
-        assert_eq!(counts.get("shared"), Some(&18));
-        assert_eq!(counts.get("co-op"), Some(&9));
-        assert_eq!(counts.get("untar"), Some(&15));
-        assert_eq!(req_total, 64);
 
         // Factory Gate 3 ships twice under one id: the (id, faction)
         // join must keep the pmc entry pmc and the scav entry scav.

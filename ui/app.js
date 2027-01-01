@@ -123,6 +123,7 @@ let activeView = "dispatch";
 let selectedMap = null;
 let lens = "all";
 let bgOpen = false;
+let skippedOpen = false;
 let unidOpen = false;
 let unidHasAutoOpened = false;
 let dailiesOpen = false;
@@ -302,6 +303,18 @@ const mapHighlightQuestKeys = new Set();
 let mapHighlightLabel = "";
 // v2.20B: right-rail quest groups collapsed by the user.
 const mapCollapsedQuests = new Set();
+// v2.29: pin-cluster declutter state — the cluster (by member pin
+// keys) currently fanned open on the canvas, the fitted scale the
+// cluster math is anchored to, and the rail's cluster sections the
+// user collapsed (keyed "<mapId>:<cluster name>").
+let mapOpenCluster = null;
+let mapFitScale = 0;
+const mapCollapsedClusters = new Set();
+// v2.29: rail section toggles — maps whose Skipped band is expanded
+// (their skipped pins render muted), ride-along band, extracts rows.
+const mapSkippedOpen = new Set();
+let mapRideBandOpen = false;
+let mapExtractsOpen = false;
 // v2.20B: Dispatch "Open on Map" deep link target, resolved once the
 // maps list has loaded.
 let pendingMapName = "";
@@ -317,17 +330,27 @@ const mapViewState = {
 };
 const expandedOppKeys = new Set();
 const packedItems = new Set();
-// v2.25B: +Raid stacking state — Map<map name, Set<quest key>> of
-// opportunistic quests the player pulled into BRING. Seeded once from
-// settings (raid_stack), written back through PATCH /api/settings.
-const raidStack = new Map();
-let raidStackApplied = false;
-// v2.26: the Maps view's per-map scope choice — Map<map name, true>
-// for maps flipped to the full slate; absent = run-plan scope.
-// Seeded once from settings (maps_show_all), written back through
-// PATCH /api/settings, same discipline as raid_stack.
-const mapsShowAll = new Map();
-let mapsShowAllApplied = false;
+// v2.29: BRING buckets expanded past the 12-chip cap (per variant+kind).
+const expandedPackKinds = new Set();
+// v2.29 (The Sweep): per-map SKIP state — Map<map name, Set<quest
+// key>> of quests the player took OUT of a map's run. The run is
+// every doable quest by default; Skip is the opt-out that replaces
+// v2.25B's +Raid stacking (raid_stack is ignored, not converted —
+// a stack meant "extra in," never "skip the rest"; the server store
+// stays for compat). Seeded once from settings (raid_skip), written
+// back through PATCH /api/settings, same discipline as raid_stack.
+const raidSkip = new Map();
+let raidSkipApplied = false;
+// v2.29: per-map ARMED Conditional state — Map<map name, Set<quest
+// key>> of special-entry quests (transit-in / night-only / kit
+// conflict) the player armed into a map's run. Conditionals default
+// OUT of pins and BRING; arming is the one surviving opt-in. Seeded
+// once from settings (raid_armed), same discipline as raid_skip.
+// (v2.26's maps_show_all scope choice is retired: there is one
+// scope now — the sweep — so the client no longer reads or writes
+// that store either.)
+const raidArmed = new Map();
+let raidArmedApplied = false;
 const pendingKeys = new Set();
 const pendingMappingKeys = new Set();
 const pendingRepTraders = new Set();
@@ -622,10 +645,16 @@ function questRequiresNight(q) {
 // snapshots built by older binaries, deriving the same split from
 // what those snapshots carry (FIR obligations, objective text).
 function questClass(q) {
+  const names = questMapNames(q).map(normalizeQuestMapName);
+  // v2.29: a quest whose resolved maps include a real map is not
+  // mapless, whatever a snapshot stamped on it (the server no longer
+  // stamps a class when a map resolved — see state.rs; this guard
+  // keeps pre-fix snapshots consistent too, so the client's
+  // population and the map view agree: Who's in Charge Here is a
+  // Streets quest, not an undocumented mapless one).
+  if (names.some((m) => m !== ANYWHERE_MAP)) return null;
   const c = q?.quest_class;
   if (c === "stash" || c === "ridealong" || c === "undocumented") return c;
-  const names = questMapNames(q).map(normalizeQuestMapName);
-  if (names.some((m) => m !== ANYWHERE_MAP)) return null;
   const b = q?.bring && typeof q.bring === "object" ? q.bring : null;
   const bringEmpty = !b || ["keys", "fir_items", "items", "kit", "stash", "quest_items", "markers"]
     .every((k) => !(Array.isArray(b[k]) && b[k].length));
@@ -3518,29 +3547,39 @@ function renderDispatch() {
   wireDispatchEvents();
 }
 
-// v2.20B: ONE pack derivation for Dispatch's BRING strip and the Maps
-// pack strip, fed by the server-side per-quest `bring` object (the same
-// graph the quest cards use) — the two pages can never disagree again.
-// Groups: keys / items (non-FiR required: toolsets, plant & use items) /
-// kit (required weapons) / markers. Every entry carries the quests that
-// need it: attribution is part of the data, not an afterthought.
-// v2.25B: opts.quests narrows the derivation to an explicit quest set
-// (Dispatch: Top 3 + stacked) — Maps passes no opts and keeps the
-// whole-map scope. opts.topKeys marks entries whose contributors are
-// all outside the Top 3 with `opt: true` (rendered with an Opt tag).
+// v2.20B: ONE pack derivation for the Maps BRING strip and the
+// Dispatch run summary, fed by the server-side per-quest `bring`
+// object (the same graph the quest cards use) — the two surfaces
+// can never disagree. Groups: keys / items (non-FiR required:
+// toolsets, plant & use items) / kit (required weapons) / markers /
+// obtain (quest items + FiR finds owed in raid). Every entry carries
+// the quests that need it: attribution is part of the data, not an
+// afterthought.
+// v2.29: opts.quests is the explicit quest set the carried buckets
+// aggregate over (the sweep run, plus ride-alongs whose carried
+// needs join through these same buckets). opts.obtainQuests is the
+// set the OBTAIN section aggregates over — the run quests only:
+// ride-along FiR obligations stay on their chips, not in every
+// map's BRING. Count semantics split by bucket (Track E): CARRY
+// buckets (keys, kit) take the max across quests — one Toolset, one
+// key serves every quest that needs it; CONSUMED/PLACED buckets
+// (items, markers) and obtain obligations SUM across quests — two
+// quests placing 2 MS2000s each owe 4 markers in one run.
 function buildPackGroups(mapEntry, opts = {}) {
-  const buckets = { keys: new Map(), items: new Map(), kit: new Map(), markers: new Map() };
+  const buckets = { keys: new Map(), items: new Map(), kit: new Map(), markers: new Map(), obtain: new Map() };
   const icons = S?.item_icons || {};
-  const add = (bucket, name, icon, count, q) => {
+  const add = (bucket, name, icon, count, q, mode = "max", extra = null) => {
     const label = String(name || "").trim();
     if (!label) return;
     let e = bucket.get(label);
     if (!e) {
-      e = { name: label, icon: icon || "", count: 1, quests: [], questKeys: [] };
+      e = { name: label, icon: icon || "", count: 0, quests: [], questKeys: [] };
       bucket.set(label, e);
     }
-    if (Number(count) > e.count) e.count = Number(count);
+    const n = Number(count) > 0 ? Number(count) : 1;
+    e.count = mode === "sum" ? e.count + n : Math.max(e.count, n);
     if (!e.icon && icon) e.icon = icon;
+    if (extra) Object.assign(e, extra);
     const qn = questDisplayName(q);
     if (!e.quests.includes(qn)) e.quests.push(qn);
     if (q?.key && !e.questKeys.includes(q.key)) e.questKeys.push(q.key);
@@ -3556,7 +3595,7 @@ function buildPackGroups(mapEntry, opts = {}) {
       for (const kn of q.keys || []) add(buckets.keys, kn, icons[String(kn)], 1, q);
     }
     if (b) {
-      for (const it of b.items || []) add(buckets.items, it?.name || it?.item, it?.icon, it?.count, q);
+      for (const it of b.items || []) add(buckets.items, it?.name || it?.item, it?.icon, it?.count, q, "sum");
       for (const kt of b.kit || []) add(buckets.kit, kt?.name || kt?.item, kt?.icon, 1, q);
     }
     // v2.25B addendum: markers come from the server's bring.markers
@@ -3564,9 +3603,23 @@ function buildPackGroups(mapEntry, opts = {}) {
     // snapshot carries the field; the text-pattern detection remains
     // only as a fallback for older snapshots.
     if (b && Array.isArray(b.markers)) {
-      for (const mk of b.markers) add(buckets.markers, mk?.name || mk?.item, mk?.icon, mk?.count, q);
+      for (const mk of b.markers) add(buckets.markers, mk?.name || mk?.item, mk?.icon, mk?.count, q, "sum");
     } else {
-      for (const mk of detectMarkers(q)) add(buckets.markers, mk, icons[mk], 1, q);
+      for (const mk of detectMarkers(q)) add(buckets.markers, mk, icons[mk], 1, q, "sum");
+    }
+  }
+  // v2.29: the obtain section — quest items and FiR finds the run
+  // must PRODUCE, from the same per-quest bring data. Before this,
+  // buildPackGroups never read quest_items/fir_items, so those
+  // obligations were invisible in BRING at any scope.
+  const obtainQuests = Array.isArray(opts.obtainQuests) ? opts.obtainQuests : quests;
+  for (const q of obtainQuests) {
+    const b = q.bring && typeof q.bring === "object" ? q.bring : null;
+    if (b) {
+      for (const f of b.quest_items || []) add(buckets.obtain, f?.name || f?.item, f?.icon, f?.count, q, "sum", { questItem: true });
+      for (const f of b.fir_items || []) add(buckets.obtain, f?.name || f?.item, f?.icon, f?.count, q, "sum", { fir: true });
+    } else {
+      for (const f of q.fir_items || []) add(buckets.obtain, f?.name || f?.item, icons[String(f?.name || f?.item || "")], f?.count, q, "sum", { fir: true });
     }
   }
   if (opts.topKeys) {
@@ -3581,13 +3634,19 @@ function buildPackGroups(mapEntry, opts = {}) {
     ["items", "Items"],
     ["kit", "Kit"],
     ["markers", "Markers"],
+    ["obtain", "Obtain in raid"],
   ];
   return order
-    .map(([kind, label]) => ({
-      kind,
-      label,
-      entries: [...buckets[kind].values()].sort((a, b) => a.name.localeCompare(b.name)),
-    }))
+    .map(([kind, label]) => {
+      const entries = [...buckets[kind].values()];
+      // v2.29: keys sort by contributing-quest count (the key that
+      // serves three quests is the efficient carry — seen first),
+      // then name. Every other bucket stays alphabetical.
+      entries.sort(kind === "keys"
+        ? (a, b) => (b.quests.length - a.quests.length) || a.name.localeCompare(b.name)
+        : (a, b) => a.name.localeCompare(b.name));
+      return { kind, label, entries };
+    })
     .filter((g) => g.entries.length);
 }
 
@@ -3616,10 +3675,22 @@ function renderPackStrip(mapEntry, opts = {}) {
       : "");
   const groupHtml = groups.map((g) => {
     const kindCls = g.kind === "keys" ? "key" : g.kind === "markers" ? "marker" : g.kind;
-    const chips = g.entries.map((e) => {
+    // v2.29: 12-chip cap per bucket with the BRING expand pattern —
+    // a key-heavy map late in the wipe stays scannable by
+    // construction; the expander reveals the rest in place.
+    const capKey = `${isMaps ? "maps" : "dispatch"}:${g.kind}`;
+    const expanded = expandedPackKinds.has(capKey);
+    const shownEntries = expanded ? g.entries : g.entries.slice(0, 12);
+    const moreBtn = g.entries.length > shownEntries.length
+      ? `<button type="button" class="pack-more-btn" data-pack-more="${esc(capKey)}">+<span class="num">${g.entries.length - shownEntries.length}</span> more</button>`
+      : "";
+    const chips = shownEntries.map((e) => {
       const icon = renderItemIcon(e.icon);
       const qty = e.count > 1 ? `<span class="qty">×<span class="num">${e.count}</span></span>` : "";
       const quests = packQuestsLabel(e);
+      const obtainTag = e.fir
+        ? `<span class="pack-fir-tag" title="Must be found in raid">FiR</span>`
+        : (e.questItem ? `<span class="pack-fir-tag" title="Quest item — obtained in raid, kept in the quest stash">Quest item</span>` : "");
       if (isMaps) {
         if (g.kind === "keys") {
           const active = mapHighlightLabel === e.name && mapHighlightQuestKeys.size > 0;
@@ -3627,7 +3698,7 @@ function renderPackStrip(mapEntry, opts = {}) {
             ${icon}<span>${esc(e.name)}</span>${quests}
           </button>`;
         }
-        return `<span class="pack-chip kind-${kindCls}">${icon}<span>${esc(e.name)}</span>${qty}${quests}</span>`;
+        return `<span class="pack-chip kind-${kindCls}">${icon}<span>${esc(e.name)}</span>${qty}${obtainTag}${quests}</span>`;
       }
       const pid = `${mapEntry.map}|${kindCls}|${e.name}`;
       const checked = packedItems.has(pid);
@@ -3639,7 +3710,7 @@ function renderPackStrip(mapEntry, opts = {}) {
     }).join("");
     return `<div class="pack-row">
       <div class="pack-group-label">${esc(g.label)}</div>
-      <div class="pack-items">${chips}</div>
+      <div class="pack-items">${chips}${moreBtn}</div>
     </div>`;
   }).join("");
 
@@ -3776,39 +3847,71 @@ function renderBackgroundRow(q) {
   </div>`;
 }
 
-// ---------- v2.25B: +Raid stacking, prep strip, ride-along band ----------
-function isStacked(mapName, q) {
-  const set = raidStack.get(mapName);
-  return !!set && set.has(q.key);
+// ---------- v2.29: Skip / Arm state, prep strip, ride-along band ----------
+// Skip and Arm are per-(map, quest) and durable, cloned from the
+// v2.25B raid_stack trio they replace: an in-page Map seeded once
+// from settings, written back through PATCH /api/settings.
+function makePersistedQuestSet(store, settingsKey) {
+  return {
+    has(mapName, q) {
+      const set = store.get(mapName);
+      return !!set && set.has(q.key);
+    },
+    set(mapName, q, on) {
+      let set = store.get(mapName);
+      if (!set) {
+        set = new Set();
+        store.set(mapName, set);
+      }
+      if (on) set.add(q.key);
+      else set.delete(q.key);
+      if (!set.size) store.delete(mapName);
+    },
+    async persist() {
+      try {
+        const obj = {};
+        for (const [m, set] of store) obj[m] = [...set];
+        const data = await fetchSnapshot("/api/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ [settingsKey]: obj }),
+        });
+        if (data && typeof data === "object") {
+          settingsData = { ...settingsData, ...data };
+        }
+      } catch {
+        // Best-effort like the other prefs; the in-page state still
+        // holds for this session.
+      }
+    },
+  };
 }
 
-function setStacked(mapName, q, on) {
-  let set = raidStack.get(mapName);
-  if (!set) {
-    set = new Set();
-    raidStack.set(mapName, set);
-  }
-  if (on) set.add(q.key);
-  else set.delete(q.key);
-  if (!set.size) raidStack.delete(mapName);
+const raidSkipStore = makePersistedQuestSet(raidSkip, "raid_skip");
+const raidArmedStore = makePersistedQuestSet(raidArmed, "raid_armed");
+
+function isSkipped(mapName, q) {
+  return raidSkipStore.has(mapName, q);
 }
 
-async function persistRaidStack() {
-  try {
-    const obj = {};
-    for (const [m, set] of raidStack) obj[m] = [...set];
-    const data = await fetchSnapshot("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ raid_stack: obj }),
-    });
-    if (data && typeof data === "object") {
-      settingsData = { ...settingsData, ...data };
-    }
-  } catch {
-    // Best-effort like the other Dispatch prefs; the in-page state
-    // still holds for this session.
-  }
+function setSkipped(mapName, q, on) {
+  raidSkipStore.set(mapName, q, on);
+}
+
+function persistRaidSkip() {
+  return raidSkipStore.persist();
+}
+
+function isArmed(mapName, q) {
+  return raidArmedStore.has(mapName, q);
+}
+
+function setArmed(mapName, q, on) {
+  raidArmedStore.set(mapName, q, on);
+}
+
+function persistRaidArmed() {
+  return raidArmedStore.persist();
 }
 
 // NEXT-STEP PREP: one line under BRING — the FIR items and keys the
@@ -3873,98 +3976,125 @@ function renderRideAlongBand(mapEntry) {
   </div>`;
 }
 
-// v2.25B: the Opportunistic row, split by kind. Stackable rows are
-// two lines — name + LEV, then the structured action digest — with a
-// +Raid toggle that feeds BRING. Special rows (conflictLabel set)
-// are muted and carry the conflict instead of a toggle.
-function renderStackableRow(q, mapName, conflictLabel) {
-  const isMs = matchesLens(q);
-  const isExp = expandedOppKeys.has(q.key);
-  const digest = questDigest(q) || (q.why ? String(q.why) : "");
-  const stacked = !conflictLabel && isStacked(mapName, q);
-  const levHtml = hasLeverageScore(q)
-    ? `<span class="lev-cell lev-num-only" title="Leverage score"><span class="lev-cell-top"><span class="lev-cell-label">LEV</span><span class="lev-num num">${esc(fmtLeverage(q))}</span></span></span>`
-    : "";
-  const metaItems = [];
-  if (isPassiveQuest(q)) metaItems.push(`<span class="passive-tag">Passive</span>`);
-  if (q.time_gated === true) metaItems.push(`<span class="timer-tag">starts a timer</span>`);
-  if (isMs) metaItems.push(`<span class="flag-amber">${lens === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
-  const u = unlockWeight(q);
-  if (u > 0) metaItems.push(`<span class="flag-muted">unlocks <span class="num">+${u}</span></span>`);
-  const action = conflictLabel
-    ? `<span class="conflict-tag">${esc(conflictLabel)}</span>`
-    : `<button type="button" class="raid-toggle ${stacked ? "on" : ""}" data-raid-toggle="${esc(q.key)}" aria-pressed="${stacked ? "true" : "false"}" title="${stacked ? "Stacked into BRING for this map — click to remove" : "Stack this quest into BRING for this map"}">${stacked ? "✓ Raid" : "+ Raid"}</button>`;
-  return `<div class="opp-item stack-item ${conflictLabel ? "is-special" : ""} ${isMs ? "is-milestone" : ""} ${isExp ? "expanded" : ""}">
-    <div class="opp-row" data-opp-toggle="${esc(q.key)}" aria-expanded="${isExp ? "true" : "false"}">
-      <div class="opp-left">
-        ${q.trader ? renderTraderPortrait(q.trader) : ""}
-        <div class="opp-body">
-          <div class="opp-body-top">
-            <span class="opp-name">${esc(questDisplayName(q))}</span>
-          </div>
-          ${digest ? `<div class="stack-digest">${esc(digest)}</div>` : ""}
-          ${metaItems.length ? `<div class="opp-meta">${metaItems.join("")}</div>` : ""}
-        </div>
-      </div>
-      <div class="opp-lev-rail">${levHtml}${action}</div>
-    </div>
-    ${isExp ? oppDetailHtml(q) : ""}
-  </div>`;
-}
-
-// v2.26: ONE split of a map's runnable quests into the Dispatch
-// brief's bands — High-Leverage Top-3, stackable/special
-// opportunistic, and the +Raid-stacked subset — shared by the
-// Dispatch brief itself and the Maps run-plan scope, so the two
-// pages can never disagree about what the plan is.
-function dispatchBriefSplit(mapEntry) {
-  const runnableNoTurnIn = mapEntry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q));
-  const activeRun = runnableNoTurnIn.filter((q) => !isPassiveQuest(q));
-  const sortedActive = [...activeRun].sort(compareLeverage);
-  const leverage = sortedActive.slice(0, 3);
-  const leverageKeys = new Set(leverage.map((q) => q.key));
-  const opportunistic = runnableNoTurnIn.filter((q) => !leverageKeys.has(q.key)).sort(compareOpportunistic);
-  // v2.25B: Opportunistic splits by stackability — quests that can
-  // ride this raid freely vs quests with a special entry condition
-  // or a kit conflict (transit from another map, night-only, kit).
-  const stackable = opportunistic.filter((q) => !questConflict(q, mapEntry.map));
-  const special = opportunistic.filter((q) => questConflict(q, mapEntry.map));
-  const stackedQs = stackable.filter((q) => isStacked(mapEntry.map, q));
-  const topKeys = new Set();
-  for (const q of leverage) {
-    topKeys.add(q.key);
-    if (q.id) topKeys.add(q.id);
+// v2.29 (The Sweep): ONE split of a map's runnable quests into the
+// run's parts — shared by the Dispatch brief (Headliners + the run
+// summary) and the Maps run itself, so the two pages can never
+// disagree about what the run is. Membership is a derivation, not
+// an assembly: EVERY doable quest is in the run by default and
+// leverage only orders and emphasizes.
+//
+// Doable (from data that exists, nothing invented): live ∧
+// identified (computeMaps already excludes unidentified) ∧ not
+// mapless (same) ∧ in this map's runnable set (≥1 objective here,
+// not blocked — runnable already encodes it) ∧ not a turn-in.
+// Named unmapped-seasonal quests ENTER the sweep (before v2.29 the
+// split dropped them from every band — the "quests seem missing"
+// failure); they can never be Lead (no LEV score).
+//
+// Partitions of the doable pool:
+//   skipped     — owner opted out per (map, quest); never hidden,
+//                 just out of pins/BRING until restored.
+//   conditional — special-entry quests (questConflict: transit-in,
+//                 night-only, kit). Listed and badged, but OUT of
+//                 pins and BRING until armed: their doability is
+//                 undecided until raid time, and silently carrying
+//                 a transit quest's gear would pollute BRING.
+//   lead        — top 3 non-passive, non-conditional by
+//                 compareLeverage: a headline marker, not a gate.
+//   rest        — the remaining non-passives, same leverage order
+//                 (ONE comparator for the whole run list, so the
+//                 Dispatch Headliners are literally its first 3).
+//   ridesFree   — passive quests: in the run, contributing nothing
+//                 to BRING by construction.
+function questKeyIdSet(quests) {
+  const s = new Set();
+  for (const q of quests) {
+    if (q.key) s.add(String(q.key));
+    if (q.id) s.add(String(q.id));
   }
-  return { runnableNoTurnIn, leverage, leverageKeys, opportunistic, stackable, special, stackedQs, topKeys };
+  return s;
 }
 
-// v2.26: the run plan for a map — the Dispatch brief's Top-3 plus
-// the quests stacked into BRING — resolved to the quest list and
-// the key/id set the Maps pins carry (pin.quest_id matches either,
-// the mapHighLeverageQuestKeys precedent). Derived from the SAME
-// split Dispatch renders, never a second derivation.
+function sweepSplit(mapEntry) {
+  const mapName = mapEntry.map;
+  const turnIns = mapEntry.runnable.filter((q) => isTurnInQuest(q));
+  const pool = mapEntry.runnable.filter((q) => !isTurnInQuest(q));
+  const skipped = pool.filter((q) => isSkipped(mapName, q));
+  const livePool = pool.filter((q) => !isSkipped(mapName, q));
+  const conditional = livePool.filter((q) => questConflict(q, mapName));
+  const conditionalArmed = conditional.filter((q) => isArmed(mapName, q));
+  const main = livePool.filter((q) => !questConflict(q, mapName));
+  const ridesFree = main.filter((q) => isPassiveQuest(q));
+  const nonPassive = main.filter((q) => !isPassiveQuest(q)).sort(compareLeverage);
+  const lead = nonPassive.slice(0, 3);
+  const rest = nonPassive.slice(3);
+  // The run list in its single leverage order: lead, rest, then
+  // passives (leverage order among themselves), then armed
+  // conditionals (leverage order among themselves).
+  const runQuests = [
+    ...lead,
+    ...rest,
+    ...ridesFree.sort(compareLeverage),
+    ...[...conditionalArmed].sort(compareLeverage),
+  ];
+  // BRING's carried buckets also read the any-map ride-alongs (a
+  // ride-along that genuinely needs a carried key/kit joins through
+  // the same buckets — see buildPackGroups); the obtain section
+  // aggregates over the run quests only.
+  const rides = globalRideAlongs();
+  const bringQuests = [...runQuests, ...rides];
+  // Stale-skip guard (data-derived): a skipped quest that is now
+  // the map's highest-leverage doable quest gets flagged in the
+  // skipped band, so a stale "not tonight" can never silently eat
+  // the map's top quest.
+  const topOfPool = pool.length ? [...pool].sort(compareLeverage)[0] : null;
+  const staleSkipKeys = new Set();
+  if (topOfPool && skipped.some((q) => q.key === topOfPool.key)) {
+    staleSkipKeys.add(topOfPool.key);
+    if (topOfPool.id) staleSkipKeys.add(String(topOfPool.id));
+  }
+  return {
+    mapName,
+    turnIns,
+    pool,
+    skipped,
+    conditional,
+    conditionalArmed,
+    lead,
+    rest,
+    ridesFree,
+    rides,
+    runQuests,
+    bringQuests,
+    leadKeys: questKeyIdSet(lead),
+    runKeys: questKeyIdSet(runQuests),
+    staleSkipKeys,
+  };
+}
+
+// v2.29: the run plan for a map — the full sweep minus skips, plus
+// armed conditionals — resolved to the quest list and the key/id
+// set the Maps pins carry (pin.quest_id matches either). Derived
+// from the SAME split Dispatch renders, never a second derivation.
 function mapRunPlan(mapName) {
   const entry = computeMaps().find((m) => m.map === mapName) || null;
   if (!entry) {
-    return { entry: null, top: [], stacked: [], quests: [], keys: new Set(), topKeys: new Set() };
+    return { entry: null, split: null, lead: [], quests: [], keys: new Set(), leadKeys: new Set() };
   }
-  const split = dispatchBriefSplit(entry);
-  const quests = [...split.leverage, ...split.stackedQs];
-  const keys = new Set();
-  const topKeys = new Set();
-  for (const q of split.leverage) {
-    if (q.key) { keys.add(String(q.key)); topKeys.add(String(q.key)); }
-    if (q.id) { keys.add(String(q.id)); topKeys.add(String(q.id)); }
-  }
-  for (const q of split.stackedQs) {
-    if (q.key) keys.add(String(q.key));
-    if (q.id) keys.add(String(q.id));
-  }
-  return { entry, top: split.leverage, stacked: split.stackedQs, quests, keys, topKeys };
+  const split = sweepSplit(entry);
+  return {
+    entry,
+    split,
+    lead: split.lead,
+    quests: split.runQuests,
+    keys: split.runKeys,
+    leadKeys: split.leadKeys,
+  };
 }
 
 function renderRaidBrief(mapEntry) {
-  const { leverage, stackable, special, stackedQs, topKeys } = dispatchBriefSplit(mapEntry);
+  const split = sweepSplit(mapEntry);
+  const { lead } = split;
   const hardBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) !== "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const softBlocked = mapEntry.blocked.filter((q) => blockedKindOf(q) === "soft").sort((a, b) => questDisplayName(a).localeCompare(questDisplayName(b)));
   const blocked = [...softBlocked, ...hardBlocked];
@@ -3989,44 +4119,77 @@ function renderRaidBrief(mapEntry) {
         ${mapEntry.unlock_sum > 0 ? `<span class="muted">unlocks <span class="num">+${mapEntry.unlock_sum}</span> ${mapEntry.unlock_sum === 1 ? "quest" : "quests"}</span>` : ""}
         ${softBlocked.length ? `<span class="alert"><span class="num">${softBlocked.length}</span> needs key</span>` : ""}
         ${hardBlocked.length ? `<span class="alert"><span class="num">${hardBlocked.length}</span> blocked</span>` : ""}
-        ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="open-map-btn" data-open-map="${esc(mapEntry.map)}" title="Open this map in the Maps view">Open on Map ↗</button>`}
-        ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="setup-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Switch to Maps with this map's run plan applied — Top 3 plus your stacked quests">Set up run →</button>`}
+        ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="setup-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Open this map's run in the Maps view — the full sweep, leverage-ordered">Open run →</button>`}
       </div>
     </div>
   </div>`;
 
-  // v2.25B: BRING defaults to the Top 3; +Raid-stacked stackable
-  // quests join the same shared derivation, their chips tagged Opt.
-  const packHtml = renderPackStrip(mapEntry, {
-    quests: [...leverage, ...stackedQs],
-    topKeys,
-    scopeLabel: stackedQs.length ? `Top 3 + ${stackedQs.length} stacked` : "Top 3",
-  });
+  // v2.29: turn-ins are excluded from the run (their remaining work
+  // is at a trader), but the brief says so in one line — a plan that
+  // never mentions them invites selling a needed hand-in item.
+  const turnInHtml = split.turnIns.length
+    ? `<div class="turnin-line">+<span class="num">${split.turnIns.length}</span> ready to hand in — trader pass, not this raid</div>`
+    : "";
+
+  // v2.29: BRING's single home is Maps now. Dispatch carries only
+  // the run summary — counts from the SAME buildPackGroups
+  // derivation over the SAME quest sets Maps uses, so the two can
+  // never disagree (proven in the v2.29 verification).
+  const summaryGroups = buildPackGroups(mapEntry, { quests: split.bringQuests, obtainQuests: split.runQuests });
+  const groupCount = (kind) => {
+    const g = summaryGroups.find((x) => x.kind === kind);
+    return g ? g.entries.length : 0;
+  };
+  const keyCount = groupCount("keys");
+  const bringItemCount = groupCount("items") + groupCount("kit") + groupCount("markers");
+  const obtainCount = groupCount("obtain");
+  const summaryParts = [
+    `<span class="num">${split.runQuests.length}</span> ${split.runQuests.length === 1 ? "quest" : "quests"}`,
+    `<span class="num">${keyCount}</span> ${keyCount === 1 ? "key" : "keys"}`,
+    `<span class="num">${bringItemCount}</span> bring ${bringItemCount === 1 ? "item" : "items"}`,
+  ];
+  if (obtainCount) summaryParts.push(`<span class="num">${obtainCount}</span> to obtain`);
+  if (split.skipped.length) summaryParts.push(`<span class="num">${split.skipped.length}</span> skipped`);
+  const unarmedCount = split.conditional.length - split.conditionalArmed.length;
+  if (unarmedCount) summaryParts.push(`<span class="num">${unarmedCount}</span> conditional`);
+  const runSummaryHtml = `<div class="panel run-summary-panel">
+    <span class="run-summary-label">Run on Maps</span>
+    <span class="run-summary-counts">${summaryParts.join(" · ")}</span>
+    ${mapEntry.map === ANYWHERE_MAP ? "" : `<button type="button" class="setup-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Open this map's run in the Maps view">Open run →</button>`}
+  </div>`;
+
   const prepHtml = renderPrepStrip(mapEntry);
 
   const hlHtml = `<div class="panel band hl-band">
     <div class="band-head">
-      <span>High-leverage targets (<span class="num">${leverage.length}</span>)</span>
-      <span class="band-sub">Top 3 · ranked by Leverage, then unlocks</span>
+      <span>Headliners (<span class="num">${lead.length}</span>)</span>
+      <span class="band-sub">First ${lead.length} of the run's leverage order — the full run is on Maps</span>
     </div>
-    ${leverage.length ? `<div class="hl-list">${leverage.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
+    ${lead.length ? `<div class="hl-list">${lead.map(renderHighLeverageRow).join("")}</div>` : `<div class="empty-msg">Nothing high-leverage on this map.</div>`}
   </div>`;
 
-  // v2.25B: the old per-map ride-along chips (passive quests of THIS
-  // map) are replaced by the global any-map ride-along band, and
-  // Quick Wins by the Stackable / Special split.
   const rideBandHtml = renderRideAlongBand(mapEntry);
-  const oppShown = stackable.length + special.length;
-  const oppHtml = `<div class="panel band">
-    <div class="band-head">
-      <span>Opportunistic (<span class="num">${oppShown}</span>)</span>
-      <span class="band-sub">+ Raid stacks a quest into BRING · click a row to expand</span>
-    </div>
-    ${oppShown ? `
-      ${stackable.length ? `<div class="opp-group-label">Stackable</div>${stackable.map((q) => renderStackableRow(q, mapEntry.map, null)).join("")}` : ""}
-      ${special.length ? `<div class="opp-group-label">Special entry / kit conflict</div>${special.map((q) => renderStackableRow(q, mapEntry.map, questConflict(q, mapEntry.map))).join("")}` : ""}
-    ` : `<div class="empty-msg">Nothing opportunistic on this map.</div>`}
-  </div>`;
+
+  // v2.29: skipped quests are never hidden — the brief carries the
+  // same collapsed band Maps does, with restore + reset.
+  const skippedHtml = split.skipped.length ? `<div class="panel band skipped-band ${skippedOpen ? "open" : ""}">
+    <button type="button" class="bg-toggle" id="skipped-toggle" aria-expanded="${skippedOpen ? "true" : "false"}">
+      <span>Skipped for this map (<span class="num">${split.skipped.length}</span>)</span>
+      <span>${skippedOpen ? "Hide ▾" : "Show ▸"}</span>
+    </button>
+    ${skippedOpen ? `<div class="bg-body">
+      ${split.skipped.map((q) => {
+        const stale = split.staleSkipKeys.has(q.key) || (q.id && split.staleSkipKeys.has(String(q.id)));
+        const digest = questDigest(q);
+        return `<div class="bg-row is-skipped-row">
+          <span class="bg-name">${esc(questDisplayName(q))}</span>
+          <span class="bg-reason">${stale ? `<span class="flag-amber">now the top quest on this map · LEV <span class="num">${esc(fmtLeverage(q))}</span></span>` : (digest ? esc(digest) : "")}</span>
+          <button type="button" class="skip-toggle is-run" data-quest-run="${esc(q.key)}" title="Put this quest back into the run">Run</button>
+        </div>`;
+      }).join("")}
+      <div class="skipped-actions"><button type="button" class="skip-reset-btn" data-skip-reset="1">Reset skips for this map</button></div>
+    </div>` : ""}
+  </div>` : "";
 
   const bgSummary = [];
   if (softBlocked.length) bgSummary.push(`<span class="num">${softBlocked.length}</span> needs key`);
@@ -4045,7 +4208,7 @@ function renderRaidBrief(mapEntry) {
       : `<div class="empty-msg">Nothing blocked</div>`) : ""}
   </div>`;
 
-  return `${headHtml}${packHtml}${prepHtml}${hlHtml}${rideBandHtml}${oppHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
+  return `${headHtml}${turnInHtml}${runSummaryHtml}${prepHtml}${hlHtml}${rideBandHtml}${skippedHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
 }
 
 function wireDispatchEvents() {
@@ -4058,13 +4221,8 @@ function wireDispatchEvents() {
     });
   });
 
-  document.querySelectorAll("#raid-brief [data-open-map]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      openMapByName(btn.dataset.openMap);
-    });
-  });
-
-  // v2.26: Set up run — land on Maps with this map's plan applied.
+  // v2.29: Open run — the single Dispatch → Maps handoff. What
+  // crosses is the map name only; the run is derived on Maps.
   document.querySelectorAll("#raid-brief [data-setup-run]").forEach((btn) => {
     btn.addEventListener("click", () => {
       setupRun(btn.dataset.setupRun);
@@ -4099,7 +4257,6 @@ function wireDispatchEvents() {
   document.querySelectorAll("#raid-brief [data-opp-toggle]").forEach((row) => {
     row.addEventListener("click", (e) => {
       if (e.target.closest(".state-picker")) return;
-      if (e.target.closest("[data-raid-toggle]")) return;
       if (e.target.closest("a")) return;
       const key = row.dataset.oppToggle;
       if (expandedOppKeys.has(key)) expandedOppKeys.delete(key);
@@ -4108,19 +4265,37 @@ function wireDispatchEvents() {
     });
   });
 
-  // v2.25B: +Raid toggles — stack/unstack a quest into this map's
-  // BRING scope and persist per map via the settings store.
-  document.querySelectorAll("#raid-brief [data-raid-toggle]").forEach((btn) => {
+  // v2.29: skipped band — restore one quest, reset all, collapse.
+  document.querySelectorAll("#raid-brief [data-quest-run]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const key = btn.dataset.raidToggle;
+      const key = btn.dataset.questRun;
       const q = (S?.quests || []).find((x) => x.key === key);
       if (!q || selectedMap === STASH_SLATE) return;
-      setStacked(selectedMap, q, !isStacked(selectedMap, q));
-      persistRaidStack();
+      setSkipped(selectedMap, q, false);
+      persistRaidSkip();
       renderDispatch();
     });
   });
+
+  document.querySelectorAll("#raid-brief [data-skip-reset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (selectedMap === STASH_SLATE) return;
+      const entry = computeMaps().find((m) => m.map === selectedMap);
+      if (!entry) return;
+      for (const q of sweepSplit(entry).skipped) setSkipped(selectedMap, q, false);
+      persistRaidSkip();
+      renderDispatch();
+    });
+  });
+
+  const skippedBtn = $("#skipped-toggle");
+  if (skippedBtn) {
+    skippedBtn.addEventListener("click", () => {
+      skippedOpen = !skippedOpen;
+      renderDispatch();
+    });
+  }
 
   document.querySelectorAll("#raid-brief [data-note-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -5136,56 +5311,32 @@ function applySettingsFromSnapshot(snap) {
       mapsBringOpen = snap.settings.maps_bring_open;
     }
   }
-  // v2.25B: same apply-once discipline for the +Raid stacking state.
-  if (!raidStackApplied) {
-    raidStackApplied = true;
-    const rs = snap.settings.raid_stack;
+  // v2.29: same apply-once discipline for the Skip state. (The
+  // v2.25B raid_stack and v2.26 maps_show_all stores are retired
+  // client-side — raid_stack contents are ignored, not converted,
+  // and there is no scope choice left to seed.)
+  if (!raidSkipApplied) {
+    raidSkipApplied = true;
+    const rs = snap.settings.raid_skip;
     if (rs && typeof rs === "object" && !Array.isArray(rs)) {
       for (const [m, arr] of Object.entries(rs)) {
         if (Array.isArray(arr)) {
-          raidStack.set(m, new Set(arr.filter((x) => typeof x === "string")));
+          raidSkip.set(m, new Set(arr.filter((x) => typeof x === "string")));
         }
       }
     }
   }
-  // v2.26: same apply-once discipline for the Maps scope choice.
-  if (!mapsShowAllApplied) {
-    mapsShowAllApplied = true;
-    const sa = snap.settings.maps_show_all;
-    if (sa && typeof sa === "object" && !Array.isArray(sa)) {
-      for (const [m, on] of Object.entries(sa)) {
-        if (on === true) mapsShowAll.set(m, true);
+  // v2.29: same apply-once discipline for the armed Conditionals.
+  if (!raidArmedApplied) {
+    raidArmedApplied = true;
+    const ra = snap.settings.raid_armed;
+    if (ra && typeof ra === "object" && !Array.isArray(ra)) {
+      for (const [m, arr] of Object.entries(ra)) {
+        if (Array.isArray(arr)) {
+          raidArmed.set(m, new Set(arr.filter((x) => typeof x === "string")));
+        }
       }
     }
-  }
-}
-
-function isMapShowAll(mapName) {
-  return mapsShowAll.get(mapName) === true;
-}
-
-function setMapShowAll(mapName, on) {
-  if (on) mapsShowAll.set(mapName, true);
-  else mapsShowAll.delete(mapName);
-}
-
-async function persistMapsShowAll() {
-  try {
-    const obj = {};
-    for (const [m, on] of mapsShowAll) {
-      if (on) obj[m] = true;
-    }
-    const data = await fetchSnapshot("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ maps_show_all: obj }),
-    });
-    if (data && typeof data === "object") {
-      settingsData = { ...settingsData, ...data };
-    }
-  } catch {
-    // Best-effort like raid_stack; the in-page state still holds
-    // for this session.
   }
 }
 
@@ -5527,20 +5678,35 @@ function currentMapData() {
   return mapDataCache.get(mapSelectedId) || null;
 }
 
-// v2.26: the Maps scope for this map's data — null when the map is
-// in show-all scope (the full slate, pre-v2.26 behavior), otherwise
-// the run plan whose key set filters pins and rail rows.
+// v2.29: there is ONE Maps scope — the run (the sweep minus skips,
+// plus armed conditionals). Its key set filters pins and rail rows.
+// When the rail's Skipped band is expanded for this map, skipped
+// quests' pins join too, rendered muted (see renderMapMarkers) —
+// the canvas never silently disagrees with the rail.
 function mapScopePlan(data) {
   const name = String(data?.map?.name || "");
-  if (!name || isMapShowAll(name)) return null;
+  if (!name) return null;
   return mapRunPlan(name);
+}
+
+function mapSkippedVisible(mapName) {
+  return mapSkippedOpen.has(mapName);
 }
 
 function visibleMapPins(data) {
   if (!data || !mapShowQuests) return [];
   let pins = Array.isArray(data.pins) ? data.pins : [];
   const plan = mapScopePlan(data);
-  if (plan) pins = pins.filter((p) => plan.keys.has(String(p.quest_id || "")));
+  if (plan) {
+    const allow = new Set(plan.keys);
+    if (mapSkippedVisible(plan.entry.map)) {
+      for (const q of plan.split.skipped) {
+        if (q.key) allow.add(String(q.key));
+        if (q.id) allow.add(String(q.id));
+      }
+    }
+    pins = pins.filter((p) => allow.has(String(p.quest_id || "")));
+  }
   if (mapTraderFilter === "all") return pins;
   return pins.filter((p) => String(p.trader || "") === mapTraderFilter);
 }
@@ -5820,6 +5986,38 @@ function applyMapTransform(animate = false) {
     el.style.top = `${(ty + ny * scaledH).toFixed(2)}px`;
   });
 
+  // v2.29: pin-cluster declutter visibility. A clustered pin's
+  // left/top above always carries its TRUE coordinates — the fan is
+  // a CSS translate layered on top, never a position change. At
+  // fit-ish zoom a clustered pin is represented by its cluster
+  // badge; the open cluster's members fan out around the badge
+  // point; zooming well past fit (where the pins separate on their
+  // own) dissolves clusters entirely.
+  const markersLayer = document.querySelector("#map-markers-layer");
+  if (markersLayer) {
+    const dissolved = mapFitScale > 0 && scale > mapFitScale * 1.75;
+    markersLayer.querySelectorAll(".map-pin[data-cluster]").forEach((el) => {
+      const cid = el.dataset.cluster;
+      if (dissolved) {
+        el.style.display = "";
+        el.style.translate = "";
+        el.classList.remove("is-fanned");
+      } else if (mapOpenCluster === cid) {
+        el.style.display = "";
+        el.style.translate = `${el.dataset.fanX || 0}px ${el.dataset.fanY || 0}px`;
+        el.classList.add("is-fanned");
+      } else {
+        el.style.display = "none";
+        el.style.translate = "";
+        el.classList.remove("is-fanned");
+      }
+    });
+    markersLayer.querySelectorAll(".map-cluster-badge").forEach((el) => {
+      const cid = el.dataset.clusterBadge;
+      el.style.display = (!dissolved && mapOpenCluster !== cid) ? "" : "none";
+    });
+  }
+
   if (readout) readout.textContent = `${Math.round(scale * 100)}%`;
 }
 
@@ -5838,6 +6036,9 @@ function fitMapToViewport(animate = false) {
   const nextTx = (vw - mapViewState.baseW * nextScale) / 2;
   const nextTy = (vh - mapViewState.baseH * nextScale) / 2;
   mapViewState.fitted = true;
+  // v2.29: the declutter cluster math is anchored to this fitted
+  // scale (see computePinClusters / applyMapTransform).
+  mapFitScale = nextScale;
   if (animate) {
     animateMapView(nextTx, nextTy, nextScale);
   } else {
@@ -5971,6 +6172,14 @@ function selectMapPin(key, opts = {}) {
   }
   updateMapSelectionStyles();
   const pin = groupPins[mapSelectedZoneIdx] || groupPins[0];
+  // v2.29: if the selected pin is hidden inside a closed cluster,
+  // open the cluster so the selection is actually visible.
+  const pinEl = [...document.querySelectorAll("#map-markers-layer .map-pin")]
+    .find((el) => el.dataset.pinKey === next && el.dataset.cluster && el.style.display === "none");
+  if (pinEl) {
+    mapOpenCluster = pinEl.dataset.cluster;
+    applyMapTransform(false);
+  }
   if (opts.scrollLegend) {
     const row = [...document.querySelectorAll("#maps-legend-panel .legend-target-row")]
       .find((el) => (el.dataset.pinKeys || "").split(",").includes(next));
@@ -6026,6 +6235,11 @@ function wireMapViewportOnce() {
   viewport.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     if (e.target.closest(".map-pin") || e.target.closest(".map-extract")) return;
+    // v2.29: a press on empty canvas closes an open pin cluster.
+    if (mapOpenCluster && !e.target.closest(".map-cluster-badge")) {
+      mapOpenCluster = null;
+      applyMapTransform(false);
+    }
     cancelMapAnimation();
     hideMapTooltip();
     mapDragState = {
@@ -6155,6 +6369,7 @@ async function ensureMapDataLoaded(mapId, force = false) {
     mapSelectedPinKey = null;
     mapSelectedZoneIdx = 0;
     mapSelectedExtractId = null;
+    mapOpenCluster = null;
     mapViewState.fitted = false;
   } catch (err) {
     mapError = `Failed to load map "${mapId}": ${err.message}`;
@@ -6170,6 +6385,7 @@ function selectMap(id) {
   mapSelectedPinKey = null;
   mapSelectedZoneIdx = 0;
   mapSelectedExtractId = null;
+  mapOpenCluster = null;
   mapViewState.fitted = false;
   clearMapHighlight();
   ensureMapDataLoaded(id);
@@ -6182,18 +6398,14 @@ function openMapByName(name) {
   ensureMapsLoaded();
 }
 
-// v2.26: Set up run — the Dispatch → Maps handoff. The plan itself
-// is implicit (the map's Top-3 ∪ stacked, derived from raid_stack),
-// so "applying" it means: land on Maps with that map selected AND
-// its scope set to the run plan — a map the player previously left
-// in show-all scope returns to plan scope, and the choice persists.
+// v2.29: Open run — the Dispatch → Maps handoff. What crosses is
+// the map name only: the run is a derivation (the sweep), not an
+// object Dispatch assembles, so there is no scope to apply and
+// nothing to reset. (Pre-v2.29 this also forced the map back to
+// run-plan scope; the scope toggle it served is deleted.)
 function setupRun(mapName) {
   const name = normalizeQuestMapName(String(mapName || ""));
   if (!name) return;
-  if (isMapShowAll(name)) {
-    setMapShowAll(name, false);
-    persistMapsShowAll();
-  }
   pendingMapName = name;
   setView("maps");
   ensureMapsLoaded();
@@ -6279,22 +6491,16 @@ function renderMapsSwitcher() {
 // v2.22: the collapsed BRING strip — one line: category counts plus the
 // quest scope, from the same buildPackGroups derivation as the full
 // strip, so the summary can never disagree with what expanding shows.
-// v2.26: in run-plan scope the derivation narrows to the plan quests
-// and the scope line says so ("Run plan · N quests").
-function renderMapsPackSummary(entry, plan = null) {
-  const groups = plan
-    ? buildPackGroups(entry, { quests: plan.quests, topKeys: plan.topKeys })
-    : buildPackGroups(entry);
-  const questCount = (entry?.runnable || []).length;
-  const parts = groups.map((g) => `<span class="num">${g.entries.length}</span> ${esc(g.label.toLowerCase())}`);
-  const scope = plan
-    ? `Run plan · <span class="num">${plan.quests.length}</span> ${plan.quests.length === 1 ? "quest" : "quests"}`
-    : (questCount
-      ? `for <span class="num">${questCount}</span> ${questCount === 1 ? "quest" : "quests"} on ${esc(entry.map)}`
-      : "");
+// v2.29: the one scope is the sweep — the derivation runs over the
+// run (sweep − skips + armed conditionals, carried buckets also
+// reading ride-alongs) and the scope line says so.
+function renderMapsPackSummary(entry, plan) {
+  const groups = buildPackGroups(entry, { quests: plan.split.bringQuests, obtainQuests: plan.split.runQuests });
+  const parts = groups.map((g) => `<span class="num">${g.entries.length}</span> ${esc(g.kind === "obtain" ? "to obtain" : g.label.toLowerCase())}`);
+  const scope = `Full sweep · <span class="num">${plan.split.runQuests.length}</span> ${plan.split.runQuests.length === 1 ? "quest" : "quests"}${plan.split.skipped.length ? ` · <span class="num">${plan.split.skipped.length}</span> skipped` : ""}`;
   const summary = parts.length
-    ? `${parts.join(" · ")}${scope ? ` · ${scope}` : ""}`
-    : (scope ? `Nothing to bring · ${scope}` : "Nothing to bring");
+    ? `${parts.join(" · ")} · ${scope}`
+    : `Nothing to bring · ${scope}`;
   return `<div class="panel pack-strip is-summary">
     <div class="pack-summary-row">
       <button type="button" class="pack-summary-main" data-map-bring-toggle aria-expanded="false" title="Show the full bring list">
@@ -6307,10 +6513,10 @@ function renderMapsPackSummary(entry, plan = null) {
   </div>`;
 }
 
-// v2.20B: the Maps pack strip — same shared derivation as Dispatch's
-// BRING (renderPackStrip/buildPackGroups), scoped to this map's quests.
-// v2.22: shut by default — the summary above takes its place until the
-// player expands it; the choice persists (see persistCollapsePrefs).
+// v2.20B: the Maps pack strip — the shared buildPackGroups
+// derivation, BRING's single home since v2.29.
+// v2.22: shut by default — the summary above takes its place until
+// the player expands it; the choice persists (see persistCollapsePrefs).
 function renderMapsPack() {
   const el = $("#maps-pack");
   if (!el) return;
@@ -6321,21 +6527,17 @@ function renderMapsPack() {
     el.innerHTML = "";
     return;
   }
-  // v2.26: run-plan scope narrows BRING to the plan (Top 3 + stacked,
-  // Opt tags on stacked-only chips, exactly as Dispatch scopes it);
-  // show-all scope keeps the whole-map strip.
-  const plan = isMapShowAll(name) ? null : mapRunPlan(name);
+  // v2.29: BRING derives from the run — one scope, always.
+  const plan = mapRunPlan(name);
   if (!mapsBringOpen) {
     el.innerHTML = renderMapsPackSummary(entry, plan);
   } else {
-    el.innerHTML = plan
-      ? renderPackStrip(entry, {
-        variant: "maps",
-        quests: plan.quests,
-        topKeys: plan.topKeys,
-        scopeLabel: `Run plan · ${plan.quests.length} ${plan.quests.length === 1 ? "quest" : "quests"}`,
-      })
-      : renderPackStrip(entry, { variant: "maps" });
+    el.innerHTML = renderPackStrip(entry, {
+      variant: "maps",
+      quests: plan.split.bringQuests,
+      obtainQuests: plan.split.runQuests,
+      scopeLabel: `Full sweep · ${plan.split.runQuests.length} ${plan.split.runQuests.length === 1 ? "quest" : "quests"}${plan.split.skipped.length ? ` · ${plan.split.skipped.length} skipped` : ""}`,
+    });
     el.querySelectorAll("[data-map-pack-key]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const label = btn.dataset.mapPackKey;
@@ -6349,6 +6551,12 @@ function renderMapsPack() {
           }
         }
         renderMaps();
+      });
+    });
+    el.querySelectorAll("[data-pack-more]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        expandedPackKinds.add(btn.dataset.packMore);
+        renderMapsPack();
       });
     });
   }
@@ -6374,19 +6582,15 @@ function renderMapsFilters(data) {
   const traders = Array.isArray(data?.traders) ? data.traders : [];
   const pinCount = Array.isArray(data?.pins) ? data.pins.length : 0;
   const extractCount = Array.isArray(data?.extracts) ? data.extracts.length : 0;
-  // v2.26: the scope toggle — run plan (default) vs the full slate.
+  // v2.29: the v2.26 scope toggle is deleted — there is one scope
+  // (the sweep). In its place the filters bar carries the run line:
+  // how many quests the run holds and how many are skipped, so the
+  // scope is stated, not chosen.
   const scopeName = String(data?.map?.name || "");
-  const scopeShowAll = isMapShowAll(scopeName);
-  const scopePlanCount = scopeName && !scopeShowAll ? mapRunPlan(scopeName).quests.length : 0;
-  const scopeGroupHtml = scopeName ? `<div class="maps-filter-group">
-      <div class="maps-filter-label">Scope</div>
-      <div class="maps-layer-toggles">
-        <button type="button" class="maps-layer-btn${scopeShowAll ? " on" : ""}" data-map-scope-toggle aria-pressed="${scopeShowAll ? "true" : "false"}" title="Show every quest on this map instead of just the run plan">
-          <span class="maps-layer-left"><span>Show all quests</span></span>
-          <span class="maps-layer-state">${scopeShowAll ? "On" : "Off"}</span>
-        </button>
-      </div>
-      <div class="maps-scope-note">${scopeShowAll ? "Full map slate" : `Run plan · <span class="num">${scopePlanCount}</span> ${scopePlanCount === 1 ? "quest" : "quests"} — Top 3 + stacked`}</div>
+  const scopePlan = scopeName ? mapRunPlan(scopeName) : null;
+  const scopeGroupHtml = scopePlan ? `<div class="maps-filter-group">
+      <div class="maps-filter-label">Run</div>
+      <div class="maps-scope-note">Sweep · <span class="num">${scopePlan.split.runQuests.length}</span> ${scopePlan.split.runQuests.length === 1 ? "quest" : "quests"}${scopePlan.split.skipped.length ? ` · <span class="num">${scopePlan.split.skipped.length}</span> skipped` : ""}</div>
     </div>` : "";
 
   const traderChipsHtml = traders.length
@@ -6438,17 +6642,6 @@ function renderMapsFilters(data) {
       mapTraderFilter = mapTraderFilter === t && t !== "all" ? "all" : t;
       mapSelectedPinKey = null;
       renderMapsContent(currentMapData());
-    });
-  });
-
-  // v2.26: scope toggle — persists per map alongside raid_stack.
-  el.querySelectorAll("[data-map-scope-toggle]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (!scopeName) return;
-      setMapShowAll(scopeName, !isMapShowAll(scopeName));
-      persistMapsShowAll();
-      mapSelectedPinKey = null;
-      renderMaps();
     });
   });
 
@@ -6603,23 +6796,11 @@ function buildPinTooltipSub(pin) {
   return sub;
 }
 
-// v2.20B: the map's high-leverage quests — the same Top-3 split
-// Dispatch computes (compareLeverage over runnable, non-turn-in,
-// non-passive quests). Pins for these render amber; everything else
-// is muted slate. Keys cover both quest key and id so pin.quest_id
-// matches whichever the snapshot carried.
-function mapHighLeverageQuestKeys(mapName) {
-  const entry = computeMaps().find((m) => m.map === mapName);
-  if (!entry) return new Set();
-  const runnable = entry.runnable.filter((q) => !isTurnInQuest(q) && !isUnmappedSeasonal(q) && !isPassiveQuest(q));
-  const top = [...runnable].sort(compareLeverage).slice(0, 3);
-  const keys = new Set();
-  for (const q of top) {
-    if (q.key) keys.add(String(q.key));
-    if (q.id) keys.add(String(q.id));
-  }
-  return keys;
-}
+// v2.29: the map's Lead quests come from the sweep split itself
+// (split.leadKeys — the top-3 non-passive, non-conditional quests
+// by the run's one leverage comparator). Pins for these render
+// amber; everything else is muted slate. There is exactly ONE
+// derivation of the Lead set now: sweepSplit.
 
 // v2.28: the Maps rail speaks Dispatch's language — one structured
 // digest per quest (the same server-built q.digest Dispatch shows),
@@ -6639,6 +6820,94 @@ function mapQuestDigest(qg, q) {
     }
   }
   return "";
+}
+
+// v2.29: pin declutter (Track C). At fit zoom, pins whose centres
+// land within a pin width of each other stack invisibly — the top
+// pin hides the rest, and a hidden pin's quest reads as one stop
+// when it is two. The fix is render-only: pins NEVER move off their
+// true coordinates. Overlapping pins form a cluster that renders
+// as one count badge at the member centroid; clicking the badge
+// fans the member pins out around it (a CSS translate in
+// applyMapTransform); zooming in dissolves clusters. The cluster
+// math is anchored to the fitted transform — the view the run is
+// planned from.
+function mapFitTransform() {
+  const viewport = $("#map-viewport");
+  const baseW = mapViewState.baseW || 1000;
+  const baseH = mapViewState.baseH || 1000;
+  const vw = viewport?.clientWidth || 0;
+  const vh = viewport?.clientHeight || 0;
+  if (vw <= 0 || vh <= 0) return { scale: 1, tx: 0, ty: 0, baseW, baseH };
+  const pad = 20;
+  const availW = Math.max(100, vw - pad * 2);
+  const availH = Math.max(100, vh - pad * 2);
+  const fit = Math.min(availW / baseW, availH / baseH);
+  const minScale = Math.max(0.2, Math.min(0.5, fit * 0.85));
+  const scale = mapClamp(fit, minScale, mapViewState.maxScale || 6);
+  return { scale, tx: (vw - baseW * scale) / 2, ty: (vh - baseH * scale) / 2, baseW, baseH };
+}
+
+// Returns a Map from pin object -> { id, cx, cy, fanX, fanY } for
+// pins in a multi-group cluster (singletons are absent). Pins of
+// one legend group never cluster with each other — they already
+// share a number and cycle.
+function computePinClusters(pins) {
+  const ft = mapFitTransform();
+  const pts = [];
+  for (const p of pins) {
+    const x = ft.tx + Number(p.x) * ft.baseW * ft.scale;
+    const y = ft.ty + Number(p.y) * ft.baseH * ft.scale;
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      pts.push({ pin: p, key: mapPinKey(p), x, y });
+    }
+  }
+  const parent = pts.map((_, i) => i);
+  const find = (i) => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  for (let i = 0; i < pts.length; i++) {
+    for (let j = i + 1; j < pts.length; j++) {
+      if (pts[i].key === pts[j].key) continue;
+      const dx = pts[i].x - pts[j].x;
+      const dy = pts[i].y - pts[j].y;
+      if (dx * dx + dy * dy < 24 * 24) {
+        const ra = find(i);
+        const rb = find(j);
+        if (ra !== rb) parent[ra] = rb;
+      }
+    }
+  }
+  const byRoot = new Map();
+  pts.forEach((pt, i) => {
+    const r = find(i);
+    if (!byRoot.has(r)) byRoot.set(r, []);
+    byRoot.get(r).push(pt);
+  });
+  const out = new Map();
+  for (const members of byRoot.values()) {
+    if (members.length < 2) continue;
+    if (new Set(members.map((m) => m.key)).size < 2) continue;
+    const id = members.map((m) => `${m.key}:${m.pin.zone_index || 1}`).sort().join("|");
+    const cx = members.reduce((s, m) => s + Number(m.pin.x), 0) / members.length;
+    const cy = members.reduce((s, m) => s + Number(m.pin.y), 0) / members.length;
+    members.forEach((m, idx) => {
+      const ang = (idx / members.length) * Math.PI * 2 - Math.PI / 2;
+      out.set(m.pin, {
+        id,
+        cx,
+        cy,
+        count: members.length,
+        fanX: Math.round(Math.cos(ang) * 30),
+        fanY: Math.round(Math.sin(ang) * 30),
+      });
+    });
+  }
+  return out;
 }
 
 function renderMapMarkersAndLabels(data) {
@@ -6675,12 +6944,21 @@ function renderMapMarkersAndLabels(data) {
     return `<button type="button" class="map-extract ext-${esc(type)}${sel}" data-extract-id="${esc(id)}" data-nx="${x}" data-ny="${y}" aria-label="${esc(name)} extract (${esc(EXTRACT_TYPES[type].label)})"></button>`;
   }).join("");
 
-  // v2.20B: pins are state-colored (amber = high-leverage quest,
-  // slate = opportunistic), not trader-colored — trader identity
-  // lives in the rail. A pack-strip key highlight lights its quests'
-  // pins and dims the rest.
-  const hlSet = mapHighLeverageQuestKeys(String(data?.map?.name || ""));
+  // v2.20B: pins are state-colored (amber = Lead quest, slate =
+  // the rest of the sweep), not trader-colored — trader identity
+  // lives in the rail. A pack-strip key highlight lights its
+  // quests' pins and dims the rest.
+  const plan = mapScopePlan(data);
+  const hlSet = plan?.leadKeys || new Set();
   const hlActive = mapHighlightQuestKeys.size > 0;
+  // v2.29: skipped quests' pins (visible only while the rail's
+  // Skipped band is expanded) render muted, and overlapping pins
+  // declutter into cluster badges — render-only; the coordinates
+  // in data-nx/data-ny are never altered.
+  const skippedPinSet = plan ? questKeyIdSet(plan.split.skipped) : new Set();
+  const clusterByPin = computePinClusters(pins);
+  const seenClusters = new Set();
+  const badgeHtml = [];
   const pinHtml = pins.map((pin, idx) => {
     const x = Number(pin.x);
     const y = Number(pin.y);
@@ -6698,6 +6976,15 @@ function renderMapMarkersAndLabels(data) {
     if (hlActive) {
       hlCls = mapHighlightQuestKeys.has(String(pin.quest_id || "")) ? " is-highlighted" : " is-dimmed";
     }
+    const skippedCls = skippedPinSet.has(String(pin.quest_id || "")) ? " is-skipped" : "";
+    const cl = clusterByPin.get(pin);
+    const clusterAttrs = cl
+      ? ` data-cluster="${esc(cl.id)}" data-fan-x="${cl.fanX}" data-fan-y="${cl.fanY}"`
+      : "";
+    if (cl && !seenClusters.has(cl.id)) {
+      seenClusters.add(cl.id);
+      badgeHtml.push(`<button type="button" class="map-cluster-badge" data-nx="${cl.cx}" data-ny="${cl.cy}" data-cluster-badge="${esc(cl.id)}" aria-label="${cl.count} overlapping pins — click to fan out">${cl.count}</button>`);
+    }
     const zCount = Number(pin.zone_count) > 1 ? Number(pin.zone_count) : 1;
     const zIdx = Number(pin.zone_index) >= 1 ? Number(pin.zone_index) : 1;
     const zoneSuffix = zCount > 1 ? ` (${zIdx}/${zCount})` : "";
@@ -6705,10 +6992,19 @@ function renderMapMarkersAndLabels(data) {
       ? " (exact + possible spawn)"
       : (pin.possible === true ? " (possible spawn)" : "");
     const label = `#${num} ${pin.quest_name || "Quest"}${zoneSuffix}${kindSuffix}`;
-    return `<button type="button" class="map-pin${kindCls}${stateCls}${hlCls}${sel}" data-pin-key="${esc(key)}" data-pin-idx="${idx}" data-nx="${x}" data-ny="${y}" style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
+    return `<button type="button" class="map-pin${kindCls}${stateCls}${hlCls}${sel}${skippedCls}" data-pin-key="${esc(key)}" data-pin-idx="${idx}" data-nx="${x}" data-ny="${y}"${clusterAttrs} style="--pin-bg:${color}" aria-label="${esc(label)}">${esc(num)}</button>`;
   }).join("");
 
-  markersEl.innerHTML = extractHtml + pinHtml;
+  markersEl.innerHTML = extractHtml + pinHtml + badgeHtml.join("");
+
+  markersEl.querySelectorAll(".map-cluster-badge").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const cid = btn.dataset.clusterBadge;
+      mapOpenCluster = mapOpenCluster === cid ? null : cid;
+      applyMapTransform(false);
+    });
+  });
 
   markersEl.querySelectorAll(".map-pin").forEach((btn) => {
     const key = btn.dataset.pinKey;
@@ -6772,32 +7068,44 @@ function renderMapsLegend(data) {
     return;
   }
 
+  // v2.29: the rail IS the run. Everything below derives from the
+  // one sweep split — Lead tags, Skip buttons, Conditional arming,
+  // the skipped band, the ride-along band — so the rail, the pins,
+  // and BRING can never disagree.
+  const legendMapName = String(data?.map?.name || "");
+  const plan = legendMapName ? mapRunPlan(legendMapName) : null;
+  const split = plan?.split || null;
+  const hlSet = plan?.leadKeys || new Set();
+  const entry = plan?.entry || null;
+
+  const questByQid = (qid) => (S?.quests || []).find((x) => String(x.key) === qid || String(x.id) === qid);
+  const isConditionalQid = (qid) => !!split && split.conditional.some((c) => String(c.key) === qid || String(c.id) === qid);
+  // The per-quest run control: Lead is a marker (no control);
+  // Conditionals arm/disarm; everything else can be skipped.
+  const runControlFor = (qid) => {
+    if (!split || !qid) return "";
+    if (split.leadKeys.has(qid)) {
+      return `<span class="lead-tag" title="Lead — top of this map's leverage order">Lead</span>`;
+    }
+    const q = questByQid(qid);
+    if (isConditionalQid(qid)) {
+      const armed = q ? isArmed(legendMapName, q) : false;
+      return `<button type="button" class="cond-toggle ${armed ? "on" : ""}" data-cond-toggle="${esc(qid)}" aria-pressed="${armed ? "true" : "false"}" title="${armed ? "Armed into the run — click to stand down" : "Arm this conditional quest into the run (adds its pins and BRING entries)"}">${armed ? "✓ Armed" : "Arm"}</button>`;
+    }
+    if (q) {
+      return `<button type="button" class="skip-toggle" data-quest-skip="${esc(qid)}" title="Skip this quest for this map — it leaves the run until restored">Skip</button>`;
+    }
+    return "";
+  };
+
   const pins = visibleMapPins(data);
-  const pinGroups = groupMapPinsByLegend(pins);
+  const runPins = plan ? pins.filter((p) => plan.keys.has(String(p.quest_id || ""))) : pins;
+  const pinGroups = groupMapPinsByLegend(runPins);
   const unpinned = visibleMapUnpinned(data);
   const extracts = visibleMapExtracts(data);
 
-  // v2.20B: the rail groups pins BY QUEST (leverage order), each quest
-  // header carrying its pin numbers together — no more one row per
-  // objective with the quest name repeated.
-  const hlSet = mapHighLeverageQuestKeys(String(data?.map?.name || ""));
-  // v2.26: rail rows carry the run-plan control — Top-3 quests are
-  // always in the plan (a tag, no toggle); every other quest gets
-  // the same +Raid/✓Raid toggle Dispatch uses, writing the same
-  // raid_stack state. Rendered in both scopes: in plan scope it
-  // drops stacked quests, in show-all scope it adds them.
-  const legendMapName = String(data?.map?.name || "");
-  const legendPlan = legendMapName ? mapRunPlan(legendMapName) : null;
-  const planControlFor = (qid) => {
-    if (!legendPlan || !qid) return "";
-    if (legendPlan.topKeys.has(qid)) {
-      return `<span class="legend-plan-tag" title="High-Leverage Top 3 — always in the run plan">Top 3 · in plan</span>`;
-    }
-    const q = (S?.quests || []).find((x) => String(x.key) === qid || String(x.id) === qid);
-    if (!q) return "";
-    const stacked = isStacked(legendMapName, q);
-    return `<button type="button" class="raid-toggle legend-raid-toggle ${stacked ? "on" : ""}" data-map-raid-toggle="${esc(qid)}" aria-pressed="${stacked ? "true" : "false"}" title="${stacked ? "Stacked into the run plan — click to remove" : "Stack this quest into the run plan"}">${stacked ? "✓ Raid" : "+ Raid"}</button>`;
-  };
+  // The rail groups pins BY QUEST (leverage order), each quest
+  // header carrying its pin numbers together (v2.20B anatomy).
   const questBuckets = new Map();
   for (const g of pinGroups) {
     const qid = String(g.pin.quest_id || g.pin.quest_name || "");
@@ -6819,73 +7127,148 @@ function renderMapsLegend(data) {
     return a.quest_name.localeCompare(b.quest_name);
   });
 
+  const renderQuestGroup = (qg) => {
+    const isHl = hlSet.has(qg.qid);
+    const collapseKey = `${mapSelectedId}:${qg.qid}`;
+    const collapsed = mapCollapsedQuests.has(collapseKey);
+    const chips = qg.groups.map(({ key, pin }) => {
+      const sel = key === mapSelectedPinKey ? " is-selected" : "";
+      return `<button type="button" class="legend-pin-chip${isHl ? " is-hl" : " is-opp"}${sel}" data-pin-chip="${esc(key)}" title="Show pin ${esc(pin.legend_number)} on the map — ${esc(qg.quest_name)}">${esc(pin.legend_number)}</button>`;
+    }).join("");
+    const levChip = qg.leverage != null
+      ? `<span class="legend-lev-chip${isHl ? " is-hl" : ""}" title="Leverage">LEV <span class="num">${qg.leverage.toFixed(1)}</span></span>`
+      : "";
+    // v2.28: one digest row per quest. The row is the
+    // click-to-target surface: clicking it selects (and re-clicking
+    // cycles) the quest's pins; the number chips target single pins.
+    const q = snapshotQuestFor(qg.qid);
+    const wikiUrl = q ? safeUrl(q.wiki) : "";
+    const digest = mapQuestDigest(qg, q);
+    const seenTags = new Set();
+    const mergedTags = [];
+    for (const g of qg.groups) {
+      for (const t of buildLegendHonestyTags(g.pins, g.pin)) {
+        if (!seenTags.has(t)) {
+          seenTags.add(t);
+          mergedTags.push(t);
+        }
+      }
+    }
+    const questSel = qg.groups.some(({ key }) => key === mapSelectedPinKey) ? " is-selected" : "";
+    const firstKey = qg.groups.length ? qg.groups[0].key : "";
+    const body = collapsed ? "" : `<button type="button" class="legend-target-row${questSel}" data-pin-key="${esc(firstKey)}" data-pin-keys="${esc(qg.groups.map((g) => g.key).join(","))}" title="Show this quest's pins on the map">
+        <span class="legend-target-body">
+          ${digest ? `<span class="legend-digest">${esc(digest)}</span>` : ""}
+          ${mergedTags.length ? `<span class="legend-tag-row">${mergedTags.join("")}</span>` : ""}
+        </span>
+        <span class="legend-target-hint" aria-hidden="true">◎ pins</span>
+      </button>`;
+    return `<div class="legend-quest-group${isHl ? " is-hl" : ""}">
+      <div class="legend-quest-head">
+        <button type="button" class="legend-quest-toggle" data-quest-collapse="${esc(collapseKey)}" aria-expanded="${collapsed ? "false" : "true"}">
+          <span class="legend-quest-chevron">${collapsed ? "▸" : "▾"}</span>
+          <span class="legend-quest-name">${esc(qg.quest_name)}</span>
+        </button>
+        <span class="legend-quest-meta">
+          ${levChip}
+          <span class="legend-trader">${esc(qg.trader)}</span>
+          ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
+          ${runControlFor(qg.qid)}
+        </span>
+      </div>
+      <div class="legend-pin-chips">${chips}</div>
+      ${body}
+    </div>`;
+  };
+
+  // v2.29 (Track C): cluster sections. Quest groups whose pins sit
+  // within ~26 fit-px of another quest's pins group under one area
+  // header (the nearest shipped label, or a counts-only header) —
+  // the rail's order becomes the raid's geography, and no quest
+  // group renders twice. Leverage order holds inside each section;
+  // sections sort by their best member.
+  const ft = mapFitTransform();
+  const groupXY = questGroups.map((qg) => {
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (const g of qg.groups) {
+      for (const p of g.pins) {
+        sx += ft.tx + Number(p.x) * ft.baseW * ft.scale;
+        sy += ft.ty + Number(p.y) * ft.baseH * ft.scale;
+        n++;
+      }
+    }
+    return n ? { x: sx / n, y: sy / n } : { x: 0, y: 0 };
+  });
+  const gParent = questGroups.map((_, i) => i);
+  const gFind = (i) => {
+    while (gParent[i] !== i) {
+      gParent[i] = gParent[gParent[i]];
+      i = gParent[i];
+    }
+    return i;
+  };
+  for (let i = 0; i < questGroups.length; i++) {
+    for (let j = i + 1; j < questGroups.length; j++) {
+      const dx = groupXY[i].x - groupXY[j].x;
+      const dy = groupXY[i].y - groupXY[j].y;
+      if (dx * dx + dy * dy < 26 * 26) {
+        const ra = gFind(i);
+        const rb = gFind(j);
+        if (ra !== rb) gParent[ra] = rb;
+      }
+    }
+  }
+  const sectionByRoot = new Map();
+  questGroups.forEach((qg, i) => {
+    const r = gFind(i);
+    if (!sectionByRoot.has(r)) sectionByRoot.set(r, []);
+    sectionByRoot.get(r).push(i);
+  });
+  const labels = Array.isArray(data?.labels) ? data.labels : [];
+  const sections = [...sectionByRoot.values()].map((idxs) => {
+    const members = idxs.map((i) => questGroups[i]);
+    const cx = idxs.reduce((s, i) => s + groupXY[i].x, 0) / idxs.length;
+    const cy = idxs.reduce((s, i) => s + groupXY[i].y, 0) / idxs.length;
+    let bestLabel = null;
+    let bestD = 150 * 150;
+    for (const lb of labels) {
+      const lx = ft.tx + Number(lb.x) * ft.baseW * ft.scale;
+      const ly = ft.ty + Number(lb.y) * ft.baseH * ft.scale;
+      const d = (lx - cx) * (lx - cx) + (ly - cy) * (ly - cy);
+      if (d < bestD) {
+        bestD = d;
+        bestLabel = String(lb.name || "");
+      }
+    }
+    const maxLev = Math.max(...members.map((m) => m.leverage ?? 0));
+    const key = `${mapSelectedId}:cluster:${bestLabel || members.map((m) => m.qid).join("+")}`;
+    return { members, name: bestLabel, maxLev, key };
+  }).sort((a, b) => b.maxLev - a.maxLev);
+
   let pinsBody = "";
   if (!mapShowQuests) {
     pinsBody = `<div class="legend-empty">Quests layer is off.</div>`;
   } else if (!pinGroups.length) {
     pinsBody = `<div class="legend-empty">${mapTraderFilter === "all" ? "No pinned quest objectives on this map." : `No pinned quests for ${esc(mapTraderFilter)}.`}</div>`;
   } else {
-    pinsBody = questGroups.map((qg) => {
-      const isHl = hlSet.has(qg.qid);
-      const collapseKey = `${mapSelectedId}:${qg.qid}`;
-      const collapsed = mapCollapsedQuests.has(collapseKey);
-      const chips = qg.groups.map(({ key, pin }) => {
-        const sel = key === mapSelectedPinKey ? " is-selected" : "";
-        return `<button type="button" class="legend-pin-chip${isHl ? " is-hl" : " is-opp"}${sel}" data-pin-chip="${esc(key)}" title="Show pin ${esc(pin.legend_number)} on the map — ${esc(qg.quest_name)}">${esc(pin.legend_number)}</button>`;
-      }).join("");
-      const levChip = qg.leverage != null
-        ? `<span class="legend-lev-chip${isHl ? " is-hl" : ""}" title="Leverage">LEV <span class="num">${qg.leverage.toFixed(1)}</span></span>`
-        : "";
-      // v2.28: one digest row per quest replaces the per-objective
-      // prose rows. The row is the click-to-target surface: clicking
-      // it selects (and re-clicking cycles) the quest's pins, exactly
-      // as the old pin rows did; the number chips target single pins.
-      const q = snapshotQuestFor(qg.qid);
-      const wikiUrl = q ? safeUrl(q.wiki) : "";
-      const digest = mapQuestDigest(qg, q);
-      const seenTags = new Set();
-      const mergedTags = [];
-      for (const g of qg.groups) {
-        for (const t of buildLegendHonestyTags(g.pins, g.pin)) {
-          if (!seenTags.has(t)) {
-            seenTags.add(t);
-            mergedTags.push(t);
-          }
-        }
-      }
-      const questSel = qg.groups.some(({ key }) => key === mapSelectedPinKey) ? " is-selected" : "";
-      const firstKey = qg.groups.length ? qg.groups[0].key : "";
-      const body = collapsed ? "" : `<button type="button" class="legend-target-row${questSel}" data-pin-key="${esc(firstKey)}" data-pin-keys="${esc(qg.groups.map((g) => g.key).join(","))}" title="Show this quest's pins on the map">
-          <span class="legend-target-body">
-            ${digest ? `<span class="legend-digest">${esc(digest)}</span>` : ""}
-            ${mergedTags.length ? `<span class="legend-tag-row">${mergedTags.join("")}</span>` : ""}
-          </span>
-          <span class="legend-target-hint" aria-hidden="true">◎ pins</span>
-        </button>`;
-      return `<div class="legend-quest-group${isHl ? " is-hl" : ""}">
-        <div class="legend-quest-head">
-          <button type="button" class="legend-quest-toggle" data-quest-collapse="${esc(collapseKey)}" aria-expanded="${collapsed ? "false" : "true"}">
-            <span class="legend-quest-chevron">${collapsed ? "▸" : "▾"}</span>
-            <span class="legend-quest-name">${esc(qg.quest_name)}</span>
-          </button>
-          <span class="legend-quest-meta">
-            ${levChip}
-            <span class="legend-trader">${esc(qg.trader)}</span>
-            ${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
-            ${planControlFor(qg.qid)}
-          </span>
-        </div>
-        <div class="legend-pin-chips">${chips}</div>
-        ${body}
-      </div>`;
+    pinsBody = sections.map((sec) => {
+      if (sec.members.length < 2) return sec.members.map(renderQuestGroup).join("");
+      const collapsed = mapCollapsedClusters.has(sec.key);
+      const head = `<button type="button" class="legend-cluster-head" data-cluster-collapse="${esc(sec.key)}" aria-expanded="${collapsed ? "false" : "true"}">
+        <span class="legend-cluster-name">${sec.name ? esc(sec.name) : `<span class="num">${sec.members.length}</span> quests here`}</span>
+        <span class="legend-cluster-count">${sec.name ? `<span class="num">${sec.members.length}</span> quests` : ""} ${collapsed ? "▸" : "▾"}</span>
+      </button>`;
+      return `<div class="legend-cluster">${head}${collapsed ? "" : sec.members.map(renderQuestGroup).join("")}</div>`;
     }).join("");
   }
 
   const unpinnedBody = unpinned.length
     ? unpinned.map((u) => {
         // v2.28: text-only rows get the same digest treatment as
-        // pinned ones — the structured digest when the snapshot quest
-        // is known, else the shortened first objective.
+        // pinned ones — the structured digest when the snapshot
+        // quest is known, else the shortened first objective.
         const uq = snapshotQuestFor(String(u.quest_id || ""));
         let digest = uq ? questDigest(uq) : "";
         if (!digest && Array.isArray(u.objectives)) {
@@ -6898,17 +7281,19 @@ function renderMapsLegend(data) {
         const wikiUrl = uq ? safeUrl(uq.wiki) : "";
         const noteHtml = u.note ? `<div class="legend-note">${esc(u.note)}</div>` : "";
         const multiTag = u.multi_map ? `<span class="legend-multi-tag">Multi-map</span>` : "";
+        const condTag = isConditionalQid(String(u.quest_id || "")) ? `<span class="cond-tag">Conditional</span>` : "";
         const levChip = typeof u.leverage === "number"
           ? `<span class="legend-lev-chip" title="Leverage">LEV <span class="num">${u.leverage.toFixed(1)}</span></span>`
           : "";
         return `<div class="legend-unpinned-row">
           <span class="legend-pin-top">
             <span class="legend-quest-name">${esc(u.quest_name || "")}</span>
-            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(u.trader || "")}</span>${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}${planControlFor(String(u.quest_id || ""))}</span>
+            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(u.trader || "")}</span>${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}${runControlFor(String(u.quest_id || ""))}</span>
           </span>
           <span class="legend-tag-row">
             <span class="legend-reason-tag">${esc(u.reason_label || "No zone position data")}</span>
             ${multiTag}
+            ${condTag}
           </span>
           ${digest ? `<div class="legend-digest">${esc(digest)}</div>` : ""}
           ${noteHtml}
@@ -6916,13 +7301,94 @@ function renderMapsLegend(data) {
       }).join("")
     : `<div class="legend-empty">${mapTraderFilter === "all" ? "All active quests on this map have zone pins." : `No text-only quests for ${esc(mapTraderFilter)}.`}</div>`;
 
+  // v2.29: unarmed Conditionals — listed with their condition
+  // badged, OUT of pins and BRING until armed. (Armed ones render
+  // inside the run above, tagged Conditional, with the same toggle
+  // to stand down.)
+  const unarmedConditional = split
+    ? split.conditional.filter((q) => !isArmed(legendMapName, q))
+    : [];
+  const conditionalSection = unarmedConditional.length ? `<section class="legend-section">
+      <div class="legend-head is-conditional">
+        <span>Conditional — not in this run yet</span>
+        <span class="num">${unarmedConditional.length}</span>
+      </div>
+      <div class="legend-hint">Special entry or kit conflict — arm one to add its pins and BRING entries.</div>
+      ${unarmedConditional.map((q) => {
+        const conflict = questConflict(q, legendMapName);
+        const digest = questDigest(q);
+        const levChip = hasLeverageScore(q)
+          ? `<span class="legend-lev-chip" title="Leverage">LEV <span class="num">${esc(fmtLeverage(q))}</span></span>`
+          : "";
+        const wikiUrl = safeUrl(q.wiki);
+        return `<div class="legend-unpinned-row is-conditional-row">
+          <span class="legend-pin-top">
+            <span class="legend-quest-name">${esc(questDisplayName(q))}</span>
+            <span class="legend-quest-meta">${levChip}<span class="legend-trader">${esc(q.trader || "")}</span>${wikiUrl ? `<a class="hl-meta" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}${runControlFor(q.key)}</span>
+          </span>
+          ${conflict ? `<span class="legend-tag-row"><span class="conflict-tag">${esc(conflict)}</span></span>` : ""}
+          ${digest ? `<div class="legend-digest">${esc(digest)}</div>` : ""}
+        </div>`;
+      }).join("")}
+    </section>` : "";
+
+  // v2.29: the Skipped band — skipped quests are never hidden, just
+  // out of the run. Expanded, their pins render on the canvas muted.
+  const skippedList = split ? split.skipped : [];
+  const skippedExpanded = mapSkippedOpen.has(legendMapName);
+  const skippedSection = skippedList.length ? `<section class="legend-section">
+      <button type="button" class="legend-head legend-band-toggle" data-skipped-band-toggle aria-expanded="${skippedExpanded ? "true" : "false"}">
+        <span>Skipped for this map</span>
+        <span><span class="num">${skippedList.length}</span> ${skippedExpanded ? "▾" : "▸"}</span>
+      </button>
+      ${skippedExpanded ? skippedList.map((q) => {
+        const stale = split.staleSkipKeys.has(q.key) || (q.id && split.staleSkipKeys.has(String(q.id)));
+        const digest = questDigest(q);
+        const levChip = hasLeverageScore(q)
+          ? `<span class="legend-lev-chip" title="Leverage">LEV <span class="num">${esc(fmtLeverage(q))}</span></span>`
+          : "";
+        return `<div class="legend-unpinned-row is-skipped-row">
+          <span class="legend-pin-top">
+            <span class="legend-quest-name">${esc(questDisplayName(q))}</span>
+            <span class="legend-quest-meta">${levChip}<button type="button" class="skip-toggle is-run" data-quest-run-map="${esc(q.key)}" title="Put this quest back into the run">Run</button></span>
+          </span>
+          ${stale ? `<div class="legend-digest flag-amber">now the top quest on this map</div>` : (digest ? `<div class="legend-digest">${esc(digest)}</div>` : "")}
+        </div>`;
+      }).join("") + `<div class="skipped-actions"><button type="button" class="skip-reset-btn" data-skip-reset-map="1">Reset skips for this map</button></div>` : ""}
+    </section>` : "";
+
+  // v2.29: not-runnable quests — names only, one line. The reasons
+  // live on Dispatch; the rail just keeps them visible.
+  const blockedList = entry ? entry.blocked : [];
+  const blockedLine = blockedList.length
+    ? `<div class="legend-blocked-line">Not runnable (<span class="num">${blockedList.length}</span>): ${blockedList.map((q) => esc(questDisplayName(q))).join(" · ")}</div>`
+    : "";
+
+  // v2.29: ride-alongs (any-map quests) as a chip band — name chips
+  // collapsed, digests on expand. They progress on this raid too.
+  const rides = split ? split.rides : [];
+  const rideSection = rides.length ? `<section class="legend-section">
+      <button type="button" class="legend-head legend-band-toggle" data-ride-band-toggle aria-expanded="${mapRideBandOpen ? "true" : "false"}">
+        <span>Rides along — any map</span>
+        <span><span class="num">${rides.length}</span> ${mapRideBandOpen ? "▾" : "▸"}</span>
+      </button>
+      ${mapRideBandOpen
+        ? rides.map((q) => {
+            const digest = questDigest(q);
+            return `<div class="legend-unpinned-row">
+              <span class="legend-pin-top"><span class="legend-quest-name">${esc(questDisplayName(q))}</span></span>
+              ${digest ? `<div class="legend-digest">${esc(digest)}</div>` : ""}
+            </div>`;
+          }).join("")
+        : `<div class="opp-chips">${rides.map((q) => `<span class="opp-chip">${esc(questDisplayName(q))}</span>`).join("")}</div>`}
+    </section>` : "";
+
   let extractsSection = "";
   if (mapShowExtracts) {
-    // v2.28: extracts are presented by their curated Season 2 class —
-    // a type legend with per-type counts, color-coded rows, and the
-    // curation's recorded requirements as quiet tags (full detail +
-    // source in the tooltip). Nothing renders that the curation
-    // doesn't carry.
+    // v2.28: extracts are presented by their curated Season 2
+    // class — a type legend with per-type counts. v2.29: the rows
+    // themselves sit behind a toggle (the run's rail is long; the
+    // header counts and type legend stay visible).
     const typeCounts = new Map();
     for (const ext of extracts) {
       const t = extractTypeOf(ext);
@@ -6931,7 +7397,7 @@ function renderMapsLegend(data) {
     const typeLegend = EXTRACT_TYPE_ORDER.filter((t) => typeCounts.has(t))
       .map((t) => `<span class="legend-type-pill ext-${t}" title="${esc(EXTRACT_TYPES[t].note)}">${esc(EXTRACT_TYPES[t].label)} <span class="num">${typeCounts.get(t)}</span></span>`)
       .join("");
-    const extRows = extracts.length
+    const extRows = !mapExtractsOpen ? "" : (extracts.length
       ? extracts.map((ext) => {
           const id = String(ext.id || ext.name || "");
           const sel = id === mapSelectedExtractId ? " is-selected" : "";
@@ -6956,7 +7422,7 @@ function renderMapsLegend(data) {
             <span class="legend-type-pill ext-${esc(type)}" title="${esc(EXTRACT_TYPES[type].note)}">${esc(EXTRACT_TYPES[type].label)}</span>
           </button>`;
         }).join("")
-      : `<div class="legend-empty">No extracts available for this map.</div>`;
+      : `<div class="legend-empty">No extracts available for this map.</div>`);
     const seasonalNote = data?.metadata?.seasonal_rules_note
       ? `<div class="legend-extract-note">${esc(String(data.metadata.seasonal_rules_note))}</div>`
       : "";
@@ -6964,10 +7430,10 @@ function renderMapsLegend(data) {
       ? `<div class="legend-extract-note">${esc(FRIENDS_EXTRACT_NOTE)}</div>`
       : "";
     extractsSection = `<section class="legend-section">
-      <div class="legend-head is-extract">
+      <button type="button" class="legend-head is-extract legend-band-toggle" data-extracts-toggle aria-expanded="${mapExtractsOpen ? "true" : "false"}">
         <span>Extracts</span>
-        <span class="num">${extracts.length}</span>
-      </div>
+        <span><span class="num">${extracts.length}</span> ${mapExtractsOpen ? "▾" : "▸"}</span>
+      </button>
       ${typeLegend ? `<div class="legend-type-legend">${typeLegend}</div>` : ""}
       ${seasonalNote}
       ${friendsNote}
@@ -6980,14 +7446,15 @@ function renderMapsLegend(data) {
   if (meta.source) metaParts.push(meta.source);
   if (meta.fetched_utc) metaParts.push(`fetched ${fmtAgo(meta.fetched_utc) || fmtTs(meta.fetched_utc)}`);
 
-  const hasAnyPossible = mapShowQuests && pins.some((p) => p.has_possible === true);
+  const hasAnyPossible = mapShowQuests && runPins.some((p) => p.has_possible === true);
   const possibleKeyHtml = hasAnyPossible
     ? `<div class="legend-key-note"><span class="legend-key-swatch" aria-hidden="true"></span><span>Dashed pin = possible spawn — check candidate spots</span></div>`
     : "";
 
+  const runCount = split ? split.runQuests.length : 0;
   el.innerHTML = `<section class="legend-section">
       <div class="legend-head">
-        <span>Pinned quests</span>
+        <span>Run · <span class="num">${runCount}</span> ${runCount === 1 ? "quest" : "quests"}${skippedList.length ? ` · <span class="num">${skippedList.length}</span> skipped` : ""}</span>
         <span class="num">${mapShowQuests ? questGroups.length : 0}</span>
       </div>
       ${possibleKeyHtml}
@@ -7002,6 +7469,10 @@ function renderMapsLegend(data) {
       <div class="legend-hint">Missing zone position data — shown here instead of guessing a pin.</div>
       ${unpinnedBody}
     </section>
+    ${conditionalSection}
+    ${skippedSection}
+    ${blockedLine}
+    ${rideSection}
     ${extractsSection}
     ${metaParts.length ? `<div class="legend-meta-foot">${esc(metaParts.join(" · "))}</div>` : ""}`;
 
@@ -7023,23 +7494,77 @@ function renderMapsLegend(data) {
       renderMapsLegend(currentMapData());
     });
   });
+  el.querySelectorAll("[data-cluster-collapse]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.clusterCollapse;
+      if (mapCollapsedClusters.has(key)) mapCollapsedClusters.delete(key);
+      else mapCollapsedClusters.add(key);
+      renderMapsLegend(currentMapData());
+    });
+  });
   el.querySelectorAll(".legend-extract-row").forEach((btn) => {
     btn.addEventListener("click", () => {
       selectMapExtract(btn.dataset.extractId, { scrollLegend: false, centerMap: true, toggle: false });
     });
   });
-  // v2.26: rail +Raid/✓Raid toggles — the same raid_stack write
-  // Dispatch's toggles perform, then a full Maps re-render so pins,
-  // rail, and BRING all reflect the new plan at once.
-  el.querySelectorAll("[data-map-raid-toggle]").forEach((btn) => {
+  // v2.29: run controls — Skip / restore / reset, Conditional
+  // arm/disarm. Each writes its settings key, then a full Maps
+  // re-render so pins, rail, and BRING reflect the run at once.
+  el.querySelectorAll("[data-quest-skip]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const qid = btn.dataset.mapRaidToggle;
-      const q = (S?.quests || []).find((x) => String(x.key) === qid || String(x.id) === qid);
+      const q = questByQid(btn.dataset.questSkip);
       if (!q || !legendMapName) return;
-      setStacked(legendMapName, q, !isStacked(legendMapName, q));
-      persistRaidStack();
+      setSkipped(legendMapName, q, true);
+      persistRaidSkip();
       renderMaps();
+    });
+  });
+  el.querySelectorAll("[data-quest-run-map]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const q = questByQid(btn.dataset.questRunMap);
+      if (!q || !legendMapName) return;
+      setSkipped(legendMapName, q, false);
+      persistRaidSkip();
+      renderMaps();
+    });
+  });
+  el.querySelectorAll("[data-skip-reset-map]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!split || !legendMapName) return;
+      for (const q of split.skipped) setSkipped(legendMapName, q, false);
+      persistRaidSkip();
+      renderMaps();
+    });
+  });
+  el.querySelectorAll("[data-cond-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const q = questByQid(btn.dataset.condToggle);
+      if (!q || !legendMapName) return;
+      setArmed(legendMapName, q, !isArmed(legendMapName, q));
+      persistRaidArmed();
+      renderMaps();
+    });
+  });
+  el.querySelectorAll("[data-skipped-band-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (mapSkippedOpen.has(legendMapName)) mapSkippedOpen.delete(legendMapName);
+      else mapSkippedOpen.add(legendMapName);
+      renderMaps();
+    });
+  });
+  el.querySelectorAll("[data-ride-band-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mapRideBandOpen = !mapRideBandOpen;
+      renderMapsLegend(currentMapData());
+    });
+  });
+  el.querySelectorAll("[data-extracts-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mapExtractsOpen = !mapExtractsOpen;
+      renderMapsLegend(currentMapData());
     });
   });
 }

@@ -363,6 +363,40 @@ fn save_maps_show_all(config_path: &Path, cfg: &Config, value: Value) -> Result<
     save_config_value(config_path, cfg, "maps_show_all", value)
 }
 
+/// raid_skip: { "<map name>": ["<quest key>", ...], ... } — the
+/// v2.29 Sweep's per-map opt-out set: quests the player has taken
+/// OUT of a map's run (the run itself is every doable quest by
+/// default). Structural clone of raid_stack, same store discipline.
+/// (raid_stack itself stays in the store for compat; the client no
+/// longer reads or writes it — a stack meant "extra in," never
+/// "skip the rest," so its contents are ignored, not converted.)
+fn read_raid_skip(config_path: &Path) -> Value {
+    match read_config_value(config_path, "raid_skip") {
+        Some(v @ Value::Object(_)) => v,
+        _ => json!({}),
+    }
+}
+
+fn save_raid_skip(config_path: &Path, cfg: &Config, value: Value) -> Result<(), String> {
+    save_config_value(config_path, cfg, "raid_skip", value)
+}
+
+/// raid_armed: { "<map name>": ["<quest key>", ...], ... } — the
+/// v2.29 Conditional (special-entry) quests the player has armed
+/// into a map's run. Conditionals default OUT of pins and BRING;
+/// this store is the one surviving opt-in. Same shape and store
+/// discipline as raid_skip.
+fn read_raid_armed(config_path: &Path) -> Value {
+    match read_config_value(config_path, "raid_armed") {
+        Some(v @ Value::Object(_)) => v,
+        _ => json!({}),
+    }
+}
+
+fn save_raid_armed(config_path: &Path, cfg: &Config, value: Value) -> Result<(), String> {
+    save_config_value(config_path, cfg, "raid_armed", value)
+}
+
 fn read_maps_extracts_default(config_path: &Path) -> bool {
     // v2.28: the Extracts layer defaults ON for fresh settings (it
     // shipped default-off through v2.27 and read as a bug — extracts
@@ -417,6 +451,8 @@ fn build_settings_json(cfg: &Config, runtime: &LogsRuntime, capture: &CaptureCon
         "maps_bring_open": read_maps_bring_open(&runtime.config_path),
         "raid_stack": read_raid_stack(&runtime.config_path),
         "maps_show_all": read_maps_show_all(&runtime.config_path),
+        "raid_skip": read_raid_skip(&runtime.config_path),
+        "raid_armed": read_raid_armed(&runtime.config_path),
         "port": cfg.port,
     })
 }
@@ -1159,6 +1195,64 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                             continue;
                         }
                     };
+                    // v2.29: raid_skip must be an object mapping map
+                    // names to arrays of quest-key strings (the Sweep's
+                    // per-map opt-out set; clone of raid_stack's rule).
+                    let raid_skip_opt = match obj.get("raid_skip") {
+                        None => None,
+                        Some(v @ Value::Object(m)) => {
+                            let valid = m.values().all(|arr| {
+                                arr.as_array()
+                                    .map(|a| a.iter().all(|x| x.is_string()))
+                                    .unwrap_or(false)
+                            });
+                            if valid {
+                                Some(v.clone())
+                            } else {
+                                let _ = req.respond(json_response(
+                                    400,
+                                    &json!({ "error": "raid_skip must map map names to arrays of quest keys" }),
+                                ));
+                                continue;
+                            }
+                        }
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "raid_skip must be an object" }),
+                            ));
+                            continue;
+                        }
+                    };
+                    // v2.29: raid_armed must be an object mapping map
+                    // names to arrays of quest-key strings (the armed
+                    // Conditional quests per map; same rule as raid_skip).
+                    let raid_armed_opt = match obj.get("raid_armed") {
+                        None => None,
+                        Some(v @ Value::Object(m)) => {
+                            let valid = m.values().all(|arr| {
+                                arr.as_array()
+                                    .map(|a| a.iter().all(|x| x.is_string()))
+                                    .unwrap_or(false)
+                            });
+                            if valid {
+                                Some(v.clone())
+                            } else {
+                                let _ = req.respond(json_response(
+                                    400,
+                                    &json!({ "error": "raid_armed must map map names to arrays of quest keys" }),
+                                ));
+                                continue;
+                            }
+                        }
+                        Some(_) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                &json!({ "error": "raid_armed must be an object" }),
+                            ));
+                            continue;
+                        }
+                    };
                     // v2.26: maps_show_all must be an object mapping map
                     // names to booleans (the Maps per-map scope choice).
                     let maps_show_all_opt = match obj.get("maps_show_all") {
@@ -1232,6 +1326,32 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                         let save_res = {
                             let _cfg_guard = runtime.config_lock.lock();
                             save_raid_stack(&runtime.config_path, &cfg, stack)
+                        };
+                        if let Err(e) = save_res {
+                            let _ = req.respond(json_response(
+                                500,
+                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(skip) = raid_skip_opt {
+                        let save_res = {
+                            let _cfg_guard = runtime.config_lock.lock();
+                            save_raid_skip(&runtime.config_path, &cfg, skip)
+                        };
+                        if let Err(e) = save_res {
+                            let _ = req.respond(json_response(
+                                500,
+                                &json!({ "error": format!("Failed to save config.json: {}", e) }),
+                            ));
+                            continue;
+                        }
+                    }
+                    if let Some(armed) = raid_armed_opt {
+                        let save_res = {
+                            let _cfg_guard = runtime.config_lock.lock();
+                            save_raid_armed(&runtime.config_path, &cfg, armed)
                         };
                         if let Err(e) = save_res {
                             let _ = req.respond(json_response(
@@ -1493,6 +1613,60 @@ mod tests {
         );
         assert_eq!(
             after.get("raid_stack").and_then(|v| v.get("Woods")).and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(1)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v229_raid_skip_and_armed_persist_per_map() {
+        let cfg_path = temp_config_path("raidskip");
+        let dir = cfg_path.parent().unwrap().to_path_buf();
+        let cfg = Config {
+            logs_dir: Some(PathBuf::from(r"C:\Games\EFT\Logs")),
+            data_dir: dir.join("data"),
+            port: 47812,
+            utc_offset_minutes: Some(-300),
+        };
+
+        // Fresh state: no stored skips or armed conditionals — every
+        // map's run is the full sweep, conditionals unarmed.
+        assert_eq!(read_raid_skip(&cfg_path), json!({}));
+        assert_eq!(read_raid_armed(&cfg_path), json!({}));
+
+        save_raid_skip(&cfg_path, &cfg, json!({ "Streets of Tarkov": ["q1", "q2"] })).unwrap();
+        assert_eq!(
+            read_raid_skip(&cfg_path),
+            json!({ "Streets of Tarkov": ["q1", "q2"] })
+        );
+
+        save_raid_armed(&cfg_path, &cfg, json!({ "Shoreline": ["q9"] })).unwrap();
+        assert_eq!(read_raid_armed(&cfg_path), json!({ "Shoreline": ["q9"] }));
+
+        // Saving either key preserves the seed fields and all
+        // sibling stores, including the retired raid_stack /
+        // maps_show_all keys the client no longer writes.
+        let saved: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
+        assert_eq!(saved.get("port").and_then(|v| v.as_u64()), Some(47812));
+        assert_eq!(
+            saved.get("raid_skip").and_then(|v| v.get("Streets of Tarkov")).and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(
+            saved.get("raid_armed").and_then(|v| v.get("Shoreline")).and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(1)
+        );
+
+        save_raid_stack(&cfg_path, &cfg, json!({ "Woods": ["q1"] })).unwrap();
+        save_maps_show_all(&cfg_path, &cfg, json!({ "Woods": true })).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            after.get("raid_skip").and_then(|v| v.get("Streets of Tarkov")).and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(
+            after.get("raid_armed").and_then(|v| v.get("Shoreline")).and_then(|v| v.as_array()).map(|a| a.len()),
             Some(1)
         );
 

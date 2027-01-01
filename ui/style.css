@@ -6158,3 +6158,205 @@ body.view-fill .maps-legend-panel {
     height: clamp(380px, 65vh, 620px);
   }
 }
+
+/* ---------- v2.29 (The Sweep): run controls, clusters, bands ---------- */
+
+/* Skip is an opt-out, not a state: dashed outline, no fill, and it
+   must never read as the amber state pickers or the old +Raid
+   toggle. "Run" (restore) is the quiet solid counterpart. */
+.skip-toggle {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.skip-toggle:hover { border-color: var(--muted); color: var(--text); }
+.skip-toggle.is-run {
+  border-style: solid;
+  border-color: var(--line);
+  background: var(--surf-2);
+  color: var(--text);
+}
+.skip-toggle.is-run:hover { border-color: var(--amber); color: var(--amber); }
+.skip-reset-btn {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surf-2);
+  color: var(--muted);
+  cursor: pointer;
+}
+.skip-reset-btn:hover { color: var(--text); border-color: var(--muted); }
+.skipped-actions { padding: 6px 2px 2px; }
+
+/* Lead marker — same amber family as the old Top-3 tag. */
+.lead-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border, var(--line));
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+/* Conditional arming — a distinct control (not Skip, not a state
+   picker): outlined teal-ish neutral; armed state fills. */
+.cond-toggle {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surf-2);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cond-toggle:hover { border-color: var(--text); color: var(--text); }
+.cond-toggle.on {
+  background: var(--surf-3, var(--surf-2));
+  border-color: var(--muted);
+  color: var(--text);
+}
+.cond-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surf-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+/* Dispatch: the read-only run summary + the turn-in line. */
+.run-summary-panel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+}
+.run-summary-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.run-summary-counts { font-size: 13px; }
+.run-summary-panel .setup-run-btn { margin-left: auto; }
+.turnin-line {
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 2px 4px 0;
+}
+
+/* Maps rail: cluster section headers + band toggles. */
+.legend-cluster { margin-bottom: 2px; }
+.legend-cluster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  margin: 8px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surf-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+.legend-cluster-head:hover { border-color: var(--muted); }
+.legend-cluster-count { color: var(--muted); font-weight: 600; font-size: 11px; }
+.legend-band-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+.legend-blocked-line {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 6px 2px;
+  line-height: 1.5;
+}
+.is-skipped-row { opacity: 0.72; }
+
+/* Canvas: cluster badge + fanned pins + muted skipped pins. The
+   badge sits at the member centroid; fanned pins keep their true
+   left/top and offset via the CSS translate property only. */
+.map-cluster-badge {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid #e8eaee;
+  background: #3d434e;
+  color: #f6f7f9;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(10, 11, 13, 0.85);
+  z-index: 5;
+}
+.map-cluster-badge:hover { background: #4a515e; }
+.map-pin.is-fanned { z-index: 6; }
+.map-pin.is-skipped { opacity: 0.45; filter: grayscale(0.6); }
+
+/* BRING: FiR / quest-item tags + the per-bucket expander. */
+.pack-fir-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--amber);
+  border: 1px solid var(--amber-border, var(--line));
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.pack-more-btn {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surf-2);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pack-more-btn:hover { color: var(--text); border-color: var(--muted); }

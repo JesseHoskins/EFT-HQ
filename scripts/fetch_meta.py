@@ -927,6 +927,19 @@ def main():
     if not quests:
         print("meta fetch FAILED: built 0 quests (existing tarkov-meta.json preserved)", file=sys.stderr)
         return 1
+    # Regression guard (Dec 31, 2026, sibling of the fetch_maps.py
+    # guard): CI fetches live data before testing and packaging, so
+    # an upstream restructure that shrinks the quest set must never
+    # overwrite the shipped last-known-good file.
+    if os.path.exists(OUT):
+        try:
+            with open(OUT, encoding="utf-8") as f:
+                existing_quests = len(json.load(f).get("quests", {}))
+            if len(quests) < existing_quests * 0.95:
+                print(f"meta fetch REGRESSED: quests {existing_quests} -> {len(quests)} — existing tarkov-meta.json preserved", file=sys.stderr)
+                return 1
+        except Exception as e:
+            print(f"warn: regression guard could not read existing tarkov-meta ({e}); writing fresh data", file=sys.stderr)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     tmp_out = OUT + ".tmp"
     with open(tmp_out, "w", encoding="utf-8") as f:

@@ -2640,8 +2640,19 @@ pub fn build_snapshot_full_for_build(
                     q.insert("digest".into(), json!(digest));
                 }
             }
-            if let Some(class) = classify_mapless_quest(qm) {
-                q.insert("quest_class".into(), json!(class));
+            // v2.29: the classification describes MAPLESS quests only.
+            // classify_mapless_quest judges the META entry, which can
+            // lack a map even when the quest's resolved map (manual
+            // assignment or single-map objective inference above) is
+            // known — Who's in Charge Here resolves to Streets that
+            // way. Stamping a class anyway made the client treat the
+            // quest as mapless while the map view listed it: the two
+            // runnable populations diverged. A quest with a resolved
+            // map is not classified, whatever the meta carries.
+            if map.is_none() {
+                if let Some(class) = classify_mapless_quest(qm) {
+                    q.insert("quest_class".into(), json!(class));
+                }
             }
         }
         if let Some(qm) = qmeta_ref {
@@ -8564,6 +8575,43 @@ mod tests {
         assert_eq!(by_name("Flash Op")["quest_class"], "ridealong");
         assert_eq!(by_name("Flash Op")["digest"], "1× Secure Flash drive (FIR)");
         assert_eq!(by_name("Mystery Seasonal")["quest_class"], "undocumented");
+    }
+
+    #[test]
+    fn v229_inferred_map_quest_is_not_classified_mapless() {
+        // Regression (Track E divergence): a seasonal quest whose
+        // META entry carries no map/maps but whose objectives name
+        // exactly one map resolves that map at snapshot build. The
+        // mapless classification must NOT be stamped on it — the
+        // client would file it under Stash/Menu while the map view
+        // lists it on the map (Who's in Charge Here on Streets).
+        let dir = TestDir::new("v229-inferred");
+        let meta_json = json!({
+            "version": 3,
+            "quests": {
+                "6000000000000000000000aa": {
+                    "name": "Inferred Seasonal",
+                    "trader": "Peacekeeper",
+                    "objectives": ["Eliminate Scavs on Streets of Tarkov"]
+                }
+            },
+            "items": {}
+        });
+        fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        let meta = Meta::load(&dir.0);
+        let mut manual = Manual::default();
+        manual.quests.insert(
+            "6000000000000000000000aa".into(),
+            ManualQuest { state: Some("active".into()), ..Default::default() },
+        );
+        let snap = build_snapshot(&[], &manual, &meta, &Cursor::default());
+        let quests = snap["quests"].as_array().unwrap();
+        let q = quests.iter().find(|q| q["name"] == "Inferred Seasonal").unwrap();
+        assert_eq!(q["map"], "Streets of Tarkov");
+        assert!(
+            q.get("quest_class").is_none(),
+            "a quest with a resolved map is not mapless-classified"
+        );
     }
 
     #[test]
