@@ -1,0 +1,3335 @@
+{
+  "version": 1,
+  "images": {
+    "5936d90786f7742b1420ba5b": {
+      "file": "quest-art/task-5936d90786f7742b1420ba5b-6355c0d6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5936d90786f7742b1420ba5b.webp",
+      "credit": "tarkov.dev"
+    },
+    "5936da9e86f7742d65037edf": {
+      "file": "quest-art/task-5936da9e86f7742d65037edf-15fb1084.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5936da9e86f7742d65037edf.webp",
+      "credit": "tarkov.dev"
+    },
+    "59674cd986f7744ab26e32f2": {
+      "file": "quest-art/task-59674cd986f7744ab26e32f2-74bde6bb.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59674cd986f7744ab26e32f2.webp",
+      "credit": "tarkov.dev"
+    },
+    "59674eb386f774539f14813a": {
+      "file": "quest-art/task-59674eb386f774539f14813a-1ba6f256.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59674eb386f774539f14813a.webp",
+      "credit": "tarkov.dev"
+    },
+    "5967530a86f77462ba22226b": {
+      "file": "quest-art/task-5967530a86f77462ba22226b-e0e9c7e0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5967530a86f77462ba22226b.webp",
+      "credit": "tarkov.dev"
+    },
+    "59675d6c86f7740a842fc482": {
+      "file": "quest-art/task-59675d6c86f7740a842fc482-312aa36f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59675d6c86f7740a842fc482.webp",
+      "credit": "tarkov.dev"
+    },
+    "59675ea386f77414b32bded2": {
+      "file": "quest-art/task-59675ea386f77414b32bded2-0d9f104c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59675ea386f77414b32bded2.webp",
+      "credit": "tarkov.dev"
+    },
+    "596760e186f7741e11214d58": {
+      "file": "quest-art/task-596760e186f7741e11214d58-6b90a31b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596760e186f7741e11214d58.webp",
+      "credit": "tarkov.dev"
+    },
+    "5967725e86f774601a446662": {
+      "file": "quest-art/wiki-shaking-up-teller-banner-9814e86c.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shaking_Up_the_Teller",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5967733e86f774602332fc84": {
+      "file": "quest-art/task-5967733e86f774602332fc84-d871ff57.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5967733e86f774602332fc84.webp",
+      "credit": "tarkov.dev"
+    },
+    "59689ee586f7740d1570bbd5": {
+      "file": "quest-art/task-59689ee586f7740d1570bbd5-d2eee382.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59689ee586f7740d1570bbd5.webp",
+      "credit": "tarkov.dev"
+    },
+    "59689fbd86f7740d137ebfc4": {
+      "file": "quest-art/task-59689fbd86f7740d137ebfc4-604c958b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59689fbd86f7740d137ebfc4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5968eb3186f7741dde183a4d": {
+      "file": "quest-art/task-5968eb3186f7741dde183a4d-3efd5d17.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5968eb3186f7741dde183a4d.webp",
+      "credit": "tarkov.dev"
+    },
+    "5969f90786f77420d2328015": {
+      "file": "quest-art/task-5969f90786f77420d2328015-e3c1fcb0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5969f90786f77420d2328015.webp",
+      "credit": "tarkov.dev"
+    },
+    "5969f9e986f7741dde183a50": {
+      "file": "quest-art/wiki-pharmacist-banner-60e94aa4.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pharmacist",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "596a0e1686f7741ddf17dbee": {
+      "file": "quest-art/task-596a0e1686f7741ddf17dbee-4e2d64a8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596a0e1686f7741ddf17dbee.webp",
+      "credit": "tarkov.dev"
+    },
+    "596a101f86f7741ddb481582": {
+      "file": "quest-art/task-596a101f86f7741ddb481582-d0926820.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596a101f86f7741ddb481582.webp",
+      "credit": "tarkov.dev"
+    },
+    "596a1e6c86f7741ddc2d3206": {
+      "file": "quest-art/task-596a1e6c86f7741ddc2d3206-27fd8d4c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596a1e6c86f7741ddc2d3206.webp",
+      "credit": "tarkov.dev"
+    },
+    "596a204686f774576d4c95de": {
+      "file": "quest-art/task-596a204686f774576d4c95de-ce58ea69.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596a204686f774576d4c95de.webp",
+      "credit": "tarkov.dev"
+    },
+    "596a218586f77420d232807c": {
+      "file": "quest-art/task-596a218586f77420d232807c-faa33d9d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596a218586f77420d232807c.webp",
+      "credit": "tarkov.dev"
+    },
+    "596b36c586f77450d6045ad2": {
+      "file": "quest-art/task-596b36c586f77450d6045ad2-87b09462.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596b36c586f77450d6045ad2.webp",
+      "credit": "tarkov.dev"
+    },
+    "596b43fb86f77457ca186186": {
+      "file": "quest-art/task-596b43fb86f77457ca186186-8d731b74.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596b43fb86f77457ca186186.webp",
+      "credit": "tarkov.dev"
+    },
+    "596b455186f77457cb50eccb": {
+      "file": "quest-art/task-596b455186f77457cb50eccb-068e5045.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/596b455186f77457cb50eccb.webp",
+      "credit": "tarkov.dev"
+    },
+    "5979ed3886f77431307dc512": {
+      "file": "quest-art/task-5979ed3886f77431307dc512-5f2a8c03.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5979ed3886f77431307dc512.webp",
+      "credit": "tarkov.dev"
+    },
+    "5979eee086f774311955e614": {
+      "file": "quest-art/task-5979eee086f774311955e614-fb52edd2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5979eee086f774311955e614.webp",
+      "credit": "tarkov.dev"
+    },
+    "5979f8bb86f7743ec214c7a6": {
+      "file": "quest-art/task-5979f8bb86f7743ec214c7a6-c51bf859.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5979f8bb86f7743ec214c7a6.webp",
+      "credit": "tarkov.dev"
+    },
+    "5979f9ba86f7740f6c3fe9f2": {
+      "file": "quest-art/task-5979f9ba86f7740f6c3fe9f2-820589ce.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5979f9ba86f7740f6c3fe9f2.webp",
+      "credit": "tarkov.dev"
+    },
+    "597a0b2986f77426d66c0633": {
+      "file": "quest-art/task-597a0b2986f77426d66c0633-623d1cd7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/597a0b2986f77426d66c0633.webp",
+      "credit": "tarkov.dev"
+    },
+    "597a0e5786f77426d66c0636": {
+      "file": "quest-art/task-597a0e5786f77426d66c0636-7d772df1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/597a0e5786f77426d66c0636.webp",
+      "credit": "tarkov.dev"
+    },
+    "597a0f5686f774273b74f676": {
+      "file": "quest-art/wiki-chemical-part-4-banner-7570943e.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Chemical_-_Part_4",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "597a160786f77477531d39d2": {
+      "file": "quest-art/wiki-out-of-curiosity-banner-58840dbb.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Out_of_Curiosity",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "597a171586f77405ba6887d3": {
+      "file": "quest-art/wiki-big-customer-banner-ebc6f2cb.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Big_Customer",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "59c124d686f774189b3c843f": {
+      "file": "quest-art/task-59c124d686f774189b3c843f-3bfd8d6c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59c124d686f774189b3c843f.webp",
+      "credit": "tarkov.dev"
+    },
+    "59c50a9e86f7745fef66f4ff": {
+      "file": "quest-art/task-59c50a9e86f7745fef66f4ff-70b31dbd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59c50a9e86f7745fef66f4ff.webp",
+      "credit": "tarkov.dev"
+    },
+    "59c50c8886f7745fed3193bf": {
+      "file": "quest-art/task-59c50c8886f7745fed3193bf-9901263d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59c50c8886f7745fed3193bf.webp",
+      "credit": "tarkov.dev"
+    },
+    "59c512ad86f7741f0d09de9b": {
+      "file": "quest-art/task-59c512ad86f7741f0d09de9b-89b5d44b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59c512ad86f7741f0d09de9b.webp",
+      "credit": "tarkov.dev"
+    },
+    "59c9392986f7742f6923add2": {
+      "file": "quest-art/task-59c9392986f7742f6923add2-876b25df.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59c9392986f7742f6923add2.webp",
+      "credit": "tarkov.dev"
+    },
+    "59c93e8e86f7742a406989c4": {
+      "file": "quest-art/task-59c93e8e86f7742a406989c4-eec44d35.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59c93e8e86f7742a406989c4.webp",
+      "credit": "tarkov.dev"
+    },
+    "59ca1a6286f774509a270942": {
+      "file": "quest-art/task-59ca1a6286f774509a270942-fe316101.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59ca1a6286f774509a270942.webp",
+      "credit": "tarkov.dev"
+    },
+    "59ca264786f77445a80ed044": {
+      "file": "quest-art/task-59ca264786f77445a80ed044-70e7d44a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59ca264786f77445a80ed044.webp",
+      "credit": "tarkov.dev"
+    },
+    "59ca29fb86f77445ab465c87": {
+      "file": "quest-art/task-59ca29fb86f77445ab465c87-8f488d04.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59ca29fb86f77445ab465c87.webp",
+      "credit": "tarkov.dev"
+    },
+    "59ca2eb686f77445a80ed049": {
+      "file": "quest-art/task-59ca2eb686f77445a80ed049-b6b8a304.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/59ca2eb686f77445a80ed049.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a03153686f77442d90e2171": {
+      "file": "quest-art/task-5a03153686f77442d90e2171-b96b30f8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a03153686f77442d90e2171.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a03173786f77451cb427172": {
+      "file": "quest-art/task-5a03173786f77451cb427172-d8e66b85.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a03173786f77451cb427172.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a0327ba86f77456b9154236": {
+      "file": "quest-art/task-5a0327ba86f77456b9154236-b8fa6289.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a0327ba86f77456b9154236.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a03296886f774569778596a": {
+      "file": "quest-art/task-5a03296886f774569778596a-be0d9f2e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a03296886f774569778596a.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a0449d586f77474e66227b7": {
+      "file": "quest-art/task-5a0449d586f77474e66227b7-8a69902f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a0449d586f77474e66227b7.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27b75b86f7742e97191958": {
+      "file": "quest-art/task-5a27b75b86f7742e97191958-5578508b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27b75b86f7742e97191958.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27b7a786f774579c3eb376": {
+      "file": "quest-art/task-5a27b7a786f774579c3eb376-5f63103b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27b7a786f774579c3eb376.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27b7d686f77460d847e6a6": {
+      "file": "quest-art/task-5a27b7d686f77460d847e6a6-70a6f551.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27b7d686f77460d847e6a6.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27b80086f774429a5d7e20": {
+      "file": "quest-art/task-5a27b80086f774429a5d7e20-2d875aee.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27b80086f774429a5d7e20.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27b87686f77460de0252a8": {
+      "file": "quest-art/task-5a27b87686f77460de0252a8-eb930b59.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27b87686f77460de0252a8.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27b9de86f77464e5044585": {
+      "file": "quest-art/task-5a27b9de86f77464e5044585-3f563d88.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27b9de86f77464e5044585.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27ba1c86f77461ea5a3c56": {
+      "file": "quest-art/task-5a27ba1c86f77461ea5a3c56-617a7dd4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27ba1c86f77461ea5a3c56.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27ba9586f7741b543d8e85": {
+      "file": "quest-art/task-5a27ba9586f7741b543d8e85-a02f40f7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27ba9586f7741b543d8e85.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bafb86f7741c73584017": {
+      "file": "quest-art/task-5a27bafb86f7741c73584017-b8d3d487.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bafb86f7741c73584017.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bb1e86f7741f27621b7e": {
+      "file": "quest-art/task-5a27bb1e86f7741f27621b7e-b4dd2c48.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bb1e86f7741f27621b7e.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bb3d86f77411ea361a21": {
+      "file": "quest-art/task-5a27bb3d86f77411ea361a21-71295e90.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bb3d86f77411ea361a21.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bb5986f7741dfb660900": {
+      "file": "quest-art/task-5a27bb5986f7741dfb660900-c6778ad9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bb5986f7741dfb660900.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bb8386f7741c770d2d0a": {
+      "file": "quest-art/task-5a27bb8386f7741c770d2d0a-51d0c56f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bb8386f7741c770d2d0a.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bbf886f774333a418eeb": {
+      "file": "quest-art/wiki-chemical-part-4-banner-7570943e.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Wet_Job_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5a27bc1586f7741f6d40fa2f": {
+      "file": "quest-art/task-5a27bc1586f7741f6d40fa2f-ef2d4582.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bc1586f7741f6d40fa2f.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bc3686f7741c73584026": {
+      "file": "quest-art/task-5a27bc3686f7741c73584026-f28a46f7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bc3686f7741c73584026.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bc6986f7741c7358402b": {
+      "file": "quest-art/task-5a27bc6986f7741c7358402b-8d495498.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bc6986f7741c7358402b.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27bc8586f7741b543d8ea4": {
+      "file": "quest-art/task-5a27bc8586f7741b543d8ea4-50a6c3ba.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27bc8586f7741b543d8ea4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27c99a86f7747d2c6bdd8e": {
+      "file": "quest-art/task-5a27c99a86f7747d2c6bdd8e-7845eeed.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27c99a86f7747d2c6bdd8e.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a27d2af86f7744e1115b323": {
+      "file": "quest-art/task-5a27d2af86f7744e1115b323-d15d579b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a27d2af86f7744e1115b323.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a68661a86f774500f48afb0": {
+      "file": "quest-art/task-5a68661a86f774500f48afb0-967ad72c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a68661a86f774500f48afb0.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a68663e86f774501078f78a": {
+      "file": "quest-art/task-5a68663e86f774501078f78a-3e768b25.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a68663e86f774501078f78a.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a68665c86f774255929b4c7": {
+      "file": "quest-art/task-5a68665c86f774255929b4c7-0ca25d96.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a68665c86f774255929b4c7.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a68667486f7742607157d28": {
+      "file": "quest-art/task-5a68667486f7742607157d28-7cdb6c0d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a68667486f7742607157d28.webp",
+      "credit": "tarkov.dev"
+    },
+    "5a68669a86f774255929b4d4": {
+      "file": "quest-art/task-5a68669a86f774255929b4d4-d1300534.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5a68669a86f774255929b4d4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac23c6186f7741247042bad": {
+      "file": "quest-art/task-5ac23c6186f7741247042bad-f3c711c6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac23c6186f7741247042bad.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac2426c86f774138762edfe": {
+      "file": "quest-art/task-5ac2426c86f774138762edfe-52fba2bc.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac2426c86f774138762edfe.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac2428686f77412450b42bf": {
+      "file": "quest-art/task-5ac2428686f77412450b42bf-25ebec85.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac2428686f77412450b42bf.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac242ab86f77412464f68b4": {
+      "file": "quest-art/task-5ac242ab86f77412464f68b4-3f387b58.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac242ab86f77412464f68b4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac244c486f77413e12cf945": {
+      "file": "quest-art/task-5ac244c486f77413e12cf945-ea3ba5e0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac244c486f77413e12cf945.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac244eb86f7741356335af1": {
+      "file": "quest-art/task-5ac244eb86f7741356335af1-bcd63cb8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac244eb86f7741356335af1.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac345dc86f774288030817f": {
+      "file": "quest-art/task-5ac345dc86f774288030817f-09a72540.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac345dc86f774288030817f.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac3460c86f7742880308185": {
+      "file": "quest-art/task-5ac3460c86f7742880308185-ff7eb948.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac3460c86f7742880308185.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac3462b86f7741d6118b983": {
+      "file": "quest-art/task-5ac3462b86f7741d6118b983-27cb6620.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac3462b86f7741d6118b983.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac3464c86f7741d651d6877": {
+      "file": "quest-art/task-5ac3464c86f7741d651d6877-016d43f0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac3464c86f7741d651d6877.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac3467986f7741d6224abc2": {
+      "file": "quest-art/task-5ac3467986f7741d6224abc2-8e54c5b0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac3467986f7741d6224abc2.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac346a886f7744e1b083d67": {
+      "file": "quest-art/task-5ac346a886f7744e1b083d67-884a7cea.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac346a886f7744e1b083d67.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac346cf86f7741d63233a02": {
+      "file": "quest-art/task-5ac346cf86f7741d63233a02-a6830d20.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac346cf86f7741d63233a02.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac346e886f7741d6118b99b": {
+      "file": "quest-art/task-5ac346e886f7741d6118b99b-914e45b3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac346e886f7741d6118b99b.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac3475486f7741d6224abd3": {
+      "file": "quest-art/task-5ac3475486f7741d6224abd3-10119ab0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac3475486f7741d6224abd3.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac3477486f7741d651d6885": {
+      "file": "quest-art/task-5ac3477486f7741d651d6885-5f11ef97.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac3477486f7741d651d6885.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ac3479086f7742880308199": {
+      "file": "quest-art/task-5ac3479086f7742880308199-ee4bcd4c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ac3479086f7742880308199.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae3267986f7742a413592fe": {
+      "file": "quest-art/task-5ae3267986f7742a413592fe-56488e86.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae3267986f7742a413592fe.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae3270f86f77445ba41d4dd": {
+      "file": "quest-art/task-5ae3270f86f77445ba41d4dd-9063836f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae3270f86f77445ba41d4dd.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae3277186f7745973054106": {
+      "file": "quest-art/task-5ae3277186f7745973054106-c60cc57d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae3277186f7745973054106.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae327c886f7745c7b3f2f3f": {
+      "file": "quest-art/task-5ae327c886f7745c7b3f2f3f-a6dad49d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae327c886f7745c7b3f2f3f.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae3280386f7742a41359364": {
+      "file": "quest-art/task-5ae3280386f7742a41359364-78e58cba.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae3280386f7742a41359364.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae448a386f7744d3730fff0": {
+      "file": "quest-art/task-5ae448a386f7744d3730fff0-0e4149a6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae448a386f7744d3730fff0.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae448bf86f7744d733e55ee": {
+      "file": "quest-art/task-5ae448bf86f7744d733e55ee-ad6a87b2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae448bf86f7744d733e55ee.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae448e586f7744dcf0c2a67": {
+      "file": "quest-art/task-5ae448e586f7744dcf0c2a67-88ce8efd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae448e586f7744dcf0c2a67.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae448f286f77448d73c0131": {
+      "file": "quest-art/task-5ae448f286f77448d73c0131-ff9bfd2d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae448f286f77448d73c0131.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4490786f7744ca822adcc": {
+      "file": "quest-art/task-5ae4490786f7744ca822adcc-320b928d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4490786f7744ca822adcc.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4493486f7744efa289417": {
+      "file": "quest-art/task-5ae4493486f7744efa289417-c514c640.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4493486f7744efa289417.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4493d86f7744b8e15aa8f": {
+      "file": "quest-art/task-5ae4493d86f7744b8e15aa8f-f9747188.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4493d86f7744b8e15aa8f.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4495086f77443c122bc40": {
+      "file": "quest-art/task-5ae4495086f77443c122bc40-82e9298a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4495086f77443c122bc40.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4495c86f7744e87761355": {
+      "file": "quest-art/task-5ae4495c86f7744e87761355-09dca7c0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4495c86f7744e87761355.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4496986f774459e77beb6": {
+      "file": "quest-art/task-5ae4496986f774459e77beb6-ecb73d72.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4496986f774459e77beb6.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4497b86f7744cf402ed00": {
+      "file": "quest-art/task-5ae4497b86f7744cf402ed00-d9703e1a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4497b86f7744cf402ed00.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4498786f7744bde357695": {
+      "file": "quest-art/task-5ae4498786f7744bde357695-00a64a8a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4498786f7744bde357695.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae4499a86f77449783815db": {
+      "file": "quest-art/task-5ae4499a86f77449783815db-f90b66cd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae4499a86f77449783815db.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae449a586f7744bde357696": {
+      "file": "quest-art/task-5ae449a586f7744bde357696-0fcdc02b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae449a586f7744bde357696.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae449b386f77446d8741719": {
+      "file": "quest-art/task-5ae449b386f77446d8741719-47047dd8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae449b386f77446d8741719.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae449c386f7744bde357697": {
+      "file": "quest-art/task-5ae449c386f7744bde357697-26098988.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae449c386f7744bde357697.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ae449d986f774453a54a7e1": {
+      "file": "quest-art/task-5ae449d986f774453a54a7e1-3eba187e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ae449d986f774453a54a7e1.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b47749f86f7746c5d6a5fd4": {
+      "file": "quest-art/task-5b47749f86f7746c5d6a5fd4-21e68254.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b47749f86f7746c5d6a5fd4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b47799d86f7746c5d6a5fd8": {
+      "file": "quest-art/task-5b47799d86f7746c5d6a5fd8-fa6522bb.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b47799d86f7746c5d6a5fd8.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b477b6f86f7747290681823": {
+      "file": "quest-art/task-5b477b6f86f7747290681823-9b802be7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b477b6f86f7747290681823.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b477f7686f7744d1b23c4d2": {
+      "file": "quest-art/task-5b477f7686f7744d1b23c4d2-b5a510aa.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b477f7686f7744d1b23c4d2.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b47825886f77468074618d3": {
+      "file": "quest-art/task-5b47825886f77468074618d3-977b4d06.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b47825886f77468074618d3.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b47876e86f7744d1c353205": {
+      "file": "quest-art/task-5b47876e86f7744d1c353205-5b43a93a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b47876e86f7744d1c353205.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b47891f86f7744d1b23c571": {
+      "file": "quest-art/task-5b47891f86f7744d1b23c571-036c17a9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b47891f86f7744d1b23c571.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b478b1886f7744d1b23c57d": {
+      "file": "quest-art/task-5b478b1886f7744d1b23c57d-5df6b9f7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b478b1886f7744d1b23c57d.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b478d0f86f7744d190d91b5": {
+      "file": "quest-art/task-5b478d0f86f7744d190d91b5-a2266c5c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b478d0f86f7744d190d91b5.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b478eca86f7744642012254": {
+      "file": "quest-art/task-5b478eca86f7744642012254-6f259ad7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b478eca86f7744642012254.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b478ff486f7744d184ecbbf": {
+      "file": "quest-art/task-5b478ff486f7744d184ecbbf-153b3aca.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b478ff486f7744d184ecbbf.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b47926a86f7747ccc057c15": {
+      "file": "quest-art/task-5b47926a86f7747ccc057c15-96925da4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b47926a86f7747ccc057c15.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b4794cb86f774598100d5d4": {
+      "file": "quest-art/task-5b4794cb86f774598100d5d4-f05e545b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b4794cb86f774598100d5d4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5b4795fb86f7745876267770": {
+      "file": "quest-art/task-5b4795fb86f7745876267770-7f57a71c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5b4795fb86f7745876267770.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc4776586f774512d07cf05": {
+      "file": "quest-art/task-5bc4776586f774512d07cf05-7930ccff.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc4776586f774512d07cf05.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc479e586f7747f376c7da3": {
+      "file": "quest-art/task-5bc479e586f7747f376c7da3-ad9360eb.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc479e586f7747f376c7da3.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc47dbf86f7741ee74e93b9": {
+      "file": "quest-art/task-5bc47dbf86f7741ee74e93b9-10875b52.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc47dbf86f7741ee74e93b9.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc480a686f7741af0342e29": {
+      "file": "quest-art/task-5bc480a686f7741af0342e29-31e6a612.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc480a686f7741af0342e29.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc4826c86f774106d22d88b": {
+      "file": "quest-art/task-5bc4826c86f774106d22d88b-7f77a582.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc4826c86f774106d22d88b.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc4836986f7740c0152911c": {
+      "file": "quest-art/task-5bc4836986f7740c0152911c-082786c4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc4836986f7740c0152911c.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc4856986f77454c317bea7": {
+      "file": "quest-art/task-5bc4856986f77454c317bea7-f56daa84.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc4856986f77454c317bea7.webp",
+      "credit": "tarkov.dev"
+    },
+    "5bc4893c86f774626f5ebf3e": {
+      "file": "quest-art/task-5bc4893c86f774626f5ebf3e-d104428f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5bc4893c86f774626f5ebf3e.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0bbaa886f7746941031d82": {
+      "file": "quest-art/task-5c0bbaa886f7746941031d82-3e97b58b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0bbaa886f7746941031d82.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0bc91486f7746ab41857a2": {
+      "file": "quest-art/task-5c0bc91486f7746ab41857a2-86bc9aeb.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0bc91486f7746ab41857a2.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0bd01e86f7747cdd799e56": {
+      "file": "quest-art/task-5c0bd01e86f7747cdd799e56-0b0491a5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0bd01e86f7747cdd799e56.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0bd94186f7747a727f09b2": {
+      "file": "quest-art/task-5c0bd94186f7747a727f09b2-7ebaf07c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0bd94186f7747a727f09b2.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0bdb5286f774166e38eed4": {
+      "file": "quest-art/task-5c0bdb5286f774166e38eed4-b6ecce32.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0bdb5286f774166e38eed4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0bde0986f77479cf22c2f8": {
+      "file": "quest-art/task-5c0bde0986f77479cf22c2f8-fa554fbc.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0bde0986f77479cf22c2f8.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0be13186f7746f016734aa": {
+      "file": "quest-art/task-5c0be13186f7746f016734aa-9cbffc41.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0be13186f7746f016734aa.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0be5fc86f774467a116593": {
+      "file": "quest-art/task-5c0be5fc86f774467a116593-e24b4365.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0be5fc86f774467a116593.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0d0d5086f774363760aef2": {
+      "file": "quest-art/task-5c0d0d5086f774363760aef2-3ee67b5c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0d0d5086f774363760aef2.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0d0f1886f77457b8210226": {
+      "file": "quest-art/task-5c0d0f1886f77457b8210226-72fe2d8e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0d0f1886f77457b8210226.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0d190cd09282029f5390d8": {
+      "file": "quest-art/task-5c0d190cd09282029f5390d8-e928192d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0d190cd09282029f5390d8.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0d1c4cd0928202a02a6f5c": {
+      "file": "quest-art/task-5c0d1c4cd0928202a02a6f5c-6b89f777.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0d1c4cd0928202a02a6f5c.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0d4c12d09282029f539173": {
+      "file": "quest-art/task-5c0d4c12d09282029f539173-04d0a3f2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0d4c12d09282029f539173.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c0d4e61d09282029f53920e": {
+      "file": "quest-art/task-5c0d4e61d09282029f53920e-27b4f251.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c0d4e61d09282029f53920e.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c10f94386f774227172c572": {
+      "file": "quest-art/task-5c10f94386f774227172c572-8a20e730.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c10f94386f774227172c572.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c1128e386f7746565181106": {
+      "file": "quest-art/task-5c1128e386f7746565181106-e41acd97.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c1128e386f7746565181106.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c112d7e86f7740d6f647486": {
+      "file": "quest-art/task-5c112d7e86f7740d6f647486-c6d962f7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c112d7e86f7740d6f647486.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c1141f386f77430ff393792": {
+      "file": "quest-art/task-5c1141f386f77430ff393792-71383a6d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c1141f386f77430ff393792.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c1234c286f77406fa13baeb": {
+      "file": "quest-art/task-5c1234c286f77406fa13baeb-bf27b3a8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c1234c286f77406fa13baeb.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c12452c86f7744b83469073": {
+      "file": "quest-art/task-5c12452c86f7744b83469073-f424fe78.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c12452c86f7744b83469073.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c139eb686f7747878361a6f": {
+      "file": "quest-art/task-5c139eb686f7747878361a6f-b480c61a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c139eb686f7747878361a6f.webp",
+      "credit": "tarkov.dev"
+    },
+    "5c51aac186f77432ea65c552": {
+      "file": "quest-art/task-5c51aac186f77432ea65c552-7f1490eb.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5c51aac186f77432ea65c552.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d2495a886f77425cd51e403": {
+      "file": "quest-art/task-5d2495a886f77425cd51e403-1af91917.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d2495a886f77425cd51e403.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d24b81486f77439c92d6ba8": {
+      "file": "quest-art/task-5d24b81486f77439c92d6ba8-7519fc4d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d24b81486f77439c92d6ba8.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25aed386f77442734d25d2": {
+      "file": "quest-art/task-5d25aed386f77442734d25d2-4b28c82c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25aed386f77442734d25d2.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25b6be86f77444001e1b89": {
+      "file": "quest-art/task-5d25b6be86f77444001e1b89-c5994b62.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25b6be86f77444001e1b89.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25bfd086f77442734d3007": {
+      "file": "quest-art/task-5d25bfd086f77442734d3007-913c48ff.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25bfd086f77442734d3007.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25c81b86f77443e625dd71": {
+      "file": "quest-art/task-5d25c81b86f77443e625dd71-597e6e3a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25c81b86f77443e625dd71.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25cf2686f77443e75488d4": {
+      "file": "quest-art/task-5d25cf2686f77443e75488d4-7a58380b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25cf2686f77443e75488d4.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25d2c186f77443e35162e5": {
+      "file": "quest-art/task-5d25d2c186f77443e35162e5-50d5e910.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25d2c186f77443e35162e5.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e29d86f7740a22516326": {
+      "file": "quest-art/task-5d25e29d86f7740a22516326-03d2b848.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e29d86f7740a22516326.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e2a986f77409dd5cdf2a": {
+      "file": "quest-art/task-5d25e2a986f77409dd5cdf2a-81435cbf.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e2a986f77409dd5cdf2a.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e2b486f77409de05bba0": {
+      "file": "quest-art/task-5d25e2b486f77409de05bba0-5f5faaa0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e2b486f77409de05bba0.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e2c386f77443e7549029": {
+      "file": "quest-art/task-5d25e2c386f77443e7549029-1c61e2ac.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e2c386f77443e7549029.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e2cc86f77443e47ae019": {
+      "file": "quest-art/task-5d25e2cc86f77443e47ae019-f0c90cc4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e2cc86f77443e47ae019.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e2d886f77442734d335e": {
+      "file": "quest-art/task-5d25e2d886f77442734d335e-e6663c02.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e2d886f77442734d335e.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e2e286f77444001e2e48": {
+      "file": "quest-art/task-5d25e2e286f77444001e2e48-3843337b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e2e286f77444001e2e48.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e2ee86f77443e35162ea": {
+      "file": "quest-art/task-5d25e2ee86f77443e35162ea-d386d13d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e2ee86f77443e35162ea.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e43786f7740a212217fa": {
+      "file": "quest-art/task-5d25e43786f7740a212217fa-b1e54a76.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e43786f7740a212217fa.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e44386f77409453bce7b": {
+      "file": "quest-art/wiki-huntsman-path-evil-watchman-banner-712712e0.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Huntsman_Path_-_Angry_Watchman",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e44f86f77443e625e385": {
+      "file": "quest-art/task-5d25e44f86f77443e625e385-6e222110.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e44f86f77443e625e385.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e45e86f77408251c4bfa": {
+      "file": "quest-art/task-5d25e45e86f77408251c4bfa-5d4c7aef.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e45e86f77408251c4bfa.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e46e86f77409453bce7c": {
+      "file": "quest-art/task-5d25e46e86f77409453bce7c-96bf8d5f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e46e86f77409453bce7c.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e48186f77443e625e386": {
+      "file": "quest-art/wiki-courtesy-visit-banner-684f8d71.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Courtesy_Visit",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e48d86f77408251c4bfb": {
+      "file": "quest-art/task-5d25e48d86f77408251c4bfb-f1ca8dab.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e48d86f77408251c4bfb.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e4ad86f77443e625e387": {
+      "file": "quest-art/wiki-nostalgia-banner-c9ad22b3.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Nostalgia",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "5d25e4b786f77408251c4bfc": {
+      "file": "quest-art/task-5d25e4b786f77408251c4bfc-e35d591b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e4b786f77408251c4bfc.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e4ca86f77409dd5cdf2c": {
+      "file": "quest-art/task-5d25e4ca86f77409dd5cdf2c-7fc13f27.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e4ca86f77409dd5cdf2c.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d25e4d586f77443e625e388": {
+      "file": "quest-art/task-5d25e4d586f77443e625e388-e38f7e5a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d25e4d586f77443e625e388.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d4bec3486f7743cac246665": {
+      "file": "quest-art/task-5d4bec3486f7743cac246665-17277f2e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d4bec3486f7743cac246665.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d6fb2c086f77449da599c24": {
+      "file": "quest-art/task-5d6fb2c086f77449da599c24-20ea40ef.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d6fb2c086f77449da599c24.webp",
+      "credit": "tarkov.dev"
+    },
+    "5d6fbc2886f77449d825f9d3": {
+      "file": "quest-art/task-5d6fbc2886f77449d825f9d3-f14ad839.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5d6fbc2886f77449d825f9d3.webp",
+      "credit": "tarkov.dev"
+    },
+    "5e381b0286f77420e3417a74": {
+      "file": "quest-art/task-5e381b0286f77420e3417a74-a28ceda1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5e381b0286f77420e3417a74.webp",
+      "credit": "tarkov.dev"
+    },
+    "5e383a6386f77465910ce1f3": {
+      "file": "quest-art/task-5e383a6386f77465910ce1f3-3dcc88c3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5e383a6386f77465910ce1f3.webp",
+      "credit": "tarkov.dev"
+    },
+    "5e4d4ac186f774264f758336": {
+      "file": "quest-art/task-5e4d4ac186f774264f758336-fcb1f579.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5e4d4ac186f774264f758336.webp",
+      "credit": "tarkov.dev"
+    },
+    "5e4d515e86f77438b2195244": {
+      "file": "quest-art/task-5e4d515e86f77438b2195244-dae91ac4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5e4d515e86f77438b2195244.webp",
+      "credit": "tarkov.dev"
+    },
+    "5eaaaa7c93afa0558f3b5a1c": {
+      "file": "quest-art/task-5eaaaa7c93afa0558f3b5a1c-7dd1c4f1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5eaaaa7c93afa0558f3b5a1c.webp",
+      "credit": "tarkov.dev"
+    },
+    "5eda19f0edce541157209cee": {
+      "file": "quest-art/task-5eda19f0edce541157209cee-ee099c06.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5eda19f0edce541157209cee.webp",
+      "credit": "tarkov.dev"
+    },
+    "5edab4b1218d181e29451435": {
+      "file": "quest-art/task-5edab4b1218d181e29451435-5b56d4a0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5edab4b1218d181e29451435.webp",
+      "credit": "tarkov.dev"
+    },
+    "5edab736cc183c769d778bc2": {
+      "file": "quest-art/task-5edab736cc183c769d778bc2-fbfa4cca.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5edab736cc183c769d778bc2.webp",
+      "credit": "tarkov.dev"
+    },
+    "5edaba7c0c502106f869bc02": {
+      "file": "quest-art/task-5edaba7c0c502106f869bc02-bba31eef.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5edaba7c0c502106f869bc02.webp",
+      "credit": "tarkov.dev"
+    },
+    "5edabd13218d181e29451442": {
+      "file": "quest-art/task-5edabd13218d181e29451442-27d0dada.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5edabd13218d181e29451442.webp",
+      "credit": "tarkov.dev"
+    },
+    "5edac020218d181e29451446": {
+      "file": "quest-art/task-5edac020218d181e29451446-8d930396.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5edac020218d181e29451446.webp",
+      "credit": "tarkov.dev"
+    },
+    "5edac34d0bb72a50635c2bfa": {
+      "file": "quest-art/task-5edac34d0bb72a50635c2bfa-d5874a47.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5edac34d0bb72a50635c2bfa.webp",
+      "credit": "tarkov.dev"
+    },
+    "5edac63b930f5454f51e128b": {
+      "file": "quest-art/task-5edac63b930f5454f51e128b-cdb8c2b4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5edac63b930f5454f51e128b.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ede55112c95834b583f052a": {
+      "file": "quest-art/task-5ede55112c95834b583f052a-ff762955.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ede55112c95834b583f052a.webp",
+      "credit": "tarkov.dev"
+    },
+    "5ede567cfa6dc072ce15d6e3": {
+      "file": "quest-art/task-5ede567cfa6dc072ce15d6e3-8e46a42b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5ede567cfa6dc072ce15d6e3.webp",
+      "credit": "tarkov.dev"
+    },
+    "5f04886a3937dc337a6b8238": {
+      "file": "quest-art/task-5f04886a3937dc337a6b8238-9f47412c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/5f04886a3937dc337a6b8238.webp",
+      "credit": "tarkov.dev"
+    },
+    "5fd9fad9c1ce6b1a3b486d00": {
+      "file": "quest-art/wiki-eagleeye-a1bc830a.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Search_Mission",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "600302d73b897b11364cd161": {
+      "file": "quest-art/task-600302d73b897b11364cd161-17978698.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/600302d73b897b11364cd161.webp",
+      "credit": "tarkov.dev"
+    },
+    "6086c852c945025d41566124": {
+      "file": "quest-art/wiki-scrapmetal-39dfb2ed.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Revision_-_Reserve",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60896888e4a85c72ef3fa300": {
+      "file": "quest-art/task-60896888e4a85c72ef3fa300-35179b66.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60896888e4a85c72ef3fa300.webp",
+      "credit": "tarkov.dev"
+    },
+    "60896b7bfa70fc097863b8f5": {
+      "file": "quest-art/task-60896b7bfa70fc097863b8f5-9da271d1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60896b7bfa70fc097863b8f5.webp",
+      "credit": "tarkov.dev"
+    },
+    "60896bca6ee58f38c417d4f2": {
+      "file": "quest-art/wiki-no-place-for-renegades-banner-6ce61f94.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_Place_for_Renegades",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60896e28e4a85c72ef3fa301": {
+      "file": "quest-art/task-60896e28e4a85c72ef3fa301-f108723c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60896e28e4a85c72ef3fa301.webp",
+      "credit": "tarkov.dev"
+    },
+    "6089732b59b92115597ad789": {
+      "file": "quest-art/task-6089732b59b92115597ad789-d8e98ffd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6089732b59b92115597ad789.webp",
+      "credit": "tarkov.dev"
+    },
+    "6089736efa70fc097863b8f6": {
+      "file": "quest-art/task-6089736efa70fc097863b8f6-c67dde0d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6089736efa70fc097863b8f6.webp",
+      "credit": "tarkov.dev"
+    },
+    "6089743983426423753cd58a": {
+      "file": "quest-art/task-6089743983426423753cd58a-c379a7b5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6089743983426423753cd58a.webp",
+      "credit": "tarkov.dev"
+    },
+    "608974af4b05530f55550c21": {
+      "file": "quest-art/task-608974af4b05530f55550c21-e38b2bf5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/608974af4b05530f55550c21.webp",
+      "credit": "tarkov.dev"
+    },
+    "608974d01a66564e74191fc0": {
+      "file": "quest-art/task-608974d01a66564e74191fc0-bdf55432.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/608974d01a66564e74191fc0.webp",
+      "credit": "tarkov.dev"
+    },
+    "608a768d82e40b3c727fd17d": {
+      "file": "quest-art/task-608a768d82e40b3c727fd17d-29d49ef0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/608a768d82e40b3c727fd17d.webp",
+      "credit": "tarkov.dev"
+    },
+    "60c0c018f7afb4354815096a": {
+      "file": "quest-art/task-60c0c018f7afb4354815096a-be53f872.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60c0c018f7afb4354815096a.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71b62a0beca400d69efc4": {
+      "file": "quest-art/task-60e71b62a0beca400d69efc4-f7225627.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71b62a0beca400d69efc4.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71b9bbd90872cb85440f3": {
+      "file": "quest-art/wiki-the-punisher-part-2-banner-1e85b288.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Capturing_Outposts",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "60e71bb4e456d449cd47ca75": {
+      "file": "quest-art/task-60e71bb4e456d449cd47ca75-d98530a6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71bb4e456d449cd47ca75.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71c11d54b755a3b53eb65": {
+      "file": "quest-art/task-60e71c11d54b755a3b53eb65-47d818b2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71c11d54b755a3b53eb65.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71c48c1bfa3050473b8e5": {
+      "file": "quest-art/task-60e71c48c1bfa3050473b8e5-8d66446f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71c48c1bfa3050473b8e5.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71c9ad54b755a3b53eb66": {
+      "file": "quest-art/task-60e71c9ad54b755a3b53eb66-60a0e16e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71c9ad54b755a3b53eb66.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71ccb5688f6424c7bfec4": {
+      "file": "quest-art/task-60e71ccb5688f6424c7bfec4-d413e77b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71ccb5688f6424c7bfec4.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71ce009d7c801eb0c0ec6": {
+      "file": "quest-art/task-60e71ce009d7c801eb0c0ec6-f9bcaba4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71ce009d7c801eb0c0ec6.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71d23c1bfa3050473b8e6": {
+      "file": "quest-art/task-60e71d23c1bfa3050473b8e6-47959c0d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71d23c1bfa3050473b8e6.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71d6d7fcf9c556f325055": {
+      "file": "quest-art/task-60e71d6d7fcf9c556f325055-4f1d084c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71d6d7fcf9c556f325055.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71dc0a94be721b065bbfc": {
+      "file": "quest-art/task-60e71dc0a94be721b065bbfc-f471bfb9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71dc0a94be721b065bbfc.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71dc67fcf9c556f325056": {
+      "file": "quest-art/task-60e71dc67fcf9c556f325056-055d30f3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71dc67fcf9c556f325056.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e71e8ed54b755a3b53eb67": {
+      "file": "quest-art/task-60e71e8ed54b755a3b53eb67-449885b9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e71e8ed54b755a3b53eb67.webp",
+      "credit": "tarkov.dev"
+    },
+    "60e729cf5698ee7b05057439": {
+      "file": "quest-art/task-60e729cf5698ee7b05057439-cf891353.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60e729cf5698ee7b05057439.webp",
+      "credit": "tarkov.dev"
+    },
+    "60effd818b669d08a35bfad5": {
+      "file": "quest-art/task-60effd818b669d08a35bfad5-94d5f8fa.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/60effd818b669d08a35bfad5.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179ac7511973d018217d0b9": {
+      "file": "quest-art/task-6179ac7511973d018217d0b9-c234cc2d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179ac7511973d018217d0b9.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179acbdc760af5ad2053585": {
+      "file": "quest-art/wiki-easyjobpt2-cc52210f.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Easy_Job_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6179ad0a6e9dd54ac275e3f2": {
+      "file": "quest-art/task-6179ad0a6e9dd54ac275e3f2-d6da489d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179ad0a6e9dd54ac275e3f2.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179ad56c760af5ad2053587": {
+      "file": "quest-art/task-6179ad56c760af5ad2053587-53344cf3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179ad56c760af5ad2053587.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179afd0bca27a099552e040": {
+      "file": "quest-art/task-6179afd0bca27a099552e040-58ae4d0c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179afd0bca27a099552e040.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179aff8f57fb279792c60a1": {
+      "file": "quest-art/wiki-overpopulationquestimage-cb34a79f.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Overpopulation",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6179b3a12153c15e937d52bc": {
+      "file": "quest-art/task-6179b3a12153c15e937d52bc-f16c63d6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179b3a12153c15e937d52bc.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179b3bdc7560e13d23eeb8d": {
+      "file": "quest-art/task-6179b3bdc7560e13d23eeb8d-bea7f855.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179b3bdc7560e13d23eeb8d.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179b4d1bca27a099552e04e": {
+      "file": "quest-art/task-6179b4d1bca27a099552e04e-d792ac8c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179b4d1bca27a099552e04e.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179b4f16e9dd54ac275e407": {
+      "file": "quest-art/task-6179b4f16e9dd54ac275e407-4c276553.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179b4f16e9dd54ac275e407.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179b5b06e9dd54ac275e409": {
+      "file": "quest-art/task-6179b5b06e9dd54ac275e409-ecdeb828.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179b5b06e9dd54ac275e409.webp",
+      "credit": "tarkov.dev"
+    },
+    "6179b5eabca27a099552e052": {
+      "file": "quest-art/task-6179b5eabca27a099552e052-c3f1d011.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6179b5eabca27a099552e052.webp",
+      "credit": "tarkov.dev"
+    },
+    "61904daa7d0d857927447b9c": {
+      "file": "quest-art/wiki-hermitbanner-f7d0d4ce.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Hermit",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6193850f60b34236ee0483de": {
+      "file": "quest-art/wiki-longroadquest-f618d5e2.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Long_Road",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "61958c366726521dd96828ec": {
+      "file": "quest-art/task-61958c366726521dd96828ec-8be63230.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/61958c366726521dd96828ec.webp",
+      "credit": "tarkov.dev"
+    },
+    "61e6e5e0f5b9633f6719ed95": {
+      "file": "quest-art/task-61e6e5e0f5b9633f6719ed95-592aad5a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/61e6e5e0f5b9633f6719ed95.webp",
+      "credit": "tarkov.dev"
+    },
+    "61e6e60223374d168a4576a6": {
+      "file": "quest-art/task-61e6e60223374d168a4576a6-c7fbe65e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/61e6e60223374d168a4576a6.webp",
+      "credit": "tarkov.dev"
+    },
+    "61e6e60c5ca3b3783662be27": {
+      "file": "quest-art/task-61e6e60c5ca3b3783662be27-398378b4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/61e6e60c5ca3b3783662be27.webp",
+      "credit": "tarkov.dev"
+    },
+    "61e6e615eea2935bc018a2c5": {
+      "file": "quest-art/task-61e6e615eea2935bc018a2c5-cb00be8c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/61e6e615eea2935bc018a2c5.webp",
+      "credit": "tarkov.dev"
+    },
+    "61e6e621bfeab00251576265": {
+      "file": "quest-art/task-61e6e621bfeab00251576265-33e34402.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/61e6e621bfeab00251576265.webp",
+      "credit": "tarkov.dev"
+    },
+    "625d700cc48e6c62a440fab5": {
+      "file": "quest-art/wiki-gettingacquainted-52f4fd95.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/To_the_Light_-_Getting_Acquainted",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "626148334149f1149b5b12ca": {
+      "file": "quest-art/task-626148334149f1149b5b12ca-8c1a4586.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/626148334149f1149b5b12ca.webp",
+      "credit": "tarkov.dev"
+    },
+    "62614836f7308432be1d44cc": {
+      "file": "quest-art/task-62614836f7308432be1d44cc-17f89030.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/62614836f7308432be1d44cc.webp",
+      "credit": "tarkov.dev"
+    },
+    "6261483ac48e6c62a440fab7": {
+      "file": "quest-art/task-6261483ac48e6c62a440fab7-824f3bea.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6261483ac48e6c62a440fab7.webp",
+      "credit": "tarkov.dev"
+    },
+    "6261483dc4874104f230c0cd": {
+      "file": "quest-art/task-6261483dc4874104f230c0cd-c6e99948.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6261483dc4874104f230c0cd.webp",
+      "credit": "tarkov.dev"
+    },
+    "626bd75b05f287031503c7f6": {
+      "file": "quest-art/task-626bd75b05f287031503c7f6-5bfb2b8e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/626bd75b05f287031503c7f6.webp",
+      "credit": "tarkov.dev"
+    },
+    "626bd75c71bd851e971b82a5": {
+      "file": "quest-art/task-626bd75c71bd851e971b82a5-d7083bfa.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/626bd75c71bd851e971b82a5.webp",
+      "credit": "tarkov.dev"
+    },
+    "626bd75d5bef5d7d590bd415": {
+      "file": "quest-art/task-626bd75d5bef5d7d590bd415-8446fc95.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/626bd75d5bef5d7d590bd415.webp",
+      "credit": "tarkov.dev"
+    },
+    "626bd75e47ea7f506e5493c5": {
+      "file": "quest-art/task-626bd75e47ea7f506e5493c5-22429618.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/626bd75e47ea7f506e5493c5.webp",
+      "credit": "tarkov.dev"
+    },
+    "626bdcc3a371ee3a7a3514c5": {
+      "file": "quest-art/task-626bdcc3a371ee3a7a3514c5-b56dc615.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/626bdcc3a371ee3a7a3514c5.webp",
+      "credit": "tarkov.dev"
+    },
+    "638fcd23dc65553116701d33": {
+      "file": "quest-art/task-638fcd23dc65553116701d33-5b71405f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/638fcd23dc65553116701d33.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135534b15ca31f76bc317": {
+      "file": "quest-art/task-639135534b15ca31f76bc317-ae2110b5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135534b15ca31f76bc317.webp",
+      "credit": "tarkov.dev"
+    },
+    "6391359b9444fb141f4e6ee6": {
+      "file": "quest-art/task-6391359b9444fb141f4e6ee6-8dc6da11.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6391359b9444fb141f4e6ee6.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135a7e705511c8a4a1b78": {
+      "file": "quest-art/task-639135a7e705511c8a4a1b78-6073436a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135a7e705511c8a4a1b78.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135b04ed9512be67647d7": {
+      "file": "quest-art/task-639135b04ed9512be67647d7-6d402e78.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135b04ed9512be67647d7.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135bbc115f907b14700a6": {
+      "file": "quest-art/task-639135bbc115f907b14700a6-9a4c543a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135bbc115f907b14700a6.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135c3744e452011470807": {
+      "file": "quest-art/task-639135c3744e452011470807-45d660bf.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135c3744e452011470807.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135cd8ba6894d155e77cb": {
+      "file": "quest-art/task-639135cd8ba6894d155e77cb-b699fae7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135cd8ba6894d155e77cb.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135d89444fb141f4e6eea": {
+      "file": "quest-art/task-639135d89444fb141f4e6eea-8a16c25a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135d89444fb141f4e6eea.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135e0fa894f0a866afde6": {
+      "file": "quest-art/task-639135e0fa894f0a866afde6-8fb3a93e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135e0fa894f0a866afde6.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135e8c115f907b14700aa": {
+      "file": "quest-art/task-639135e8c115f907b14700aa-49ff08b5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135e8c115f907b14700aa.webp",
+      "credit": "tarkov.dev"
+    },
+    "639135f286e646067c176a87": {
+      "file": "quest-art/task-639135f286e646067c176a87-47399c44.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639135f286e646067c176a87.webp",
+      "credit": "tarkov.dev"
+    },
+    "639136d68ba6894d155e77cf": {
+      "file": "quest-art/task-639136d68ba6894d155e77cf-b2a571f1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639136d68ba6894d155e77cf.webp",
+      "credit": "tarkov.dev"
+    },
+    "639136df4b15ca31f76bc31f": {
+      "file": "quest-art/task-639136df4b15ca31f76bc31f-5673deb1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639136df4b15ca31f76bc31f.webp",
+      "credit": "tarkov.dev"
+    },
+    "639136e84ed9512be67647db": {
+      "file": "quest-art/task-639136e84ed9512be67647db-cf29c951.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639136e84ed9512be67647db.webp",
+      "credit": "tarkov.dev"
+    },
+    "639136f086e646067c176a8b": {
+      "file": "quest-art/task-639136f086e646067c176a8b-d56c516c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639136f086e646067c176a8b.webp",
+      "credit": "tarkov.dev"
+    },
+    "639136fa9444fb141f4e6eee": {
+      "file": "quest-art/task-639136fa9444fb141f4e6eee-acfbb86b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639136fa9444fb141f4e6eee.webp",
+      "credit": "tarkov.dev"
+    },
+    "63913715f8e5dd32bf4e3aaa": {
+      "file": "quest-art/task-63913715f8e5dd32bf4e3aaa-71f6c4b0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63913715f8e5dd32bf4e3aaa.webp",
+      "credit": "tarkov.dev"
+    },
+    "6391372c8ba6894d155e77d7": {
+      "file": "quest-art/task-6391372c8ba6894d155e77d7-31f0cfa6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6391372c8ba6894d155e77d7.webp",
+      "credit": "tarkov.dev"
+    },
+    "6391d912f8e5dd32bf4e3ab2": {
+      "file": "quest-art/wiki-insidericon-94fc413d.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Make_Amends",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6391d9144b15ca31f76bc323": {
+      "file": "quest-art/task-6391d9144b15ca31f76bc323-f626fedd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6391d9144b15ca31f76bc323.webp",
+      "credit": "tarkov.dev"
+    },
+    "639282134ed9512be67647ed": {
+      "file": "quest-art/task-639282134ed9512be67647ed-d2e5b2f4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639282134ed9512be67647ed.webp",
+      "credit": "tarkov.dev"
+    },
+    "63966faeea19ac7ed845db2c": {
+      "file": "quest-art/task-63966faeea19ac7ed845db2c-d7243da8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63966faeea19ac7ed845db2c.webp",
+      "credit": "tarkov.dev"
+    },
+    "63966fbeea19ac7ed845db2e": {
+      "file": "quest-art/task-63966fbeea19ac7ed845db2e-6bc135b2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63966fbeea19ac7ed845db2e.webp",
+      "credit": "tarkov.dev"
+    },
+    "63966fccac6f8f3c677b9d89": {
+      "file": "quest-art/task-63966fccac6f8f3c677b9d89-e7c60f78.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63966fccac6f8f3c677b9d89.webp",
+      "credit": "tarkov.dev"
+    },
+    "63966fd9ea19ac7ed845db30": {
+      "file": "quest-art/task-63966fd9ea19ac7ed845db30-2706be06.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63966fd9ea19ac7ed845db30.webp",
+      "credit": "tarkov.dev"
+    },
+    "63966fe7ea74a47c2d3fc0e6": {
+      "file": "quest-art/task-63966fe7ea74a47c2d3fc0e6-21a78fd1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63966fe7ea74a47c2d3fc0e6.webp",
+      "credit": "tarkov.dev"
+    },
+    "63966ff54c3ef01b6f3ffad8": {
+      "file": "quest-art/task-63966ff54c3ef01b6f3ffad8-8c3083ca.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63966ff54c3ef01b6f3ffad8.webp",
+      "credit": "tarkov.dev"
+    },
+    "639670029113f06a7c3b2377": {
+      "file": "quest-art/task-639670029113f06a7c3b2377-0b806484.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639670029113f06a7c3b2377.webp",
+      "credit": "tarkov.dev"
+    },
+    "6396700fea19ac7ed845db32": {
+      "file": "quest-art/task-6396700fea19ac7ed845db32-62d39983.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6396700fea19ac7ed845db32.webp",
+      "credit": "tarkov.dev"
+    },
+    "6396701b9113f06a7c3b2379": {
+      "file": "quest-art/task-6396701b9113f06a7c3b2379-403c157c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6396701b9113f06a7c3b2379.webp",
+      "credit": "tarkov.dev"
+    },
+    "63967028c4a91c5cb76abd81": {
+      "file": "quest-art/wiki-lightkeeper-quest-portrait-e8ae9338.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Trouble_in_the_Big_City",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "639872f9decada40426d3447": {
+      "file": "quest-art/task-639872f9decada40426d3447-33966af0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639872f9decada40426d3447.webp",
+      "credit": "tarkov.dev"
+    },
+    "639872fa9b4fb827b200d8e5": {
+      "file": "quest-art/task-639872fa9b4fb827b200d8e5-9f68e17b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639872fa9b4fb827b200d8e5.webp",
+      "credit": "tarkov.dev"
+    },
+    "639872fc93ae507d5858c3a6": {
+      "file": "quest-art/task-639872fc93ae507d5858c3a6-3aebcdc7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639872fc93ae507d5858c3a6.webp",
+      "credit": "tarkov.dev"
+    },
+    "639872fe8871e1272b10ccf6": {
+      "file": "quest-art/task-639872fe8871e1272b10ccf6-4241d811.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639872fe8871e1272b10ccf6.webp",
+      "credit": "tarkov.dev"
+    },
+    "639873003693c63d86328f25": {
+      "file": "quest-art/task-639873003693c63d86328f25-3ea904f2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639873003693c63d86328f25.webp",
+      "credit": "tarkov.dev"
+    },
+    "63987301e11ec11ff5504036": {
+      "file": "quest-art/task-63987301e11ec11ff5504036-7e419670.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63987301e11ec11ff5504036.webp",
+      "credit": "tarkov.dev"
+    },
+    "639dbaf17c898a131e1cffff": {
+      "file": "quest-art/task-639dbaf17c898a131e1cffff-d72c05fd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/639dbaf17c898a131e1cffff.webp",
+      "credit": "tarkov.dev"
+    },
+    "63a511ea30d85e10e375b045": {
+      "file": "quest-art/wiki-broadcast-e4e925bc.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_3",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "63a5cf262964a7488f5243ce": {
+      "file": "quest-art/task-63a5cf262964a7488f5243ce-1889ecde.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63a5cf262964a7488f5243ce.webp",
+      "credit": "tarkov.dev"
+    },
+    "63a88045abf76d719f42d715": {
+      "file": "quest-art/task-63a88045abf76d719f42d715-78516616.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63a88045abf76d719f42d715.webp",
+      "credit": "tarkov.dev"
+    },
+    "63a9ae24009ffc6a551631a5": {
+      "file": "quest-art/task-63a9ae24009ffc6a551631a5-f52f8e5d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63a9ae24009ffc6a551631a5.webp",
+      "credit": "tarkov.dev"
+    },
+    "63a9b229813bba58a50c9ee5": {
+      "file": "quest-art/task-63a9b229813bba58a50c9ee5-5352df5e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63a9b229813bba58a50c9ee5.webp",
+      "credit": "tarkov.dev"
+    },
+    "63a9b36cc31b00242d28a99f": {
+      "file": "quest-art/task-63a9b36cc31b00242d28a99f-a09fc52c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63a9b36cc31b00242d28a99f.webp",
+      "credit": "tarkov.dev"
+    },
+    "63ab180c87413d64ae0ac20a": {
+      "file": "quest-art/task-63ab180c87413d64ae0ac20a-df26718e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/63ab180c87413d64ae0ac20a.webp",
+      "credit": "tarkov.dev"
+    },
+    "64e7b971f9d6fa49d6769b44": {
+      "file": "quest-art/task-64e7b971f9d6fa49d6769b44-98d0a6f2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64e7b971f9d6fa49d6769b44.webp",
+      "credit": "tarkov.dev"
+    },
+    "64e7b99017ab941a6f7bf9d7": {
+      "file": "quest-art/wiki-stylobatebanner-50107f67.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Gendarmerie_-_Mall_Cop",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64e7b9a4aac4cd0a726562cb": {
+      "file": "quest-art/wiki-rodinatheater-271abbf6.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Gendarmerie_-_Tickets%2C_Please",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64e7b9bffd30422ed03dad38": {
+      "file": "quest-art/task-64e7b9bffd30422ed03dad38-f3e5d9cf.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64e7b9bffd30422ed03dad38.webp",
+      "credit": "tarkov.dev"
+    },
+    "64ee99639878a0569d6ec8c9": {
+      "file": "quest-art/wiki-broadcastpart5banner-3f9674d2.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Broadcast_-_Part_5",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64ee9df4496db64f9b7a4432": {
+      "file": "quest-art/wiki-insidericon-94fc413d.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Door",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "64f3176921045e77405d63b5": {
+      "file": "quest-art/task-64f3176921045e77405d63b5-7769b913.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f3176921045e77405d63b5.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f5aac4b63b74469b6c14c2": {
+      "file": "quest-art/task-64f5aac4b63b74469b6c14c2-ba3b59d7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f5aac4b63b74469b6c14c2.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f5deac39e45b527a7c4232": {
+      "file": "quest-art/task-64f5deac39e45b527a7c4232-d7ce01a7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f5deac39e45b527a7c4232.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f5e20652fc01298e2c61e3": {
+      "file": "quest-art/task-64f5e20652fc01298e2c61e3-2fb9f06b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f5e20652fc01298e2c61e3.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f6aafd67e11a7c6206e0d0": {
+      "file": "quest-art/task-64f6aafd67e11a7c6206e0d0-500f32e7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f6aafd67e11a7c6206e0d0.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f731ab83cfca080a361e42": {
+      "file": "quest-art/task-64f731ab83cfca080a361e42-b76352a6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f731ab83cfca080a361e42.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f83bb69878a0569d6ecfbe": {
+      "file": "quest-art/task-64f83bb69878a0569d6ecfbe-0b575932.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f83bb69878a0569d6ecfbe.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f83bcdde58fc437700d8fa": {
+      "file": "quest-art/task-64f83bcdde58fc437700d8fa-c55e996f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f83bcdde58fc437700d8fa.webp",
+      "credit": "tarkov.dev"
+    },
+    "64f83bd983cfca080a362c82": {
+      "file": "quest-art/task-64f83bd983cfca080a362c82-937a2f21.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/64f83bd983cfca080a362c82.webp",
+      "credit": "tarkov.dev"
+    },
+    "6572e876dc0d635f633a5714": {
+      "file": "quest-art/wiki-pyramid-scheme-banner-d87b398d.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pyramid_Scheme",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315ddab5a49b71f098853": {
+      "file": "quest-art/wiki-first-in-line-banner-43fa96cd.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/First_in_Line",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315df034d76585f032e01": {
+      "file": "quest-art/wiki-shooting-cans-banner-9d1732d5.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shooting_Cans",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315e1dccd301f1301416a": {
+      "file": "quest-art/wiki-winestoregroundzero-68db8075.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Luxurious_Life",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "657315e270bb0b8dba00cc48": {
+      "file": "quest-art/task-657315e270bb0b8dba00cc48-c515fe2f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/657315e270bb0b8dba00cc48.webp",
+      "credit": "tarkov.dev"
+    },
+    "657315e4a6af4ab4b50f3459": {
+      "file": "quest-art/task-657315e4a6af4ab4b50f3459-53601053.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/657315e4a6af4ab4b50f3459.webp",
+      "credit": "tarkov.dev"
+    },
+    "65733403eefc2c312a759ddb": {
+      "file": "quest-art/wiki-developer-27s-secrets-part-1-banner-a4259730.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Corporate_Perks",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573382e557ff128bf3da536": {
+      "file": "quest-art/wiki-developer-27s-secrets-part-2-banner-ff7e0141.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/The_Secret_to_Productivity",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573387d0b26ed4fde798de3": {
+      "file": "quest-art/wiki-pets-won-27t-need-it-part-2-banner-4a0519bd.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Pets_Won't_Need_It_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6573397ef3f8344c4575cd87": {
+      "file": "quest-art/wiki-properties-all-around-banner-03fd5ba7.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Properties_All_Around",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "65734c186dc1e402c80dc19e": {
+      "file": "quest-art/task-65734c186dc1e402c80dc19e-04fa8f7e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/65734c186dc1e402c80dc19e.webp",
+      "credit": "tarkov.dev"
+    },
+    "6574e0dedc0d635f633a5805": {
+      "file": "quest-art/task-6574e0dedc0d635f633a5805-d5cd9e4f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6574e0dedc0d635f633a5805.webp",
+      "credit": "tarkov.dev"
+    },
+    "6578eb36e5020875d64645cd": {
+      "file": "quest-art/task-6578eb36e5020875d64645cd-6e01e42d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6578eb36e5020875d64645cd.webp",
+      "credit": "tarkov.dev"
+    },
+    "6578ec473dbd035d04531a8d": {
+      "file": "quest-art/task-6578ec473dbd035d04531a8d-d4a5c29b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6578ec473dbd035d04531a8d.webp",
+      "credit": "tarkov.dev"
+    },
+    "658027799634223183395339": {
+      "file": "quest-art/wiki-no-swiping-banner-fa61580b.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/No_Swiping",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "65802b627b44fa5e14638899": {
+      "file": "quest-art/wiki-nothing-fishy-about-this-banner-5c7f3d40.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Nothing_Fishy_About_This",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "66058cb22cee99303f1ba067": {
+      "file": "quest-art/task-66058cb22cee99303f1ba067-5edb3049.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cb22cee99303f1ba067.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cb5ae4719735349b9e8": {
+      "file": "quest-art/task-66058cb5ae4719735349b9e8-436499dc.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cb5ae4719735349b9e8.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cb7c7f3584787181476": {
+      "file": "quest-art/task-66058cb7c7f3584787181476-791bbf14.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cb7c7f3584787181476.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cb9e8e4f17985230805": {
+      "file": "quest-art/task-66058cb9e8e4f17985230805-be917316.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cb9e8e4f17985230805.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cbb06ef1d50a60c1f46": {
+      "file": "quest-art/task-66058cbb06ef1d50a60c1f46-c66f15b3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cbb06ef1d50a60c1f46.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cbd9f59e625462acc8e": {
+      "file": "quest-art/task-66058cbd9f59e625462acc8e-fe0d9f55.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cbd9f59e625462acc8e.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cbf2f19c31a5a1337ec": {
+      "file": "quest-art/task-66058cbf2f19c31a5a1337ec-f0f824be.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cbf2f19c31a5a1337ec.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cc1da30b620a34e6e86": {
+      "file": "quest-art/task-66058cc1da30b620a34e6e86-f7d2a313.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cc1da30b620a34e6e86.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cc208308761cf390993": {
+      "file": "quest-art/task-66058cc208308761cf390993-16fe6243.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cc208308761cf390993.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cc5bb83da7ba474aba9": {
+      "file": "quest-art/task-66058cc5bb83da7ba474aba9-bf00f9df.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cc5bb83da7ba474aba9.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cc72cee99303f1ba069": {
+      "file": "quest-art/task-66058cc72cee99303f1ba069-d8eb9aa3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cc72cee99303f1ba069.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cc9ae4719735349b9ea": {
+      "file": "quest-art/task-66058cc9ae4719735349b9ea-4a83bb8b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cc9ae4719735349b9ea.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058ccbc7f3584787181478": {
+      "file": "quest-art/task-66058ccbc7f3584787181478-400d3222.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058ccbc7f3584787181478.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058ccde8e4f17985230807": {
+      "file": "quest-art/task-66058ccde8e4f17985230807-b4b0ec0d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058ccde8e4f17985230807.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058ccf06ef1d50a60c1f48": {
+      "file": "quest-art/task-66058ccf06ef1d50a60c1f48-447502da.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058ccf06ef1d50a60c1f48.webp",
+      "credit": "tarkov.dev"
+    },
+    "66058cd19f59e625462acc90": {
+      "file": "quest-art/task-66058cd19f59e625462acc90-11fc503d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66058cd19f59e625462acc90.webp",
+      "credit": "tarkov.dev"
+    },
+    "6613f3007f6666d56807c929": {
+      "file": "quest-art/task-6613f3007f6666d56807c929-1804e3d0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6613f3007f6666d56807c929.webp",
+      "credit": "tarkov.dev"
+    },
+    "6613f307fca4f2f386029409": {
+      "file": "quest-art/task-6613f307fca4f2f386029409-f44a76dd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6613f307fca4f2f386029409.webp",
+      "credit": "tarkov.dev"
+    },
+    "66151401efb0539ae10875ae": {
+      "file": "quest-art/task-66151401efb0539ae10875ae-23bb0c79.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66151401efb0539ae10875ae.webp",
+      "credit": "tarkov.dev"
+    },
+    "6615141bfda04449120269a7": {
+      "file": "quest-art/task-6615141bfda04449120269a7-54d8dfba.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6615141bfda04449120269a7.webp",
+      "credit": "tarkov.dev"
+    },
+    "665eeacf5d86b6c8aa03c79b": {
+      "file": "quest-art/task-665eeacf5d86b6c8aa03c79b-7b72078c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/665eeacf5d86b6c8aa03c79b.webp",
+      "credit": "tarkov.dev"
+    },
+    "665eec1f5e47a79f8605565a": {
+      "file": "quest-art/task-665eec1f5e47a79f8605565a-10772306.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/665eec1f5e47a79f8605565a.webp",
+      "credit": "tarkov.dev"
+    },
+    "665eec4a4dfc83b0ed0a9dca": {
+      "file": "quest-art/task-665eec4a4dfc83b0ed0a9dca-6ebbb9fd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/665eec4a4dfc83b0ed0a9dca.webp",
+      "credit": "tarkov.dev"
+    },
+    "665eeca45d86b6c8aa03c79d": {
+      "file": "quest-art/task-665eeca45d86b6c8aa03c79d-72f6b1ff.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/665eeca45d86b6c8aa03c79d.webp",
+      "credit": "tarkov.dev"
+    },
+    "665eeca92f7aedcc900b0437": {
+      "file": "quest-art/task-665eeca92f7aedcc900b0437-00db0035.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/665eeca92f7aedcc900b0437.webp",
+      "credit": "tarkov.dev"
+    },
+    "66631489acf8442f8b05319f": {
+      "file": "quest-art/task-66631489acf8442f8b05319f-4d449ebb.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66631489acf8442f8b05319f.webp",
+      "credit": "tarkov.dev"
+    },
+    "6663148ca9290f9e0806cca1": {
+      "file": "quest-art/task-6663148ca9290f9e0806cca1-d95817f6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6663148ca9290f9e0806cca1.webp",
+      "credit": "tarkov.dev"
+    },
+    "6663148ed7f171c4c20226c1": {
+      "file": "quest-art/task-6663148ed7f171c4c20226c1-04ca79e8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6663148ed7f171c4c20226c1.webp",
+      "credit": "tarkov.dev"
+    },
+    "6663149196a9349baa021baa": {
+      "file": "quest-art/task-6663149196a9349baa021baa-eb6e08d9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6663149196a9349baa021baa.webp",
+      "credit": "tarkov.dev"
+    },
+    "66631493312343839d032d22": {
+      "file": "quest-art/task-66631493312343839d032d22-c464232a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66631493312343839d032d22.webp",
+      "credit": "tarkov.dev"
+    },
+    "6663149cfd5ca9577902e037": {
+      "file": "quest-art/task-6663149cfd5ca9577902e037-957a292e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6663149cfd5ca9577902e037.webp",
+      "credit": "tarkov.dev"
+    },
+    "6663149f1d3ec95634095e75": {
+      "file": "quest-art/task-6663149f1d3ec95634095e75-b6cba806.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6663149f1d3ec95634095e75.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314a1920800278d0f6746": {
+      "file": "quest-art/task-666314a1920800278d0f6746-b9a46b3e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314a1920800278d0f6746.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314a31cd52e3d040a2e76": {
+      "file": "quest-art/task-666314a31cd52e3d040a2e76-f25025c1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314a31cd52e3d040a2e76.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314a50aa5c7436c00908a": {
+      "file": "quest-art/task-666314a50aa5c7436c00908a-4d4917bc.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314a50aa5c7436c00908a.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314b0acf8442f8b0531a1": {
+      "file": "quest-art/task-666314b0acf8442f8b0531a1-e71ce920.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314b0acf8442f8b0531a1.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314b2a9290f9e0806cca3": {
+      "file": "quest-art/task-666314b2a9290f9e0806cca3-f213010b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314b2a9290f9e0806cca3.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314b4d7f171c4c20226c3": {
+      "file": "quest-art/task-666314b4d7f171c4c20226c3-7ca7d811.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314b4d7f171c4c20226c3.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314b696a9349baa021bac": {
+      "file": "quest-art/task-666314b696a9349baa021bac-831dc064.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314b696a9349baa021bac.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314b8312343839d032d24": {
+      "file": "quest-art/task-666314b8312343839d032d24-a09605c0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314b8312343839d032d24.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314bafd5ca9577902e03a": {
+      "file": "quest-art/task-666314bafd5ca9577902e03a-dfd55cf9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314bafd5ca9577902e03a.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314bc1d3ec95634095e77": {
+      "file": "quest-art/task-666314bc1d3ec95634095e77-c7b00ade.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314bc1d3ec95634095e77.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314bd920800278d0f6748": {
+      "file": "quest-art/task-666314bd920800278d0f6748-bf42d9ed.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314bd920800278d0f6748.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314bf1cd52e3d040a2e78": {
+      "file": "quest-art/task-666314bf1cd52e3d040a2e78-cf94df43.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314bf1cd52e3d040a2e78.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314c10aa5c7436c00908c": {
+      "file": "quest-art/task-666314c10aa5c7436c00908c-8f369dfc.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314c10aa5c7436c00908c.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314c3acf8442f8b0531a3": {
+      "file": "quest-art/task-666314c3acf8442f8b0531a3-5475e142.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314c3acf8442f8b0531a3.webp",
+      "credit": "tarkov.dev"
+    },
+    "666314c5a9290f9e0806cca5": {
+      "file": "quest-art/task-666314c5a9290f9e0806cca5-6ebfdea8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/666314c5a9290f9e0806cca5.webp",
+      "credit": "tarkov.dev"
+    },
+    "6672d9def1c88688a707d042": {
+      "file": "quest-art/task-6672d9def1c88688a707d042-ec5924ac.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6672d9def1c88688a707d042.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa38fad7f1eac2607ed46": {
+      "file": "quest-art/task-669fa38fad7f1eac2607ed46-1fb84af7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa38fad7f1eac2607ed46.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa3910c828825de06d69f": {
+      "file": "quest-art/task-669fa3910c828825de06d69f-d4d6a1e9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa3910c828825de06d69f.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa395c4c5c04798002497": {
+      "file": "quest-art/task-669fa395c4c5c04798002497-9e2edcde.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa395c4c5c04798002497.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa3979b0ce3feae01a130": {
+      "file": "quest-art/wiki-claustrophobia-banner-0cf6c992.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Claustrophobia",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "669fa399033a3ce9870338a8": {
+      "file": "quest-art/task-669fa399033a3ce9870338a8-e26d437c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa399033a3ce9870338a8.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa39b91b0a8c9680fc467": {
+      "file": "quest-art/task-669fa39b91b0a8c9680fc467-dc087623.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa39b91b0a8c9680fc467.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa39c64ea11e84c0642a6": {
+      "file": "quest-art/task-669fa39c64ea11e84c0642a6-6f2c897b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa39c64ea11e84c0642a6.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa39ee749756c920d02c8": {
+      "file": "quest-art/task-669fa39ee749756c920d02c8-b69af922.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa39ee749756c920d02c8.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa3a08b4a64b332041ff7": {
+      "file": "quest-art/task-669fa3a08b4a64b332041ff7-03678e44.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa3a08b4a64b332041ff7.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa3a3ad7f1eac2607ed48": {
+      "file": "quest-art/task-669fa3a3ad7f1eac2607ed48-1ad87544.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa3a3ad7f1eac2607ed48.webp",
+      "credit": "tarkov.dev"
+    },
+    "669fa3a40c828825de06d6a1": {
+      "file": "quest-art/task-669fa3a40c828825de06d6a1-64c0ce14.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/669fa3a40c828825de06d6a1.webp",
+      "credit": "tarkov.dev"
+    },
+    "66aa58245ab22944110db6e9": {
+      "file": "quest-art/task-66aa58245ab22944110db6e9-1f8c1377.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66aa58245ab22944110db6e9.webp",
+      "credit": "tarkov.dev"
+    },
+    "66aa61663aa37705c5024277": {
+      "file": "quest-art/task-66aa61663aa37705c5024277-c2fc8d10.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66aa61663aa37705c5024277.webp",
+      "credit": "tarkov.dev"
+    },
+    "66aa74571e5e199ecd094f18": {
+      "file": "quest-art/task-66aa74571e5e199ecd094f18-023e3569.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66aa74571e5e199ecd094f18.webp",
+      "credit": "tarkov.dev"
+    },
+    "66ab970848ddbe9d4a0c49a8": {
+      "file": "quest-art/task-66ab970848ddbe9d4a0c49a8-56484e36.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66ab970848ddbe9d4a0c49a8.webp",
+      "credit": "tarkov.dev"
+    },
+    "66ab9da7eb102b9bcd08591c": {
+      "file": "quest-art/task-66ab9da7eb102b9bcd08591c-34fdcd0e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66ab9da7eb102b9bcd08591c.webp",
+      "credit": "tarkov.dev"
+    },
+    "66aba85403e0ee3101042877": {
+      "file": "quest-art/task-66aba85403e0ee3101042877-75b59c9f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66aba85403e0ee3101042877.webp",
+      "credit": "tarkov.dev"
+    },
+    "66b38c7bf85b8bf7250f9cb6": {
+      "file": "quest-art/task-66b38c7bf85b8bf7250f9cb6-798cc3a1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66b38c7bf85b8bf7250f9cb6.webp",
+      "credit": "tarkov.dev"
+    },
+    "66b38e144f2ab7cc530c3fe7": {
+      "file": "quest-art/task-66b38e144f2ab7cc530c3fe7-74af8550.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66b38e144f2ab7cc530c3fe7.webp",
+      "credit": "tarkov.dev"
+    },
+    "66d9cbb67b491f9d5304f6e6": {
+      "file": "quest-art/task-66d9cbb67b491f9d5304f6e6-aaeff6bd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/66d9cbb67b491f9d5304f6e6.webp",
+      "credit": "tarkov.dev"
+    },
+    "671a49f77d49aea42c029b5f": {
+      "file": "quest-art/task-671a49f77d49aea42c029b5f-dbc90a78.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/671a49f77d49aea42c029b5f.webp",
+      "credit": "tarkov.dev"
+    },
+    "671a59e43d73dac1360765cc": {
+      "file": "quest-art/task-671a59e43d73dac1360765cc-40defaf9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/671a59e43d73dac1360765cc.webp",
+      "credit": "tarkov.dev"
+    },
+    "673f2cd5d3346c2167020484": {
+      "file": "quest-art/task-673f2cd5d3346c2167020484-92e52c41.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/673f2cd5d3346c2167020484.webp",
+      "credit": "tarkov.dev"
+    },
+    "673f348dd3346c21670217e7": {
+      "file": "quest-art/task-673f348dd3346c21670217e7-ecdcce57.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/673f348dd3346c21670217e7.webp",
+      "credit": "tarkov.dev"
+    },
+    "673f4e956f1b89c7bc0f56ef": {
+      "file": "quest-art/task-673f4e956f1b89c7bc0f56ef-57de12bc.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/673f4e956f1b89c7bc0f56ef.webp",
+      "credit": "tarkov.dev"
+    },
+    "673f5a4976553f78350bdac1": {
+      "file": "quest-art/task-673f5a4976553f78350bdac1-2b476f7d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/673f5a4976553f78350bdac1.webp",
+      "credit": "tarkov.dev"
+    },
+    "673f6027352b4da8e00322d2": {
+      "file": "quest-art/task-673f6027352b4da8e00322d2-9ecd5131.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/673f6027352b4da8e00322d2.webp",
+      "credit": "tarkov.dev"
+    },
+    "673f61a066e6a521aa04b62b": {
+      "file": "quest-art/task-673f61a066e6a521aa04b62b-540b9b82.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/673f61a066e6a521aa04b62b.webp",
+      "credit": "tarkov.dev"
+    },
+    "673f629c5b555b53460cf827": {
+      "file": "quest-art/task-673f629c5b555b53460cf827-be7be085.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/673f629c5b555b53460cf827.webp",
+      "credit": "tarkov.dev"
+    },
+    "6740a02a69a58fceba0ff399": {
+      "file": "quest-art/task-6740a02a69a58fceba0ff399-d07beb73.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6740a02a69a58fceba0ff399.webp",
+      "credit": "tarkov.dev"
+    },
+    "6740a15566e6a521aa051b15": {
+      "file": "quest-art/task-6740a15566e6a521aa051b15-7eb61781.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6740a15566e6a521aa051b15.webp",
+      "credit": "tarkov.dev"
+    },
+    "6740a2c17e3818d5bb0648b6": {
+      "file": "quest-art/task-6740a2c17e3818d5bb0648b6-050d5a02.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6740a2c17e3818d5bb0648b6.webp",
+      "credit": "tarkov.dev"
+    },
+    "6740a3f4eca8acb2d2055159": {
+      "file": "quest-art/task-6740a3f4eca8acb2d2055159-af5b03e0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6740a3f4eca8acb2d2055159.webp",
+      "credit": "tarkov.dev"
+    },
+    "6740b60c60a98cad1b0e0aa0": {
+      "file": "quest-art/wiki-only-businessbanner-3608b507.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Another_Shipping_Delay",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "674492b6909d2013670a347a": {
+      "file": "quest-art/task-674492b6909d2013670a347a-3b4540f0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/674492b6909d2013670a347a.webp",
+      "credit": "tarkov.dev"
+    },
+    "6744a4717e3818d5bb0680bb": {
+      "file": "quest-art/task-6744a4717e3818d5bb0680bb-3d8cb1e3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6744a4717e3818d5bb0680bb.webp",
+      "credit": "tarkov.dev"
+    },
+    "6744a728352b4da8e003eda9": {
+      "file": "quest-art/task-6744a728352b4da8e003eda9-1015f53d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6744a728352b4da8e003eda9.webp",
+      "credit": "tarkov.dev"
+    },
+    "6744a9dfef61d56e020b5c4a": {
+      "file": "quest-art/task-6744a9dfef61d56e020b5c4a-3e10ada8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6744a9dfef61d56e020b5c4a.webp",
+      "credit": "tarkov.dev"
+    },
+    "6744ab1def61d56e020b5c56": {
+      "file": "quest-art/task-6744ab1def61d56e020b5c56-59dc933b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6744ab1def61d56e020b5c56.webp",
+      "credit": "tarkov.dev"
+    },
+    "6744aca8d3346c216702c583": {
+      "file": "quest-art/task-6744aca8d3346c216702c583-72318536.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6744aca8d3346c216702c583.webp",
+      "credit": "tarkov.dev"
+    },
+    "6744af0969a58fceba101fed": {
+      "file": "quest-art/task-6744af0969a58fceba101fed-a35c3d79.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6744af0969a58fceba101fed.webp",
+      "credit": "tarkov.dev"
+    },
+    "6745cbee909d2013670a4a55": {
+      "file": "quest-art/task-6745cbee909d2013670a4a55-8a141068.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6745cbee909d2013670a4a55.webp",
+      "credit": "tarkov.dev"
+    },
+    "6745fae369a58fceba10343d": {
+      "file": "quest-art/task-6745fae369a58fceba10343d-d0d11693.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6745fae369a58fceba10343d.webp",
+      "credit": "tarkov.dev"
+    },
+    "6745fcded0fbbc74ca0f721d": {
+      "file": "quest-art/task-6745fcded0fbbc74ca0f721d-1c55cc9f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6745fcded0fbbc74ca0f721d.webp",
+      "credit": "tarkov.dev"
+    },
+    "6745fdddd3346c216702e0bf": {
+      "file": "quest-art/task-6745fdddd3346c216702e0bf-b2672a28.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6745fdddd3346c216702e0bf.webp",
+      "credit": "tarkov.dev"
+    },
+    "674600a366e6a521aa05eb66": {
+      "file": "quest-art/task-674600a366e6a521aa05eb66-bf7b93be.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/674600a366e6a521aa05eb66.webp",
+      "credit": "tarkov.dev"
+    },
+    "674602307e3818d5bb069489": {
+      "file": "quest-art/wiki-hindsight-banner-b1f00e93.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hindsight_20%2F20",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6746053b5b555b53460d9896": {
+      "file": "quest-art/task-6746053b5b555b53460d9896-6c3254f2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6746053b5b555b53460d9896.webp",
+      "credit": "tarkov.dev"
+    },
+    "674605df60a98cad1b0ec799": {
+      "file": "quest-art/task-674605df60a98cad1b0ec799-1a4efcb6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/674605df60a98cad1b0ec799.webp",
+      "credit": "tarkov.dev"
+    },
+    "67460662d0fbbc74ca0f7229": {
+      "file": "quest-art/task-67460662d0fbbc74ca0f7229-1be7cfea.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67460662d0fbbc74ca0f7229.webp",
+      "credit": "tarkov.dev"
+    },
+    "6752f6d83038f7df520c83e8": {
+      "file": "quest-art/task-6752f6d83038f7df520c83e8-d6c7a368.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6752f6d83038f7df520c83e8.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c03d1f7da9792a405549a": {
+      "file": "quest-art/task-675c03d1f7da9792a405549a-b77ea04e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c03d1f7da9792a405549a.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c047fa46173572a0bd878": {
+      "file": "quest-art/task-675c047fa46173572a0bd878-0718fe66.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c047fa46173572a0bd878.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c04f4db8807b75d0f38e8": {
+      "file": "quest-art/task-675c04f4db8807b75d0f38e8-a166d6d4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c04f4db8807b75d0f38e8.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c085d59b0575973005f52": {
+      "file": "quest-art/task-675c085d59b0575973005f52-c6cd8168.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c085d59b0575973005f52.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c1570526ff496850895d9": {
+      "file": "quest-art/task-675c1570526ff496850895d9-43bfa337.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c1570526ff496850895d9.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c15fbf7da9792a4059871": {
+      "file": "quest-art/wiki-photo-hunt-banner-4a8eb397.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Provide_Viewership",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c1cf4a757ddd00404f0a3": {
+      "file": "quest-art/task-675c1cf4a757ddd00404f0a3-3d43b2e1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c1cf4a757ddd00404f0a3.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c1d6d59b0575973008fc7": {
+      "file": "quest-art/task-675c1d6d59b0575973008fc7-e279fe7b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c1d6d59b0575973008fc7.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c1ec7a46173572a0bf20a": {
+      "file": "quest-art/wiki-rite-of-passage-d719fa9d.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Rite_of_Passage",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "675c1ff1a757ddd00404f0aa": {
+      "file": "quest-art/task-675c1ff1a757ddd00404f0aa-7a65ffb2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c1ff1a757ddd00404f0aa.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c3507a06634b5110e3c18": {
+      "file": "quest-art/task-675c3507a06634b5110e3c18-d5a4d169.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c3507a06634b5110e3c18.webp",
+      "credit": "tarkov.dev"
+    },
+    "675c3582f6ddc329a90f9c6d": {
+      "file": "quest-art/task-675c3582f6ddc329a90f9c6d-5190201f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/675c3582f6ddc329a90f9c6d.webp",
+      "credit": "tarkov.dev"
+    },
+    "6761f28a022f60bb320f3e95": {
+      "file": "quest-art/task-6761f28a022f60bb320f3e95-48eb282b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6761f28a022f60bb320f3e95.webp",
+      "credit": "tarkov.dev"
+    },
+    "6761ff17cdc36bd66102e9d0": {
+      "file": "quest-art/task-6761ff17cdc36bd66102e9d0-c47508f8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6761ff17cdc36bd66102e9d0.webp",
+      "credit": "tarkov.dev"
+    },
+    "6764174c86addd02bc033d68": {
+      "file": "quest-art/task-6764174c86addd02bc033d68-3b54cdd0.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6764174c86addd02bc033d68.webp",
+      "credit": "tarkov.dev"
+    },
+    "676529af9c90953d090882e7": {
+      "file": "quest-art/task-676529af9c90953d090882e7-39415dc7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/676529af9c90953d090882e7.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a09636b8725511260bc421": {
+      "file": "quest-art/wiki-shady-contractor-banner-9931ec77.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Shady_Contractor",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a0964e972c11a3f507731b": {
+      "file": "quest-art/wiki-needle-in-a-haystack-banner-58302bb4.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Needle_in_a_Haystack",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a096577e86e067eb045733": {
+      "file": "quest-art/wiki-hidden-layer-banner-e69b3780.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hidden_Layer",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "67a09673972c11a3f507731d": {
+      "file": "quest-art/task-67a09673972c11a3f507731d-baee82b7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a09673972c11a3f507731d.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a0967c003a9986cb0f5ac1": {
+      "file": "quest-art/task-67a0967c003a9986cb0f5ac1-fc16f615.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a0967c003a9986cb0f5ac1.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a096ed77dd677f600804ba": {
+      "file": "quest-art/task-67a096ed77dd677f600804ba-5ca6b083.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a096ed77dd677f600804ba.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a0970744893b9f3f0d9b68": {
+      "file": "quest-art/task-67a0970744893b9f3f0d9b68-c9044bc5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a0970744893b9f3f0d9b68.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a0970f05d1611ed90be75d": {
+      "file": "quest-art/task-67a0970f05d1611ed90be75d-6c45aa2d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a0970f05d1611ed90be75d.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a09724972c11a3f5077324": {
+      "file": "quest-art/task-67a09724972c11a3f5077324-f8731395.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a09724972c11a3f5077324.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a0972e77dd677f600804bd": {
+      "file": "quest-art/task-67a0972e77dd677f600804bd-948fd7f3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a0972e77dd677f600804bd.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a097379f2068e74603c6ac": {
+      "file": "quest-art/task-67a097379f2068e74603c6ac-aa1cb84b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a097379f2068e74603c6ac.webp",
+      "credit": "tarkov.dev"
+    },
+    "67a09761e720611a6a01f288": {
+      "file": "quest-art/task-67a09761e720611a6a01f288-b07a5215.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67a09761e720611a6a01f288.webp",
+      "credit": "tarkov.dev"
+    },
+    "67af4c1405c58dc6f7056667": {
+      "file": "quest-art/task-67af4c1405c58dc6f7056667-e9dacbef.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67af4c1405c58dc6f7056667.webp",
+      "credit": "tarkov.dev"
+    },
+    "67af4c169d95ad16e004fd86": {
+      "file": "quest-art/task-67af4c169d95ad16e004fd86-da4eaac7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67af4c169d95ad16e004fd86.webp",
+      "credit": "tarkov.dev"
+    },
+    "67af4c17f4f1fb58a907f8f6": {
+      "file": "quest-art/task-67af4c17f4f1fb58a907f8f6-45711dcd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67af4c17f4f1fb58a907f8f6.webp",
+      "credit": "tarkov.dev"
+    },
+    "67af4c1991ee75c6d7060a16": {
+      "file": "quest-art/task-67af4c1991ee75c6d7060a16-7a51d938.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67af4c1991ee75c6d7060a16.webp",
+      "credit": "tarkov.dev"
+    },
+    "67af4c1a6c3ebfd8e6034916": {
+      "file": "quest-art/task-67af4c1a6c3ebfd8e6034916-db0b57ac.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67af4c1a6c3ebfd8e6034916.webp",
+      "credit": "tarkov.dev"
+    },
+    "67af4c1cc0e59d55e2010b97": {
+      "file": "quest-art/task-67af4c1cc0e59d55e2010b97-01dd0dbc.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67af4c1cc0e59d55e2010b97.webp",
+      "credit": "tarkov.dev"
+    },
+    "67af4c1d8c9482eca103e477": {
+      "file": "quest-art/task-67af4c1d8c9482eca103e477-dcb40abe.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67af4c1d8c9482eca103e477.webp",
+      "credit": "tarkov.dev"
+    },
+    "67b45467814ab0ffa000c7e7": {
+      "file": "quest-art/task-67b45467814ab0ffa000c7e7-77040df8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67b45467814ab0ffa000c7e7.webp",
+      "credit": "tarkov.dev"
+    },
+    "67d03be712fb5f8fd2096332": {
+      "file": "quest-art/task-67d03be712fb5f8fd2096332-8280b0d1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67d03be712fb5f8fd2096332.webp",
+      "credit": "tarkov.dev"
+    },
+    "67e993b1ac26bf29380a320b": {
+      "file": "quest-art/task-67e993b1ac26bf29380a320b-bc40b121.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67e993b1ac26bf29380a320b.webp",
+      "credit": "tarkov.dev"
+    },
+    "67e993f5ed537409f009da75": {
+      "file": "quest-art/task-67e993f5ed537409f009da75-ebe08e40.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/67e993f5ed537409f009da75.webp",
+      "credit": "tarkov.dev"
+    },
+    "6834145ebc1f443d7603c8a7": {
+      "file": "quest-art/task-6834145ebc1f443d7603c8a7-92d0c078.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6834145ebc1f443d7603c8a7.webp",
+      "credit": "tarkov.dev"
+    },
+    "6834158f2f0e2a7eb90b62c8": {
+      "file": "quest-art/task-6834158f2f0e2a7eb90b62c8-0639d956.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6834158f2f0e2a7eb90b62c8.webp",
+      "credit": "tarkov.dev"
+    },
+    "68341846186efa3c5b07f989": {
+      "file": "quest-art/task-68341846186efa3c5b07f989-5418a73b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68341846186efa3c5b07f989.webp",
+      "credit": "tarkov.dev"
+    },
+    "68341a0b2f0e2a7eb90b62d4": {
+      "file": "quest-art/task-68341a0b2f0e2a7eb90b62d4-e175a756.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68341a0b2f0e2a7eb90b62d4.webp",
+      "credit": "tarkov.dev"
+    },
+    "68341b407559f4e6d50bc0ce": {
+      "file": "quest-art/task-68341b407559f4e6d50bc0ce-ad0955a8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68341b407559f4e6d50bc0ce.webp",
+      "credit": "tarkov.dev"
+    },
+    "68341c4babec72d95d0c1260": {
+      "file": "quest-art/task-68341c4babec72d95d0c1260-d1172571.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68341c4babec72d95d0c1260.webp",
+      "credit": "tarkov.dev"
+    },
+    "68341d7d7559f4e6d50bc0db": {
+      "file": "quest-art/task-68341d7d7559f4e6d50bc0db-442c7f3f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68341d7d7559f4e6d50bc0db.webp",
+      "credit": "tarkov.dev"
+    },
+    "68341eb25619c8e2a9031501": {
+      "file": "quest-art/task-68341eb25619c8e2a9031501-ec5ae907.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68341eb25619c8e2a9031501.webp",
+      "credit": "tarkov.dev"
+    },
+    "68341f6fe2e7ef70a3060a0a": {
+      "file": "quest-art/task-68341f6fe2e7ef70a3060a0a-1d50fd55.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68341f6fe2e7ef70a3060a0a.webp",
+      "credit": "tarkov.dev"
+    },
+    "6834202a186efa3c5b07f9a2": {
+      "file": "quest-art/task-6834202a186efa3c5b07f9a2-7c81ddf5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6834202a186efa3c5b07f9a2.webp",
+      "credit": "tarkov.dev"
+    },
+    "683421515619c8e2a9031511": {
+      "file": "quest-art/task-683421515619c8e2a9031511-742960a8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/683421515619c8e2a9031511.webp",
+      "credit": "tarkov.dev"
+    },
+    "68342265a8d674b5740b31f0": {
+      "file": "quest-art/task-68342265a8d674b5740b31f0-0df3b879.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68342265a8d674b5740b31f0.webp",
+      "credit": "tarkov.dev"
+    },
+    "6834233fecd5cf3a440d855b": {
+      "file": "quest-art/task-6834233fecd5cf3a440d855b-743ce941.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6834233fecd5cf3a440d855b.webp",
+      "credit": "tarkov.dev"
+    },
+    "68342446a8d674b5740b31fc": {
+      "file": "quest-art/task-68342446a8d674b5740b31fc-23191bd4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68342446a8d674b5740b31fc.webp",
+      "credit": "tarkov.dev"
+    },
+    "6834254f2f0e2a7eb90b62ef": {
+      "file": "quest-art/task-6834254f2f0e2a7eb90b62ef-0974d5d5.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6834254f2f0e2a7eb90b62ef.webp",
+      "credit": "tarkov.dev"
+    },
+    "683425dd8f5b18d29a05d9d1": {
+      "file": "quest-art/task-683425dd8f5b18d29a05d9d1-d6b01ec9.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/683425dd8f5b18d29a05d9d1.webp",
+      "credit": "tarkov.dev"
+    },
+    "683427418f5b18d29a05d9e3": {
+      "file": "quest-art/task-683427418f5b18d29a05d9e3-25e4154d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/683427418f5b18d29a05d9e3.webp",
+      "credit": "tarkov.dev"
+    },
+    "6834287b7559f4e6d50bc0fa": {
+      "file": "quest-art/task-6834287b7559f4e6d50bc0fa-d3383232.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6834287b7559f4e6d50bc0fa.webp",
+      "credit": "tarkov.dev"
+    },
+    "684009026ceedc792c09b2a7": {
+      "file": "quest-art/wiki-hobby-club-banner-4c59377e.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hobby_Club",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "68400926706e0a55e90b0007": {
+      "file": "quest-art/task-68400926706e0a55e90b0007-6dd5bb80.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68400926706e0a55e90b0007.webp",
+      "credit": "tarkov.dev"
+    },
+    "68400953506db3b4db0700e7": {
+      "file": "quest-art/wiki-hobby-club-banner-4c59377e.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Fair_Price_-_Part_2",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6848100b00afffa81f09e365": {
+      "file": "quest-art/task-6848100b00afffa81f09e365-8549bde2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6848100b00afffa81f09e365.webp",
+      "credit": "tarkov.dev"
+    },
+    "68481881f43abfdda2058369": {
+      "file": "quest-art/task-68481881f43abfdda2058369-d2b4b943.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68481881f43abfdda2058369.webp",
+      "credit": "tarkov.dev"
+    },
+    "68db9c7557bc51a8c804c14b": {
+      "file": "quest-art/task-68db9c7557bc51a8c804c14b-dcabc18d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68db9c7557bc51a8c804c14b.webp",
+      "credit": "tarkov.dev"
+    },
+    "68ee1c18b4e5bc9a68018cd7": {
+      "file": "quest-art/task-68ee1c18b4e5bc9a68018cd7-ed2159bd.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/68ee1c18b4e5bc9a68018cd7.webp",
+      "credit": "tarkov.dev"
+    },
+    "6942b44f891369fc790e385a": {
+      "file": "quest-art/task-6942b44f891369fc790e385a-ad1dcb1a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6942b44f891369fc790e385a.webp",
+      "credit": "tarkov.dev"
+    },
+    "697877e0c639962b2e0cf24f": {
+      "file": "quest-art/task-697877e0c639962b2e0cf24f-73b07190.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/697877e0c639962b2e0cf24f.webp",
+      "credit": "tarkov.dev"
+    },
+    "697878057aa1273126030fb0": {
+      "file": "quest-art/task-697878057aa1273126030fb0-24871241.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/697878057aa1273126030fb0.webp",
+      "credit": "tarkov.dev"
+    },
+    "69788c2bac719606e40b4e77": {
+      "file": "quest-art/task-69788c2bac719606e40b4e77-1c738602.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69788c2bac719606e40b4e77.webp",
+      "credit": "tarkov.dev"
+    },
+    "69788d4e963f08d9140bce19": {
+      "file": "quest-art/task-69788d4e963f08d9140bce19-7ebcb6c7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69788d4e963f08d9140bce19.webp",
+      "credit": "tarkov.dev"
+    },
+    "69788db3878a4385d10c0718": {
+      "file": "quest-art/task-69788db3878a4385d10c0718-c363ba9d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69788db3878a4385d10c0718.webp",
+      "credit": "tarkov.dev"
+    },
+    "6978907718bd6d7cbd0e8b8e": {
+      "file": "quest-art/task-6978907718bd6d7cbd0e8b8e-1de4e225.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6978907718bd6d7cbd0e8b8e.webp",
+      "credit": "tarkov.dev"
+    },
+    "69789418b2187365e70bb947": {
+      "file": "quest-art/task-69789418b2187365e70bb947-9702a841.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69789418b2187365e70bb947.webp",
+      "credit": "tarkov.dev"
+    },
+    "697895277d31587eab080266": {
+      "file": "quest-art/task-697895277d31587eab080266-27d799da.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/697895277d31587eab080266.webp",
+      "credit": "tarkov.dev"
+    },
+    "697895b6c639962b2e0cf268": {
+      "file": "quest-art/task-697895b6c639962b2e0cf268-f7393b54.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/697895b6c639962b2e0cf268.webp",
+      "credit": "tarkov.dev"
+    },
+    "69789660b2187365e70bb94a": {
+      "file": "quest-art/task-69789660b2187365e70bb94a-19bb2ba3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69789660b2187365e70bb94a.webp",
+      "credit": "tarkov.dev"
+    },
+    "69c26c07683c9831020018c7": {
+      "file": "quest-art/task-69c26c07683c9831020018c7-c699bfc7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69c26c07683c9831020018c7.webp",
+      "credit": "tarkov.dev"
+    },
+    "69c27158e350f01390049e77": {
+      "file": "quest-art/task-69c27158e350f01390049e77-5f4950c8.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69c27158e350f01390049e77.webp",
+      "credit": "tarkov.dev"
+    },
+    "69c277f3ea6da9c23e07f8d2": {
+      "file": "quest-art/task-69c277f3ea6da9c23e07f8d2-846592c1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69c277f3ea6da9c23e07f8d2.webp",
+      "credit": "tarkov.dev"
+    },
+    "69c2a2d004de49c8f0055a3d": {
+      "file": "quest-art/task-69c2a2d004de49c8f0055a3d-4cb34a90.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69c2a2d004de49c8f0055a3d.webp",
+      "credit": "tarkov.dev"
+    },
+    "69ce1cfb298a6529b30d712b": {
+      "file": "quest-art/task-69ce1cfb298a6529b30d712b-ddbc0d12.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69ce1cfb298a6529b30d712b.webp",
+      "credit": "tarkov.dev"
+    },
+    "69ce1de03e15cd80bd06f6c9": {
+      "file": "quest-art/task-69ce1de03e15cd80bd06f6c9-54240d10.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69ce1de03e15cd80bd06f6c9.webp",
+      "credit": "tarkov.dev"
+    },
+    "69ce1f84ebbdbf36a200627c": {
+      "file": "quest-art/task-69ce1f84ebbdbf36a200627c-0c6bb923.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69ce1f84ebbdbf36a200627c.webp",
+      "credit": "tarkov.dev"
+    },
+    "69ce204c8702b378f9091e4b": {
+      "file": "quest-art/task-69ce204c8702b378f9091e4b-238da506.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69ce204c8702b378f9091e4b.webp",
+      "credit": "tarkov.dev"
+    },
+    "69ce213a298a6529b30d7134": {
+      "file": "quest-art/task-69ce213a298a6529b30d7134-cb81794c.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69ce213a298a6529b30d7134.webp",
+      "credit": "tarkov.dev"
+    },
+    "69ce21e990144e437802b1e0": {
+      "file": "quest-art/task-69ce21e990144e437802b1e0-f456548e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69ce21e990144e437802b1e0.webp",
+      "credit": "tarkov.dev"
+    },
+    "69e5583240c3e6c8ba0edbd5": {
+      "file": "quest-art/task-69e5583240c3e6c8ba0edbd5-95bef26f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/69e5583240c3e6c8ba0edbd5.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a45208043b8d7604d00b8d5": {
+      "file": "quest-art/task-6a45208043b8d7604d00b8d5-29e2b7d4.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a45208043b8d7604d00b8d5.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a4532e48e82d8ffea0c3eae": {
+      "file": "quest-art/task-6a4532e48e82d8ffea0c3eae-273c3da7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a4532e48e82d8ffea0c3eae.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a5424ae135497b9df0c68be": {
+      "file": "quest-art/task-6a5424ae135497b9df0c68be-af669ab7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a5424ae135497b9df0c68be.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a5c1578f2689567c30eb0f3": {
+      "file": "quest-art/wiki-spatour-b3132aa8.webp",
+      "source": "pin-images",
+      "source_url": "https://escapefromtarkov.fandom.com/wiki/Hiking",
+      "credit": "Escape from Tarkov Wiki"
+    },
+    "6a5ccda873f06065630d61b0": {
+      "file": "quest-art/task-6a5ccda873f06065630d61b0-dd46051d.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a5ccda873f06065630d61b0.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a5cd2178fd7c2b201032f3f": {
+      "file": "quest-art/task-6a5cd2178fd7c2b201032f3f-a1e9a0e7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a5cd2178fd7c2b201032f3f.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a763df2161e4b45b1015663": {
+      "file": "quest-art/task-6a763df2161e4b45b1015663-8817ed4b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a763df2161e4b45b1015663.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a763f35ce9a947b4d0918b6": {
+      "file": "quest-art/task-6a763f35ce9a947b4d0918b6-1f9393d1.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a763f35ce9a947b4d0918b6.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a764462e432ba0a190a7fe9": {
+      "file": "quest-art/task-6a764462e432ba0a190a7fe9-f1bbabd7.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a764462e432ba0a190a7fe9.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a76466e752258ce02073d07": {
+      "file": "quest-art/task-6a76466e752258ce02073d07-77c0a1ca.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a76466e752258ce02073d07.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a7ae35b2dbf91eb050af95a": {
+      "file": "quest-art/task-6a7ae35b2dbf91eb050af95a-92f27c9e.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a7ae35b2dbf91eb050af95a.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a7aef2360157cb5e3029a5f": {
+      "file": "quest-art/task-6a7aef2360157cb5e3029a5f-edda4607.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a7aef2360157cb5e3029a5f.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a7af2e48fddc3979d0510b8": {
+      "file": "quest-art/task-6a7af2e48fddc3979d0510b8-f2fc572f.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a7af2e48fddc3979d0510b8.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a7b0df31ea00c9a980e2742": {
+      "file": "quest-art/task-6a7b0df31ea00c9a980e2742-062b6792.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a7b0df31ea00c9a980e2742.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a880acc9216d0f5aa078305": {
+      "file": "quest-art/task-6a880acc9216d0f5aa078305-4a3442fe.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a880acc9216d0f5aa078305.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a880f5d9438980c42076efe": {
+      "file": "quest-art/task-6a880f5d9438980c42076efe-ff04e8b2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a880f5d9438980c42076efe.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a8814d20d25ca7b2908e13e": {
+      "file": "quest-art/task-6a8814d20d25ca7b2908e13e-4faf2c54.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a8814d20d25ca7b2908e13e.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a8819620d25ca7b2908e14d": {
+      "file": "quest-art/task-6a8819620d25ca7b2908e14d-6740ede2.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a8819620d25ca7b2908e14d.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a881bcf20dba6e9d70597a3": {
+      "file": "quest-art/task-6a881bcf20dba6e9d70597a3-dc6434ba.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a881bcf20dba6e9d70597a3.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a8820cb1f2b560baf0408a1": {
+      "file": "quest-art/task-6a8820cb1f2b560baf0408a1-27baca6a.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a8820cb1f2b560baf0408a1.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a88255e8636c03a2d09ba37": {
+      "file": "quest-art/task-6a88255e8636c03a2d09ba37-a1855395.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a88255e8636c03a2d09ba37.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a88270efbd24b6243010e6d": {
+      "file": "quest-art/task-6a88270efbd24b6243010e6d-887fdb16.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a88270efbd24b6243010e6d.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a884d69d35a46046d0e808a": {
+      "file": "quest-art/task-6a884d69d35a46046d0e808a-018546d3.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a884d69d35a46046d0e808a.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a8852bc184783d23e047902": {
+      "file": "quest-art/task-6a8852bc184783d23e047902-720b11a6.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a8852bc184783d23e047902.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a885ad91006f9d30a0ed61b": {
+      "file": "quest-art/task-6a885ad91006f9d30a0ed61b-3f5f2d0b.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a885ad91006f9d30a0ed61b.webp",
+      "credit": "tarkov.dev"
+    },
+    "6a959d33b9b22567ed0d0a4e": {
+      "file": "quest-art/task-6a959d33b9b22567ed0d0a4e-f87dbdcb.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6a959d33b9b22567ed0d0a4e.webp",
+      "credit": "tarkov.dev"
+    },
+    "6aad73ddedf6e9696e0f60d4": {
+      "file": "quest-art/task-6aad73ddedf6e9696e0f60d4-bdb8d420.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6aad73ddedf6e9696e0f60d4.webp",
+      "credit": "tarkov.dev"
+    },
+    "6aad73e67a336545ed0657f3": {
+      "file": "quest-art/task-6aad73e67a336545ed0657f3-b8988e06.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/6aad73e67a336545ed0657f3.webp",
+      "credit": "tarkov.dev"
+    },
+    "6afff81825e7cd0e1237ed7f": {
+      "file": "quest-art/task-6afff81825e7cd0e1237ed7f-d1ee5935.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/unknown-task.webp",
+      "credit": "tarkov.dev"
+    },
+    "6b23950e626dbe7e720e00a7": {
+      "file": "quest-art/task-6b23950e626dbe7e720e00a7-d1ee5935.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/unknown-task.webp",
+      "credit": "tarkov.dev"
+    },
+    "6b23954a94fc85aa490af7d4": {
+      "file": "quest-art/task-6b23954a94fc85aa490af7d4-d1ee5935.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/unknown-task.webp",
+      "credit": "tarkov.dev"
+    },
+    "6b2396a07833ef20140f9f64": {
+      "file": "quest-art/task-6b2396a07833ef20140f9f64-d1ee5935.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/unknown-task.webp",
+      "credit": "tarkov.dev"
+    },
+    "6b239795eceaeca68203fa4d": {
+      "file": "quest-art/task-6b239795eceaeca68203fa4d-d1ee5935.webp",
+      "source": "tarkov.dev",
+      "source_url": "https://assets.tarkov.dev/unknown-task.webp",
+      "credit": "tarkov.dev"
+    }
+  }
+}

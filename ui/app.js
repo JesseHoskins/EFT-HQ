@@ -126,7 +126,13 @@ let dispatchLens = "priority"; // priority | zone | action | prep (NEW, separate
 let weightsOpen = false;
 let dispatchClusterFilter = null;
 let bgOpen = true;
-const expandedDispatchKeys = new Set();
+let questArtMap = {};
+let questArtLoaded = false;
+const questDetailCache = new Map();
+const dispatchRowCtx = new Map();
+let openQuestDetailKey = null;
+let openQuestDetailCtx = null;
+let openQuestDetailSeq = 0;
 const dispatchMapLoadingIds = new Set();
 const dispatchMapMissingIds = new Set();
 let unidOpen = false;
@@ -1201,6 +1207,7 @@ async function fetchSnapshot(url, opts) {
 async function load(url = "/api/snapshot", opts) {
   try {
     S = await fetchSnapshot(url, opts);
+    if (!questArtLoaded) fetchQuestArt();
     if (S?.capture && typeof S.capture === "object") {
       captureStatus = S.capture;
     }
@@ -4246,8 +4253,68 @@ function renderDispatchToolbar(mapEntry, split) {
     </div>`;
 }
 
+async function fetchQuestArt(force = false) {
+  if (questArtLoaded && !force) return questArtMap;
+  try {
+    const r = await fetch("/api/quest-art", { cache: "no-store" });
+    if (r.ok) {
+      const data = await r.json();
+      questArtMap = (data && typeof data.images === "object" && data.images) ? data.images : {};
+      questArtLoaded = true;
+      if (activeView === "dispatch" && S) {
+        const sy = window.scrollY;
+        renderDispatch();
+        if (window.scrollY !== sy) window.scrollTo(0, sy);
+      }
+      if (openQuestDetailKey) renderQuestDetailOverlay();
+    }
+  } catch {
+    // Disk-first art is optional; rows stay crisp with trader-initials tiles.
+  }
+  return questArtMap;
+}
+
+function questArtFileFor(q) {
+  const qid = q?.id ? String(q.id) : "";
+  if (!qid) return "";
+  const entry = questArtMap[qid];
+  const rel = typeof entry === "string" ? entry : (entry && typeof entry.file === "string" ? entry.file : "");
+  if (!rel || !rel.startsWith("quest-art/") || rel.includes("..")) return "";
+  return rel;
+}
+
+function traderInitialsFor(trader) {
+  if (!trader) return "?";
+  const t = TRADER_META[trader];
+  return t ? t.init : String(trader).slice(0, 2).toUpperCase();
+}
+
+function renderQuestArtTile(q, kind = "thumb") {
+  const file = questArtFileFor(q);
+  const init = traderInitialsFor(q?.trader);
+  const color = TRADER_META[q?.trader]?.color || "#3a3f4a";
+  const isHero = kind === "hero";
+  const wrapCls = isHero ? "qd-art" : "d-row-thumb";
+  const imgCls = isHero ? "qd-art-img" : "d-row-thumb-img";
+  const fbCls = isHero ? "qd-art-fallback" : "d-row-thumb-fallback";
+  if (file) {
+    return `<div class="${wrapCls} has-art" style="--thumb-accent:${color}" data-trader-init="${esc(init)}"><img class="${imgCls}" src="/data/${esc(file)}" alt="" loading="lazy" decoding="async"></div>`;
+  }
+  return `<div class="${wrapCls} is-fallback" style="--thumb-accent:${color}" data-trader-init="${esc(init)}"><span class="${fbCls}" aria-hidden="true">${esc(init)}</span></div>`;
+}
+
 function renderDispatchQuestRow(q, opts = {}) {
-  const isExp = expandedDispatchKeys.has(q.key);
+  dispatchRowCtx.set(q.key, {
+    mapName: opts.mapName || null,
+    conflict: opts.conflict || null,
+    armed: !!opts.armed,
+    skipped: !!opts.skipped,
+    stale: !!opts.stale,
+    undoc: !!opts.undoc,
+    rideAlong: !!opts.rideAlong,
+    isStash: !!opts.isStash,
+  });
+  const isOpen = openQuestDetailKey === q.key;
   const isMs = matchesLens(q);
   const msType = questMilestone(q);
   const hasLev = hasLeverageScore(q);
@@ -4282,7 +4349,7 @@ function renderDispatchQuestRow(q, opts = {}) {
 
   const steps = opts.mapName ? stepsForQuestOnMap(q, opts.mapName, opts.mapData) : [];
   const offMapSteps = steps.filter((s) => s && s.off_map);
-  const offMapInlineHtml = !isExp && offMapSteps.length
+  const offMapInlineHtml = offMapSteps.length
     ? offMapSteps.map((s) => `<span class="d-offmap-inline"><span class="d-step-map-tag">${esc(s.map_tag || (s.maps || []).join(", "))}</span> ${esc(s.text || "")}</span>`).join("")
     : "";
 
@@ -4297,55 +4364,15 @@ function renderDispatchQuestRow(q, opts = {}) {
 
   const rowCls = [
     "d-row",
-    isExp ? "is-expanded" : "",
+    isOpen ? "is-selected" : "",
     isMs ? "is-milestone" : "",
     opts.skipped ? "is-skipped" : "",
     opts.rideAlong ? "is-ridealong" : "",
   ].filter(Boolean).join(" ");
 
-  let detailHtml = "";
-  if (isExp) {
-    const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
-    const structs = Array.isArray(q.obj_struct) ? q.obj_struct : [];
-    const stepsHtml = steps.length
-      ? `<ul class="d-steps">${steps.map((s) => {
-          const stObj = Number.isInteger(s.index) ? structs[s.index] : null;
-          const offPrefix = s.off_map && s.map_tag ? `<span class="d-step-map-tag">${esc(s.map_tag)}</span> ` : "";
-          const optSuffix = s.optional ? ` <span class="d-row-obj-opt">(opt)</span>` : "";
-          if (isMegaItemObj(stObj)) {
-            return `<li class="is-mega-group${s.off_map ? " is-off-map" : ""}">${offPrefix}${renderMegaItemGroupHtml(stObj, s.text || megaItemSummaryText(stObj))}${optSuffix}</li>`;
-          }
-          return `<li class="${s.off_map ? "is-off-map" : ""}">${offPrefix}${esc(s.text || "")}${optSuffix}</li>`;
-        }).join("")}</ul>`
-      : "";
-    const packDetailHtml = pack.length
-      ? `<div class="d-detail-pack"><span class="d-detail-label">Pack</span>${pack.map((p) => {
-          const cnt = Number(p.count) > 1 ? ` ×<span class="num">${Number(p.count)}</span>` : "";
-          const cls = p.bucket === "key" || p.bucket === "marker" ? "d-pack-crimson" : "d-pack-item";
-          return `<span class="${cls}">${esc(p.name || p.item)}${cnt}</span>`;
-        }).join(" · ")}</div>`
-      : "";
-    const stashArr = Array.isArray(q.bring?.stash) ? q.bring.stash : [];
-    const stashHtml = stashArr.length
-      ? `<div class="d-detail-meta">Stash: ${stashArr.map((f) => f.kind === "buildWeapon" ? `Build ${esc(f.name)}` : `${Number(f.count) > 0 ? Number(f.count) : 1}× ${esc(f.name)}${f.fir ? " (FiR)" : ""}`).join(", ")}</div>`
-      : "";
-    detailHtml = `<div class="d-row-detail">
-      ${whyText ? `<div class="d-detail-why">${esc(whyText)}</div>` : ""}
-      ${opts.stale ? `<div class="d-detail-stale">Now the top quest on this map</div>` : ""}
-      ${stepsHtml}
-      ${packDetailHtml}
-      ${stashHtml}
-      ${q.note ? `<div class="d-detail-note"><span class="d-detail-label">Note</span>${esc(q.note)}</div>` : ""}
-      <div class="d-detail-meta">
-        ${q.trader ? `<span>${esc(q.trader)}</span>` : ""}
-        ${q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
-        ${wikiUrl ? `<a href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
-      </div>
-    </div>`;
-  }
-
   return `<article class="${rowCls}" data-d-row="${esc(q.key)}">
-    <div class="d-row-hit" data-d-toggle="${esc(q.key)}" role="button" tabindex="0" aria-expanded="${isExp ? "true" : "false"}">
+    <div class="d-row-hit" data-d-open="${esc(q.key)}" role="button" tabindex="0" aria-haspopup="dialog" aria-label="${esc(displayName)} — open quest details">
+      ${renderQuestArtTile(q, "thumb")}
       <div class="d-lev-col" title="${hasLev ? `Leverage ${fmtLeverage(q)}` : "Unmapped seasonal"}">
         <span class="d-lev-num num">${hasLev ? esc(fmtLeverage(q)) : "—"}</span>
         <span class="d-lev-bar" aria-hidden="true">${hasLev ? `<span class="d-lev-bar-fill ${levFillCls}" style="width:${levPct}%"></span>` : ""}</span>
@@ -4363,8 +4390,351 @@ function renderDispatchQuestRow(q, opts = {}) {
         ${(grabHtml || offMapInlineHtml || opts.stale) ? `<div class="d-row-sub">${grabHtml}${offMapInlineHtml}${opts.stale ? `<span class="d-tag d-tag-amber">Now top quest</span>` : ""}</div>` : ""}
       </div>
     </div>
-    ${detailHtml}
   </article>`;
+}
+
+function questForDetailKey(key) {
+  if (!key || !Array.isArray(S?.quests)) return null;
+  return S.quests.find((q) => q.key === key || (q.id && String(q.id) === String(key))) || null;
+}
+
+function findActiveQuestForLink(link) {
+  if (!link || !Array.isArray(S?.quests)) return null;
+  const tid = link.id ? String(link.id) : "";
+  const tname = link.name ? String(link.name).toLowerCase() : "";
+  return S.quests.find((q) => {
+    if (!isLiveQuest(q) || isUnidentifiedQuest(q)) return false;
+    if (tid && q.id && String(q.id) === tid) return true;
+    if (tname && q.name && String(q.name).toLowerCase() === tname) return true;
+    return false;
+  }) || null;
+}
+
+async function fetchQuestDetail(q) {
+  if (!q) return null;
+  const cacheKey = String(q.id || q.key || "");
+  if (!cacheKey) return null;
+  if (questDetailCache.has(cacheKey)) return questDetailCache.get(cacheKey);
+  const params = new URLSearchParams();
+  if (q.id) params.set("id", String(q.id));
+  if (q.key) params.set("key", String(q.key));
+  try {
+    const r = await fetch(`/api/quest-detail?${params.toString()}`);
+    if (!r.ok) return null;
+    const data = await r.json();
+    questDetailCache.set(cacheKey, data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function openQuestDetail(key, ctx = null) {
+  const q = questForDetailKey(key);
+  if (!q) return;
+  openQuestDetailKey = q.key;
+  if (ctx && typeof ctx === "object") {
+    openQuestDetailCtx = { ...ctx };
+  } else {
+    const stored = dispatchRowCtx.get(q.key);
+    openQuestDetailCtx = stored ? { ...stored } : {
+      mapName: (selectedMap && selectedMap !== STASH_SLATE) ? selectedMap : null,
+      rideAlong: questClass(q) === "ridealong",
+      isStash: questClass(q) === "stash",
+    };
+  }
+  const mySeq = ++openQuestDetailSeq;
+  renderQuestDetailOverlay();
+  document.querySelectorAll("#raid-brief .d-row.is-selected").forEach((el) => el.classList.remove("is-selected"));
+  const activeRow = document.querySelector(`#raid-brief .d-row[data-d-row="${CSS.escape(q.key)}"]`);
+  if (activeRow) activeRow.classList.add("is-selected");
+  fetchQuestDetail(q).then(() => {
+    if (mySeq !== openQuestDetailSeq || openQuestDetailKey !== q.key) return;
+    renderQuestDetailOverlay();
+  });
+  // Ensure map data is loaded if this quest belongs to a map we haven't cached yet
+  if (openQuestDetailCtx.mapName && openQuestDetailCtx.mapName !== STASH_SLATE && !dispatchMapDataForName(openQuestDetailCtx.mapName)) {
+    ensureDispatchMapData(openQuestDetailCtx.mapName).then(() => {
+      if (mySeq === openQuestDetailSeq && openQuestDetailKey === q.key) renderQuestDetailOverlay();
+    });
+  }
+}
+
+function closeQuestDetail() {
+  if (!openQuestDetailKey) return;
+  openQuestDetailKey = null;
+  openQuestDetailCtx = null;
+  openQuestDetailSeq += 1;
+  const ov = $("#quest-detail-overlay");
+  if (ov) {
+    ov.classList.add("hidden");
+    ov.innerHTML = "";
+  }
+  document.body.classList.remove("qd-open");
+  document.querySelectorAll("#raid-brief .d-row.is-selected").forEach((el) => el.classList.remove("is-selected"));
+}
+
+function fmtXp(n) {
+  const v = Number(n) || 0;
+  return v > 0 ? `+${v.toLocaleString()} XP` : "";
+}
+
+function renderQuestRewardsStripHtml(detail) {
+  if (!detail) return "";
+  const xp = Number(detail.experience) || 0;
+  const reps = Array.isArray(detail.rep_rewards) ? detail.rep_rewards.filter((r) => r && r.trader && Number(r.standing) !== 0) : [];
+  const items = Array.isArray(detail.item_rewards) ? detail.item_rewards.filter((it) => it && it.name) : [];
+  const offers = Array.isArray(detail.offer_unlocks) ? detail.offer_unlocks.filter((o) => o && o.name) : [];
+  const crafts = Array.isArray(detail.craft_unlocks) ? detail.craft_unlocks.filter((c) => c && c.name) : [];
+  if (!xp && !reps.length && !items.length && !offers.length && !crafts.length) return "";
+  const chips = [];
+  if (xp > 0) {
+    chips.push(`<span class="qd-reward-chip is-xp num">${esc(fmtXp(xp))}</span>`);
+  }
+  for (const r of reps) {
+    const st = Number(r.standing);
+    const sign = st > 0 ? "+" : "";
+    const cls = st > 0 ? "is-pos" : "is-neg";
+    chips.push(`<span class="qd-reward-chip ${cls}"><span class="qd-rw-k">${esc(r.trader)}</span> <span class="num">${sign}${st.toFixed(2)}</span></span>`);
+  }
+  for (const it of items) {
+    const cnt = Number(it.count) > 1 ? ` ×<span class="num">${Number(it.count)}</span>` : "";
+    const icon = it.icon ? renderItemIcon(it.icon) : "";
+    chips.push(`<span class="qd-reward-chip is-item">${icon}<span>${esc(it.name)}${cnt}</span></span>`);
+  }
+  for (const ou of offers) {
+    const icon = ou.icon ? renderItemIcon(ou.icon) : "";
+    const who = [ou.trader, ou.level != null ? `LL${ou.level}` : ""].filter(Boolean).join(" ");
+    chips.push(`<span class="qd-reward-chip is-unlock">${icon}<span class="qd-rw-k">Offer${who ? ` · ${esc(who)}` : ""}:</span> <span>${esc(ou.name)}</span></span>`);
+  }
+  for (const cu of crafts) {
+    const icon = cu.icon ? renderItemIcon(cu.icon) : "";
+    const where = [cu.station, cu.level != null ? `Lv${cu.level}` : ""].filter(Boolean).join(" ");
+    chips.push(`<span class="qd-reward-chip is-unlock">${icon}<span class="qd-rw-k">Craft${where ? ` · ${esc(where)}` : ""}:</span> <span>${esc(cu.name)}</span></span>`);
+  }
+  return `<section class="qd-section qd-rewards" aria-label="Rewards">
+    <div class="qd-sec-label">Rewards</div>
+    <div class="qd-reward-list">${chips.join("")}</div>
+  </section>`;
+}
+
+function renderQuestChainSectionHtml(detail, currentMapName) {
+  if (!detail) return "";
+  const prev = Array.isArray(detail.prev) ? detail.prev : [];
+  const next = Array.isArray(detail.next) ? detail.next : [];
+  if (!prev.length && !next.length) return "";
+  const chip = (link, dir) => {
+    const activeQ = findActiveQuestForLink(link);
+    const arrow = dir === "prev" ? "←" : "→";
+    const label = String(link?.name || link?.id || "");
+    if (activeQ) {
+      const targetMap = (activeQ.maps && activeQ.maps[0]) || activeQ.map || currentMapName || null;
+      return `<button type="button" class="qd-chain-chip is-active" data-qd-jump="${esc(activeQ.key)}" data-qd-jump-map="${esc(targetMap || "")}" title="Open ${esc(label)}"><span class="qd-chain-arrow" aria-hidden="true">${arrow}</span><span>${esc(label)}</span></button>`;
+    }
+    return `<span class="qd-chain-chip is-inactive" title="Not currently active"><span class="qd-chain-arrow" aria-hidden="true">${arrow}</span><span>${esc(label)}</span></span>`;
+  };
+  const rows = [];
+  if (prev.length) {
+    rows.push(`<div class="qd-chain-row"><span class="qd-chain-label">Previous</span><div class="qd-chain-chips">${prev.map((p) => chip(p, "prev")).join("")}</div></div>`);
+  }
+  if (next.length) {
+    rows.push(`<div class="qd-chain-row"><span class="qd-chain-label">Leads to</span><div class="qd-chain-chips">${next.map((n) => chip(n, "next")).join("")}</div></div>`);
+  }
+  return `<section class="qd-section qd-chains" aria-label="Quest chain">
+    <div class="qd-sec-label">Quest chain</div>
+    ${rows.join("")}
+  </section>`;
+}
+
+function renderQuestMiniMapHtml(q, mapName, mapData) {
+  if (!mapName || mapName === STASH_SLATE || !mapData || !mapData.map?.image_url) return "";
+  const qid = q?.id ? String(q.id) : "";
+  const qkey = q?.key ? String(q.key) : "";
+  const pins = (Array.isArray(mapData.pins) ? mapData.pins : []).filter((p) => {
+    const pq = String(p?.quest_id || "");
+    return pq && ((qid && pq === qid) || (qkey && pq === qkey));
+  });
+  if (!pins.length) return "";
+  const imgUrl = safeAssetUrl(mapData.map.image_url);
+  if (!imgUrl) return "";
+  const pinHtml = pins.map((p, idx) => {
+    const x = Number(p.x);
+    const y = Number(p.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return "";
+    const possible = p.possible === true;
+    const zCount = Number(p.zone_count) > 1 ? Number(p.zone_count) : 1;
+    const zIdx = Number(p.zone_index) >= 1 ? Number(p.zone_index) : (idx + 1);
+    const label = zCount > 1 ? String(zIdx) : String(p.legend_number || "•");
+    const tip = [p.objective || "", p.zone_name || ""].filter(Boolean).join(" — ");
+    return `<span class="qd-mm-pin${possible ? " is-possible" : ""}" style="left:${(x * 100).toFixed(3)}%;top:${(y * 100).toFixed(3)}%" title="${esc(tip)}" aria-hidden="true">${esc(label)}</span>`;
+  }).join("");
+  return `<section class="qd-minimap" aria-label="${esc(mapName)} mini-map">
+    <div class="qd-mm-head">
+      <span class="qd-sec-label">${esc(mapName)}</span>
+      <span class="qd-mm-count num">${pins.length} ${pins.length === 1 ? "pin" : "pins"}</span>
+    </div>
+    <div class="qd-mm-frame">
+      <div class="qd-mm-canvas">
+        <img class="qd-mm-img" src="${esc(imgUrl)}" alt="${esc(mapName)} map" draggable="false">
+        <div class="qd-mm-pins">${pinHtml}</div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function renderQuestDetailOverlay() {
+  const ov = $("#quest-detail-overlay");
+  if (!ov) return;
+  const q = questForDetailKey(openQuestDetailKey);
+  if (!q) {
+    ov.classList.add("hidden");
+    ov.innerHTML = "";
+    document.body.classList.remove("qd-open");
+    return;
+  }
+  const ctx = openQuestDetailCtx || {};
+  const detail = questDetailCache.get(String(q.id || q.key || "")) || null;
+  const mapName = ctx.rideAlong || ctx.isStash ? null : (ctx.mapName || null);
+  const mapData = mapName ? dispatchMapDataForName(mapName) : null;
+
+  const isMs = matchesLens(q);
+  const msType = questMilestone(q);
+  const hasLev = hasLeverageScore(q);
+  const levVal = Number(q.leverage) || 0;
+  const levPct = hasLev ? Math.max(4, Math.min(100, Math.round(levVal))) : 0;
+  const levFillCls = isMs ? "is-amber" : "is-emerald";
+  const displayName = questDisplayName(q);
+  const wikiUrl = safeUrl(q.wiki);
+
+  const tags = [];
+  if (ctx.undoc) tags.push(`<span class="d-tag d-tag-amber">Undocumented</span>`);
+  if (msType) tags.push(`<span class="d-tag ${isMs ? "d-tag-amber" : "d-tag-muted"}">${msType === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
+  if (q.time_gated === true) tags.push(`<span class="d-tag d-tag-amber">Timer</span>`);
+  if (questRequiresNight(q)) tags.push(`<span class="d-tag d-tag-muted">Night only</span>`);
+  if (ctx.conflict) tags.push(`<span class="d-tag d-tag-crimson">${esc(ctx.conflict)}</span>`);
+  if (ctx.armed) tags.push(`<span class="d-tag d-tag-emerald">Armed</span>`);
+  if (ctx.skipped) tags.push(`<span class="d-tag d-tag-skipped">Skipped</span>`);
+  if (ctx.rideAlong) tags.push(`<span class="d-tag d-tag-muted">Ride-along</span>`);
+  if (ctx.isStash) tags.push(`<span class="d-tag d-tag-muted">Stash / Menu</span>`);
+
+  const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
+  const steps = mapName ? stepsForQuestOnMap(q, mapName, mapData) : stepsForQuestOnMap(q, "", null);
+  const structs = (Array.isArray(detail?.obj_struct) && detail.obj_struct.length)
+    ? detail.obj_struct
+    : (Array.isArray(q.obj_struct) ? q.obj_struct : []);
+  const fallbackObjs = (Array.isArray(detail?.objectives) && detail.objectives.length)
+    ? detail.objectives
+    : (Array.isArray(q.objectives) ? q.objectives : []);
+
+  let stepsHtml = "";
+  if (steps.length) {
+    stepsHtml = `<ul class="d-steps qd-steps">${steps.map((s) => {
+      const stObj = Number.isInteger(s.index) ? structs[s.index] : null;
+      const offPrefix = s.off_map && s.map_tag ? `<span class="d-step-map-tag">${esc(s.map_tag)}</span> ` : "";
+      const optSuffix = s.optional ? ` <span class="d-row-obj-opt">(opt)</span>` : "";
+      if (isMegaItemObj(stObj)) {
+        return `<li class="is-mega-group${s.off_map ? " is-off-map" : ""}">${offPrefix}${renderMegaItemGroupHtml(stObj, s.text || megaItemSummaryText(stObj))}${optSuffix}</li>`;
+      }
+      return `<li class="${s.off_map ? "is-off-map" : ""}">${offPrefix}${esc(s.text || "")}${optSuffix}</li>`;
+    }).join("")}</ul>`;
+  } else if (fallbackObjs.length) {
+    stepsHtml = renderObjectiveDetailItemsHtml({ obj_struct: structs }, fallbackObjs);
+  }
+
+  const pack = packEntriesForQuest(q);
+  const packDetailHtml = pack.length
+    ? `<div class="d-detail-pack"><span class="d-detail-label">Pack</span>${pack.map((p) => {
+        const cnt = Number(p.count) > 1 ? ` ×<span class="num">${Number(p.count)}</span>` : "";
+        const cls = p.bucket === "key" || p.bucket === "marker" ? "d-pack-crimson" : "d-pack-item";
+        return `<span class="${cls}">${esc(p.name || p.item)}${cnt}</span>`;
+      }).join(" · ")}</div>`
+    : "";
+
+  const grabs = grabEntriesForQuest(q);
+  const grabDetailHtml = grabs.length
+    ? `<div class="d-detail-pack qd-grab-detail"><span class="d-detail-label">Grab</span>${grabs.map((g) => {
+        const nm = String(g.name || g.item || String(g.label || "").replace(/^Grab:\s*/i, "")).trim();
+        const cnt = Number(g.count) > 1 ? ` ×<span class="num">${Number(g.count)}</span>` : "";
+        const fir = g.bucket === "fir" ? ` <span class="d-mini-tag">FiR</span>` : "";
+        return `<span class="d-pack-item">${esc(nm)}${cnt}${fir}</span>`;
+      }).join(" · ")}</div>`
+    : "";
+
+  const stashArr = Array.isArray(q.bring?.stash) ? q.bring.stash : [];
+  const stashHtml = stashArr.length
+    ? `<div class="d-detail-meta"><span class="d-detail-label">Stash</span>${stashArr.map((f) => f.kind === "buildWeapon" ? `Build ${esc(f.name)}` : `${Number(f.count) > 0 ? Number(f.count) : 1}× ${esc(f.name)}${f.fir ? " (FiR)" : ""}`).join(", ")}</div>`
+    : "";
+
+  const miniMapHtml = renderQuestMiniMapHtml(q, mapName, mapData);
+  const rewardsHtml = renderQuestRewardsStripHtml(detail);
+  const chainHtml = renderQuestChainSectionHtml(detail, mapName);
+
+  ov.innerHTML = `<div class="qd-backdrop" data-qd-close></div>
+    <div class="qd-dialog" role="document">
+      <div class="qd-header">
+        <div class="qd-header-main">
+          <div class="d-lev-col qd-lev" title="${hasLev ? `Leverage ${fmtLeverage(q)}` : "Unmapped seasonal"}">
+            <span class="d-lev-num num">${hasLev ? esc(fmtLeverage(q)) : "—"}</span>
+            <span class="d-lev-bar" aria-hidden="true">${hasLev ? `<span class="d-lev-bar-fill ${levFillCls}" style="width:${levPct}%"></span>` : ""}</span>
+          </div>
+          <div class="qd-title-wrap">
+            <div class="qd-title-row">
+              ${q.trader ? renderTraderDot(q.trader) : ""}
+              <h2 id="qd-title" class="qd-title">${esc(displayName)}</h2>
+              ${tags.join("")}
+            </div>
+            <div class="qd-sub-meta">
+              ${q.trader ? `<span>${esc(q.trader)}</span>` : ""}
+              ${q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
+              ${wikiUrl ? `<a class="qd-wiki" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
+            </div>
+          </div>
+        </div>
+        <button type="button" class="qd-close" data-qd-close aria-label="Close quest details">×</button>
+      </div>
+      <div class="qd-body">
+        <div class="qd-media-col">
+          ${renderQuestArtTile(q, "hero")}
+          ${miniMapHtml}
+        </div>
+        <div class="qd-info-col">
+          ${whyText ? `<div class="d-detail-why qd-why">${esc(whyText)}</div>` : ""}
+          ${ctx.stale ? `<div class="d-detail-stale">Now the top quest on this map</div>` : ""}
+          ${rewardsHtml}
+          ${stepsHtml ? `<section class="qd-section" aria-label="Objectives"><div class="qd-sec-label">Objectives</div>${stepsHtml}</section>` : ""}
+          ${(packDetailHtml || grabDetailHtml || stashHtml) ? `<section class="qd-section qd-bring-sec" aria-label="Pack and grab">${packDetailHtml}${grabDetailHtml}${stashHtml}</section>` : ""}
+          ${q.note ? `<div class="d-detail-note qd-note"><span class="d-detail-label">Note</span>${esc(q.note)}</div>` : ""}
+          ${chainHtml}
+        </div>
+      </div>
+    </div>`;
+
+  ov.classList.remove("hidden");
+  document.body.classList.add("qd-open");
+
+  ov.querySelectorAll("[data-qd-close]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeQuestDetail();
+    });
+  });
+  ov.querySelectorAll("[data-qd-jump]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const targetKey = btn.dataset.qdJump;
+      const targetMap = btn.dataset.qdJumpMap || null;
+      const targetQ = questForDetailKey(targetKey);
+      if (!targetQ) return;
+      const isRide = questClass(targetQ) === "ridealong";
+      const isSt = questClass(targetQ) === "stash";
+      openQuestDetail(targetQ.key, {
+        mapName: (isRide || isSt) ? null : (targetMap || mapName || null),
+        rideAlong: isRide,
+        isStash: isSt,
+        conflict: targetMap ? questConflict(targetQ, targetMap) : null,
+      });
+    });
+  });
 }
 
 function renderDispatchBreakdown(split) {
@@ -5383,19 +5753,17 @@ function wireDispatchEvents() {
     });
   });
 
-  document.querySelectorAll("#raid-brief [data-d-toggle]").forEach((hit) => {
-    const toggle = (e) => {
+  document.querySelectorAll("#raid-brief [data-d-open]").forEach((hit) => {
+    const open = (e) => {
       if (e.target.closest("a")) return;
-      const key = hit.dataset.dToggle;
-      if (expandedDispatchKeys.has(key)) expandedDispatchKeys.delete(key);
-      else expandedDispatchKeys.add(key);
-      preserveScroll(() => renderDispatch());
+      const key = hit.dataset.dOpen;
+      openQuestDetail(key);
     };
-    hit.addEventListener("click", toggle);
+    hit.addEventListener("click", open);
     hit.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        toggle(e);
+        open(e);
       }
     });
   });
@@ -9224,6 +9592,8 @@ $("#refresh").addEventListener("click", async () => {
   btn.textContent = "Refreshing…";
   try {
     S = await fetchSnapshot("/api/refresh", { method: "POST" });
+    questDetailCache.clear();
+    await fetchQuestArt(true);
     if (S?.capture && typeof S.capture === "object") {
       captureStatus = S.capture;
     }
@@ -9264,8 +9634,29 @@ document.addEventListener("error", (e) => {
     img.remove();
     const fb = e.target.parentElement?.querySelector(".hl-portrait-fallback");
     if (fb) fb.classList.remove("hidden");
+  } else if (img.classList.contains("d-row-thumb-img") || img.classList.contains("qd-art-img")) {
+    const wrap = img.parentElement;
+    const isHero = img.classList.contains("qd-art-img");
+    const init = wrap?.dataset?.traderInit || "?";
+    img.remove();
+    if (wrap) {
+      wrap.classList.remove("has-art");
+      wrap.classList.add("is-fallback");
+      const fb = document.createElement("span");
+      fb.className = isHero ? "qd-art-fallback" : "d-row-thumb-fallback";
+      fb.setAttribute("aria-hidden", "true");
+      fb.textContent = init;
+      wrap.appendChild(fb);
+    }
   }
 }, true);
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && openQuestDetailKey) {
+    e.preventDefault();
+    closeQuestDetail();
+  }
+});
 
 window.addEventListener("resize", syncStickyOffsets);
 if (typeof ResizeObserver === "function") {

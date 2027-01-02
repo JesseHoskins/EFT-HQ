@@ -945,10 +945,310 @@ fn query_param(raw_url: &str, key: &str) -> Option<String> {
     for pair in qs.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         if k == key {
-            return Some(v.to_string());
+            return Some(url_decode(v));
         }
     }
     None
+}
+
+fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_safe_quest_art_filename(name: &str) -> Option<&'static str> {
+    if name.is_empty() || name.len() > 128 || name.contains("..") {
+        return None;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else if lower.ends_with(".gif") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+fn load_quest_art_manifest(data_dir: &Path) -> Value {
+    let manifest_path = data_dir.join("quest_art.json");
+    let raw = match std::fs::read(&manifest_path) {
+        Ok(b) => b,
+        Err(_) => return json!({ "version": 1, "images": {} }),
+    };
+    let parsed: Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(_) => return json!({ "version": 1, "images": {} }),
+    };
+    let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+    let mut clean_images = Map::new();
+    if let Some(images) = parsed.get("images").and_then(|v| v.as_object()) {
+        for (qid, entry) in images {
+            let file_opt = entry
+                .as_str()
+                .or_else(|| entry.get("file").and_then(|f| f.as_str()));
+            let Some(rel) = file_opt else {
+                continue;
+            };
+            let Some(fname) = rel.strip_prefix("quest-art/") else {
+                continue;
+            };
+            if is_safe_quest_art_filename(fname).is_none() {
+                continue;
+            }
+            if entry.is_object() {
+                clean_images.insert(qid.clone(), entry.clone());
+            } else {
+                clean_images.insert(qid.clone(), json!({ "file": rel }));
+            }
+        }
+    }
+    json!({
+        "version": version,
+        "images": clean_images,
+    })
+}
+
+fn read_quest_art_file(data_dir: &Path, filename: &str) -> Option<(&'static str, Vec<u8>)> {
+    let ct = is_safe_quest_art_filename(filename)?;
+    let art_dir = data_dir.join("quest-art").canonicalize().ok()?;
+    let candidate = art_dir.join(filename).canonicalize().ok()?;
+    if !candidate.starts_with(&art_dir) || !candidate.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(candidate).ok()?;
+    Some((ct, bytes))
+}
+
+type MetaMtimeStamp = (
+    Option<std::time::SystemTime>,
+    Option<std::time::SystemTime>,
+    Option<std::time::SystemTime>,
+);
+
+struct CachedMeta {
+    stamp: Option<MetaMtimeStamp>,
+    meta: Arc<Meta>,
+}
+
+impl CachedMeta {
+    fn new(data_dir: &Path) -> Self {
+        let stamp = Self::mtime_stamp(data_dir);
+        let meta = Arc::new(Meta::load(data_dir));
+        Self {
+            stamp: Some(stamp),
+            meta,
+        }
+    }
+
+    fn mtime_stamp(data_dir: &Path) -> MetaMtimeStamp {
+        let mt = |name: &str| {
+            std::fs::metadata(data_dir.join(name))
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        (
+            mt("tarkov-meta.json"),
+            mt("season_overrides.json"),
+            mt("user_overrides.json"),
+        )
+    }
+
+    fn get(&mut self, data_dir: &Path) -> Arc<Meta> {
+        let cur = Self::mtime_stamp(data_dir);
+        if self.stamp.as_ref() != Some(&cur) {
+            self.meta = Arc::new(Meta::load(data_dir));
+            self.stamp = Some(cur);
+        }
+        Arc::clone(&self.meta)
+    }
+}
+
+fn build_quest_detail(meta: &Meta, data_dir: &Path, id_opt: Option<&str>, key_opt: Option<&str>) -> Option<Value> {
+    let id_clean = id_opt.map(str::trim).filter(|s| !s.is_empty());
+    let key_clean = key_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(id_clean)?;
+    let qm = meta.resolve_quest(id_clean, key_clean)?;
+    let resolved_id = id_clean
+        .filter(|i| meta.quest(i).is_some())
+        .map(str::to_string)
+        .or_else(|| meta.id_for_slug(key_clean));
+
+    let resolve_link = |raw: &str| -> Value {
+        let trimmed = raw.trim();
+        if let Some(target) = meta.quest(trimmed) {
+            return json!({ "id": trimmed, "name": target.name });
+        }
+        let slug = crate::state::slugify(trimmed);
+        if let Some(tid) = meta.id_for_slug(&slug) {
+            if let Some(target) = meta.quest(&tid) {
+                return json!({ "id": tid, "name": target.name });
+            }
+        }
+        if let Some(target) = meta.quest_by_slug(&slug) {
+            return json!({ "id": Value::Null, "name": target.name });
+        }
+        json!({ "id": Value::Null, "name": trimmed })
+    };
+
+    let mut seen_prev = std::collections::HashSet::new();
+    let mut prev: Vec<Value> = Vec::new();
+    for req_id in &qm.requires {
+        let v = resolve_link(req_id);
+        let dedup = v
+            .get("id")
+            .and_then(|x| x.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_ascii_lowercase());
+        if !dedup.is_empty() && seen_prev.insert(dedup) {
+            prev.push(v);
+        }
+    }
+
+    let mut seen_next = std::collections::HashSet::new();
+    let mut next: Vec<Value> = Vec::new();
+    let my_slug = crate::state::slugify(&qm.name);
+    let matches_me = |r: &str| -> bool {
+        if let Some(rid) = resolved_id.as_deref() {
+            if r == rid {
+                return true;
+            }
+        }
+        !my_slug.is_empty() && crate::state::slugify(r) == my_slug
+    };
+    let mut next_cands: Vec<(String, String)> = Vec::new();
+    for (other_id, other) in meta.all_quests() {
+        if resolved_id.as_deref() == Some(other_id.as_str()) {
+            continue;
+        }
+        if other.requires.iter().any(|r| matches_me(r)) {
+            next_cands.push((other_id.clone(), other.name.clone()));
+        }
+    }
+    next_cands.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    for (nid, nname) in next_cands {
+        if seen_next.insert(nid.clone()) {
+            next.push(json!({ "id": nid, "name": nname }));
+        }
+    }
+    if let Some(next_field) = qm.next.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let v = resolve_link(next_field);
+        let nid = v.get("id").and_then(|x| x.as_str());
+        let nname = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_ascii_lowercase();
+        let key_d = nid.map(str::to_string).unwrap_or(nname);
+        if !key_d.is_empty() && seen_next.insert(key_d) {
+            next.push(v);
+        }
+    }
+
+    let item_rewards: Vec<Value> = qm
+        .item_rewards
+        .iter()
+        .map(|ir| {
+            let icon = meta
+                .item_icon(&ir.item)
+                .or_else(|| meta.item_icon_by_name(&ir.name));
+            json!({
+                "item": ir.item,
+                "name": ir.name,
+                "count": ir.count,
+                "icon": icon,
+            })
+        })
+        .collect();
+    let offer_unlocks: Vec<Value> = qm
+        .offer_unlocks
+        .iter()
+        .map(|ou| {
+            let icon = meta
+                .item_icon(&ou.item)
+                .or_else(|| meta.item_icon_by_name(&ou.name));
+            json!({
+                "item": ou.item,
+                "name": ou.name,
+                "trader": ou.trader,
+                "level": ou.level,
+                "icon": icon,
+            })
+        })
+        .collect();
+    let craft_unlocks: Vec<Value> = qm
+        .craft_unlocks
+        .iter()
+        .map(|cu| {
+            let icon = meta
+                .item_icon(&cu.item)
+                .or_else(|| meta.item_icon_by_name(&cu.name));
+            json!({
+                "item": cu.item,
+                "name": cu.name,
+                "station": cu.station,
+                "level": cu.level,
+                "icon": icon,
+            })
+        })
+        .collect();
+
+    let art_file = resolved_id.as_deref().and_then(|rid| {
+        let manifest = load_quest_art_manifest(data_dir);
+        manifest
+            .pointer(&format!("/images/{rid}/file"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    });
+
+    Some(json!({
+        "id": resolved_id,
+        "name": qm.name,
+        "experience": qm.experience,
+        "rep_rewards": qm.rep_rewards,
+        "item_rewards": item_rewards,
+        "offer_unlocks": offer_unlocks,
+        "craft_unlocks": craft_unlocks,
+        "prev": prev,
+        "next": next,
+        "objectives": qm.objectives,
+        "obj_struct": qm.obj_struct,
+        "art": art_file,
+    }))
 }
 
 fn parse_loot_groups_param(raw_url: &str) -> Vec<String> {
@@ -998,6 +1298,7 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
         cap_cfg.logs_dir = Some(resolved_path);
     }
     let capture = Arc::new(CaptureController::new(cap_cfg));
+    let mut meta_cache = CachedMeta::new(&cfg.data_dir);
     println!(
         "eft-hq serving on http://{} (data: {})",
         addr,
@@ -1515,6 +1816,25 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
                     Err(e) => json_response(400, &json!({ "error": e })),
                 },
             },
+            (Method::Get, "/api/quest-art") => {
+                json_response(200, &load_quest_art_manifest(&cfg.data_dir))
+            }
+            (Method::Get, "/api/quest-detail") => {
+                let id_opt = query_param(&raw_url, "id");
+                let key_opt = query_param(&raw_url, "key");
+                let meta = meta_cache.get(&cfg.data_dir);
+                match build_quest_detail(&meta, &cfg.data_dir, id_opt.as_deref(), key_opt.as_deref()) {
+                    Some(v) => json_response(200, &v),
+                    None => json_response(404, &json!({ "error": "quest not found" })),
+                }
+            }
+            (Method::Get, p) if p.starts_with("/data/quest-art/") => {
+                let fname = p.trim_start_matches("/data/quest-art/");
+                match read_quest_art_file(&cfg.data_dir, fname) {
+                    Some((ct, bytes)) => binary_response(200, ct, &bytes),
+                    None => json_response(404, &json!({ "error": "not found" })),
+                }
+            }
             (Method::Get, "/favicon.ico") => text_response(404, "text/plain", ""),
             (Method::Get, p) if p.starts_with("/assets/") => match embedded_asset(p) {
                 Some((ct, bytes)) => binary_response(200, ct, bytes),
@@ -1847,6 +2167,98 @@ mod tests {
         let s3 = state::load_snapshot(&data_dir);
         assert!(s3.get("fresh_sentinel").is_none());
         assert_eq!(s3.get("build_version").and_then(|v| v.as_str()), Some("2222222"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quest_art_manifest_and_path_traversal_guard() {
+        let cfg_path = temp_config_path("quest-art");
+        let dir = cfg_path.parent().unwrap().to_path_buf();
+        let data_dir = dir.join("data");
+        let art_dir = data_dir.join("quest-art");
+        std::fs::create_dir_all(&art_dir).unwrap();
+        let fake_webp = b"RIFF\x0c\x00\x00\x00WEBPVP8 \x00\x00\x00\x00";
+        std::fs::write(art_dir.join("valid-quest.webp"), fake_webp).unwrap();
+        std::fs::write(data_dir.join("secret.webp"), b"nope").unwrap();
+        std::fs::write(
+            data_dir.join("quest_art.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "images": {
+                    "q1": { "file": "quest-art/valid-quest.webp", "source": "tarkov.dev" },
+                    "bad1": { "file": "quest-art/../secret.webp" },
+                    "bad2": { "file": "other/valid-quest.webp" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let manifest = load_quest_art_manifest(&data_dir);
+        assert!(manifest.pointer("/images/q1/file").is_some());
+        assert!(manifest.pointer("/images/bad1").is_none());
+        assert!(manifest.pointer("/images/bad2").is_none());
+
+        let (ct, bytes) = read_quest_art_file(&data_dir, "valid-quest.webp").unwrap();
+        assert_eq!(ct, "image/webp");
+        assert_eq!(bytes, fake_webp);
+        assert!(read_quest_art_file(&data_dir, "../secret.webp").is_none());
+        assert!(read_quest_art_file(&data_dir, "sub/valid-quest.webp").is_none());
+        assert!(read_quest_art_file(&data_dir, "valid-quest.exe").is_none());
+        assert!(read_quest_art_file(&data_dir, "missing.webp").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quest_detail_returns_rewards_and_chain_links() {
+        let cfg_path = temp_config_path("quest-detail");
+        let dir = cfg_path.parent().unwrap().to_path_buf();
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            data_dir.join("tarkov-meta.json"),
+            serde_json::to_vec(&json!({
+                "quests": {
+                    "qa": {
+                        "name": "Alpha Task",
+                        "trader": "Prapor",
+                        "experience": 1000,
+                        "requires": []
+                    },
+                    "qb": {
+                        "name": "Beta Task",
+                        "trader": "Prapor",
+                        "experience": 2500,
+                        "requires": ["qa"],
+                        "rep_rewards": [{ "trader": "Prapor", "standing": 0.03 }],
+                        "item_rewards": [{ "item": "i1", "name": "Medkit", "count": 2 }],
+                        "offer_unlocks": [{ "item": "i2", "name": "Rifle", "trader": "Prapor", "level": 2 }],
+                        "craft_unlocks": [{ "item": "i3", "name": "Ammo", "station": "Workbench", "level": 1 }]
+                    },
+                    "qc": {
+                        "name": "Gamma Task",
+                        "trader": "Prapor",
+                        "experience": 5000,
+                        "requires": ["qb"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let meta = Meta::load(&data_dir);
+        let detail = build_quest_detail(&meta, &data_dir, Some("qb"), None).unwrap();
+        assert_eq!(detail["experience"], 2500);
+        assert_eq!(detail["rep_rewards"][0]["standing"], 0.03);
+        assert_eq!(detail["item_rewards"][0]["count"], 2);
+        assert_eq!(detail["offer_unlocks"][0]["level"], 2);
+        assert_eq!(detail["craft_unlocks"][0]["station"], "Workbench");
+        assert_eq!(detail["prev"][0]["id"], "qa");
+        assert_eq!(detail["next"][0]["id"], "qc");
+        assert!(build_quest_detail(&meta, &data_dir, Some("nonexistent"), None).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
