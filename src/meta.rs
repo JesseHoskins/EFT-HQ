@@ -578,6 +578,27 @@ struct ChainGroupsFile {
     target_chain_groups: HashMap<String, Vec<TargetChainGroup>>,
 }
 
+/// Curated field-scoped correction applied AFTER the dataset/season merge
+/// for a specific quest ID present in `tarkov-meta.json`.
+///
+/// Only fields present (`Some`) replace the merged value; everything else
+/// (rewards, rep_rewards, craft_unlocks, item_rewards, trader, min_level, etc.)
+/// remains untouched from the dataset. Entries whose ID matches no dataset
+/// quest are ignored. `note` documents the source and date of the correction
+/// without overwriting `QuestMeta.note`.
+#[derive(Deserialize, Clone, Default, Debug)]
+pub struct QuestCorrection {
+    #[serde(default)]
+    pub objectives: Option<Vec<String>>,
+    #[serde(default)]
+    pub maps: Option<Vec<String>>,
+    #[serde(default)]
+    pub obj_struct: Option<Vec<ObjStruct>>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub note: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 struct OverridesFile {
     #[serde(default)]
@@ -592,6 +613,8 @@ struct OverridesFile {
     night_only_quests: Vec<String>,
     #[serde(default)]
     quests: HashMap<String, QuestMeta>,
+    #[serde(default)]
+    quest_corrections: HashMap<String, QuestCorrection>,
     #[serde(default)]
     traders: HashMap<String, String>,
 }
@@ -838,6 +861,7 @@ pub fn record_quest_candidate(
 pub struct Meta {
     quests: HashMap<String, QuestMeta>,
     overrides: HashMap<String, QuestMeta>, // by slug (or 24-hex id)
+    quest_corrections: HashMap<String, QuestCorrection>, // by quest id
     user_overrides: HashMap<String, QuestMeta>,
     rejections: Vec<QuestRejection>,
     slug_to_id: HashMap<String, String>,
@@ -874,6 +898,19 @@ pub struct Meta {
     hideout_stations: Vec<HideoutStationMeta>,
     hideout_source: Option<String>,
     hideout_fallback: bool,
+}
+
+fn apply_quest_correction(mut q: QuestMeta, c: &QuestCorrection) -> QuestMeta {
+    if let Some(objs) = &c.objectives {
+        q.objectives = objs.clone();
+    }
+    if let Some(maps) = &c.maps {
+        q.maps = maps.clone();
+    }
+    if let Some(obj_struct) = &c.obj_struct {
+        q.obj_struct = obj_struct.clone();
+    }
+    q
 }
 
 fn merge_meta_and_override(m: &QuestMeta, o: &QuestMeta) -> QuestMeta {
@@ -1080,6 +1117,7 @@ impl Meta {
         if let Ok(b) = std::fs::read(data_dir.join("season_overrides.json")) {
             if let Ok(f) = serde_json::from_slice::<OverridesFile>(&b) {
                 m.overrides = f.quests;
+                m.quest_corrections = f.quest_corrections;
                 m.traders.extend(f.traders);
                 m.daily_templates = f
                     .daily_templates
@@ -1199,12 +1237,22 @@ impl Meta {
             .get(key)
             .or_else(|| id.and_then(|i| self.overrides.get(i)))
             .or_else(|| meta_q.and_then(|mq| self.overrides.get(&slugify(&mq.name))));
-        let base = match (meta_q, ov_q) {
+        let mut base = match (meta_q, ov_q) {
             (Some(mq), Some(oq)) => Some(merge_meta_and_override(mq, oq)),
             (Some(mq), None) => Some(mq.clone()),
             (None, Some(oq)) => Some(oq.clone()),
             (None, None) => None,
         };
+        if meta_q.is_some() {
+            let resolved_id = id
+                .filter(|i| self.quests.contains_key(*i))
+                .or_else(|| self.slug_to_id.get(key).map(|s| s.as_str()));
+            if let Some(rid) = resolved_id {
+                if let Some(corr) = self.quest_corrections.get(rid) {
+                    base = base.map(|b| apply_quest_correction(b, corr));
+                }
+            }
+        }
         let uo_q = self
             .user_overrides
             .get(key)
@@ -2711,6 +2759,100 @@ mod tests {
         assert!(meta.has_known_quest_name("SEASONAL ENTRY"));
         assert!(meta.has_known_quest_name("user-mapped!"));
         assert!(!meta.has_known_quest_name("Completely New Quest"));
+    }
+
+    #[test]
+    fn quest_corrections_apply_field_scoped_and_ignore_unknown_ids() {
+        let dir = TestDir::new("quest-corrections");
+        let meta_json = serde_json::json!({
+            "quests": {
+                "64f5deac39e45b527a7c4232": {
+                    "name": "Job for a Patriot",
+                    "trader": "Prapor",
+                    "min_level": 25,
+                    "experience": 10000,
+                    "maps": ["Customs", "Lighthouse", "Reserve"],
+                    "objectives": ["Wrong 20 PMCs on Customs"],
+                    "obj_struct": [{
+                        "type": "shoot",
+                        "count": 10,
+                        "maps": ["Lighthouse", "Customs", "Reserve"],
+                        "targets": ["AnyPmc"],
+                        "weapon": "AK-12"
+                    }],
+                    "rep_rewards": [{"trader": "Prapor", "standing": 0.25}],
+                    "craft_unlocks": [{"item": "x", "name": "VOG-25", "station": "Workbench", "level": 2}]
+                },
+                "untouched": {
+                    "name": "Untouched Quest",
+                    "maps": ["Woods"],
+                    "objectives": ["Keep me"]
+                }
+            }
+        });
+        let ov_json = serde_json::json!({
+            "quests": {
+                "ov_only": {
+                    "name": "Override Only",
+                    "map": "Shoreline",
+                    "objectives": ["Seasonal obj"]
+                }
+            },
+            "quest_corrections": {
+                "64f5deac39e45b527a7c4232": {
+                    "objectives": ["Fixed 10 PMCs on Streets of Tarkov, Shoreline, or Ground Zero"],
+                    "maps": ["Streets of Tarkov", "Shoreline", "Ground Zero"],
+                    "obj_struct": [{
+                        "type": "shoot",
+                        "count": 10,
+                        "maps": ["Streets of Tarkov", "Shoreline", "Ground Zero"],
+                        "targets": ["AnyPmc"],
+                        "weapon": "AK-12"
+                    }],
+                    "note": "Official wiki, 2027-01-01"
+                },
+                "ov_only": {
+                    "objectives": ["Should NOT apply to non-dataset quest"]
+                },
+                "does_not_exist_00000000": {
+                    "objectives": ["Ignored unknown quest"]
+                }
+            }
+        });
+        std::fs::write(dir.0.join("tarkov-meta.json"), serde_json::to_vec(&meta_json).unwrap()).unwrap();
+        std::fs::write(dir.0.join("season_overrides.json"), serde_json::to_vec(&ov_json).unwrap()).unwrap();
+
+        let meta = Meta::load(&dir.0);
+
+        // Corrected dataset quest gets only the named fields replaced.
+        let q = meta
+            .resolve_quest(Some("64f5deac39e45b527a7c4232"), "job-for-a-patriot")
+            .unwrap();
+        assert_eq!(q.objectives, vec!["Fixed 10 PMCs on Streets of Tarkov, Shoreline, or Ground Zero"]);
+        assert_eq!(q.maps, vec!["Streets of Tarkov", "Shoreline", "Ground Zero"]);
+        assert_eq!(q.obj_struct.len(), 1);
+        assert_eq!(q.obj_struct[0].count, 10);
+        assert_eq!(q.obj_struct[0].maps, vec!["Streets of Tarkov", "Shoreline", "Ground Zero"]);
+        assert_eq!(q.trader.as_deref(), Some("Prapor"));
+        assert_eq!(q.min_level, Some(25));
+        assert_eq!(q.experience, 10000);
+        assert_eq!(q.rep_rewards.len(), 1);
+        assert_eq!(q.rep_rewards[0].standing, 0.25);
+        assert_eq!(q.craft_unlocks.len(), 1);
+        // Correction note is metadata only and does not overwrite QuestMeta.note.
+        assert_eq!(q.note, None);
+
+        // Dataset-only quest is unaffected.
+        let u = meta.resolve_quest(Some("untouched"), "untouched").unwrap();
+        assert_eq!(u.objectives, vec!["Keep me"]);
+        assert_eq!(u.maps, vec!["Woods"]);
+
+        // Correction for an id not in the dataset (even if in season_overrides) is ignored.
+        let ov = meta.resolve_quest(Some("ov_only"), "ov_only").unwrap();
+        assert_eq!(ov.objectives, vec!["Seasonal obj"]);
+        assert!(meta
+            .resolve_quest(Some("does_not_exist_00000000"), "does_not_exist_00000000")
+            .is_none());
     }
 
     #[test]

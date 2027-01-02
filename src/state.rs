@@ -10833,4 +10833,131 @@ mod tests {
         assert_eq!(on_customs[1]["off_map"], false);
         assert!(on_customs[1]["map_tag"].is_null());
     }
+
+    #[test]
+    fn job_for_a_patriot_correction_and_zero_drift() {
+        let data_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/data"));
+        let raw_meta: Value =
+            serde_json::from_str(&fs::read_to_string(data_dir.join("tarkov-meta.json")).unwrap())
+                .unwrap();
+        let raw_ov_str = fs::read_to_string(data_dir.join("season_overrides.json")).unwrap();
+        let mut raw_ov: Value = serde_json::from_str(&raw_ov_str).unwrap();
+        raw_ov.as_object_mut().unwrap().remove("quest_corrections");
+
+        // Build a baseline Meta from the exact same shipped files minus quest_corrections.
+        let tmp = TestDir::new("patriot-baseline");
+        fs::copy(data_dir.join("tarkov-meta.json"), tmp.0.join("tarkov-meta.json")).unwrap();
+        fs::write(
+            tmp.0.join("season_overrides.json"),
+            serde_json::to_vec(&raw_ov).unwrap(),
+        )
+        .unwrap();
+
+        let meta_after = Meta::load(&data_dir);
+        let meta_before = Meta::load(&tmp.0);
+
+        let qid = "64f5deac39e45b527a7c4232";
+        let expected_obj = "Eliminate 10 PMCs with AK-12 with the proprietary suppressor and PS-320 scope on Streets of Tarkov, Shoreline, or Ground Zero";
+        let expected_maps = vec![
+            "Streets of Tarkov".to_string(),
+            "Shoreline".to_string(),
+            "Ground Zero".to_string(),
+        ];
+
+        // (a) Corrected quest fields, obj_struct, digest, steps, and Maps quest sets.
+        let q = meta_after.resolve_quest(Some(qid), qid).unwrap();
+        assert_eq!(q.objectives, vec![expected_obj]);
+        assert_eq!(q.maps, expected_maps);
+        assert_eq!(q.obj_struct.len(), 1);
+        assert_eq!(q.obj_struct[0].count, 10);
+        assert_eq!(q.obj_struct[0].maps, expected_maps);
+
+        let digest = build_quest_digest(&q.obj_struct, &q.objectives);
+        assert!(digest.contains("10"), "digest should mention 10: {digest}");
+        assert!(!digest.contains("20"), "digest must not mention 20: {digest}");
+        for wrong in ["Customs", "Lighthouse", "Reserve"] {
+            assert!(
+                !digest.contains(wrong) && !q.maps.iter().any(|m| m == wrong),
+                "wrong map {wrong} leaked into digest/maps: {digest}"
+            );
+        }
+
+        let steps = build_quest_steps(&q.obj_struct, &q.objectives, None);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["count"], 10);
+        assert_eq!(steps[0]["maps"], json!(expected_maps));
+
+        // Verify Maps/Dispatch map set membership via step annotation.
+        for right in &expected_maps {
+            let annotated = build_quest_steps(&q.obj_struct, &q.objectives, Some(right));
+            assert_eq!(annotated[0]["off_map"], false, "expected on-map for {right}");
+        }
+        for wrong in ["Customs", "Lighthouse", "Reserve", "Woods", "Interchange", "Factory", "Labs"] {
+            let annotated = build_quest_steps(&q.obj_struct, &q.objectives, Some(wrong));
+            assert_eq!(annotated[0]["off_map"], true, "expected off-map for {wrong}");
+        }
+
+        // Uncorrected fields remain byte-identical to the raw dataset entry.
+        let raw_q = &raw_meta["quests"][qid];
+        assert_eq!(q.trader.as_deref(), raw_q["trader"].as_str());
+        assert_eq!(q.min_level, raw_q["min_level"].as_i64());
+        assert_eq!(q.experience, raw_q["experience"].as_i64().unwrap());
+        assert_eq!(q.wiki.as_deref(), raw_q["wiki"].as_str());
+        assert_eq!(q.note, None);
+        assert_eq!(serde_json::to_value(&q.rep_rewards).unwrap(), raw_q["rep_rewards"]);
+        assert_eq!(serde_json::to_value(&q.item_rewards).unwrap(), raw_q["item_rewards"]);
+        assert_eq!(serde_json::to_value(&q.craft_unlocks).unwrap(), raw_q["craft_unlocks"]);
+        assert_eq!(serde_json::to_value(&q.required_items).unwrap(), raw_q["required_items"]);
+
+        // (b) The 4 existing overlapping quests resolve identically before vs after.
+        for overlap_id in [
+            "6b23954a94fc85aa490af7d4", // Cheer Up
+            "6b2396a07833ef20140f9f64", // Holiday Beyond the Means
+            "6b23950e626dbe7e720e00a7", // Christmas Dinner (dataset id)
+            "657315e270bb0b8dba00cc48", // Burning Rubber (dataset id)
+        ] {
+            let b = meta_before.resolve_quest(Some(overlap_id), overlap_id).unwrap();
+            let a = meta_after.resolve_quest(Some(overlap_id), overlap_id).unwrap();
+            assert_eq!(a.name, b.name, "name drifted for {overlap_id}");
+            assert_eq!(a.map, b.map, "map drifted for {overlap_id}");
+            assert_eq!(a.maps, b.maps, "maps drifted for {overlap_id}");
+            assert_eq!(a.objectives, b.objectives, "objectives drifted for {overlap_id}");
+            assert_eq!(
+                serde_json::to_string(&a.obj_struct).unwrap(),
+                serde_json::to_string(&b.obj_struct).unwrap(),
+                "obj_struct drifted for {overlap_id}"
+            );
+            assert_eq!(a.trader, b.trader, "trader drifted for {overlap_id}");
+            assert_eq!(a.note, b.note, "note drifted for {overlap_id}");
+        }
+
+        // (c) Deterministic FNV-1a spot-hash over every other quest's resolved (objectives, maps).
+        fn fnv1a_update(mut h: u64, s: &str) -> u64 {
+            for b in s.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h
+        }
+        let mut ids: Vec<&str> = raw_meta["quests"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .filter(|k| *k != qid)
+            .collect();
+        ids.sort_unstable();
+        let mut hash_before = 0xcbf29ce484222325u64;
+        let mut hash_after = 0xcbf29ce484222325u64;
+        for id in &ids {
+            let qb = meta_before.resolve_quest(Some(id), id).unwrap();
+            let qa = meta_after.resolve_quest(Some(id), id).unwrap();
+            hash_before = fnv1a_update(hash_before, id);
+            hash_before = fnv1a_update(hash_before, &serde_json::to_string(&(&qb.objectives, &qb.maps)).unwrap());
+            hash_after = fnv1a_update(hash_after, id);
+            hash_after = fnv1a_update(hash_after, &serde_json::to_string(&(&qa.objectives, &qa.maps)).unwrap());
+        }
+        assert_eq!(hash_after, hash_before, "other quests' objectives/maps drifted");
+        assert!(ids.len() > 500, "expected full dataset join, got {} quests", ids.len());
+    }
 }
