@@ -2496,5 +2496,46 @@
         "note": "Both required before Full Disclosure"
       }
     ]
+  },
+  "quest_corrections": {
+    "64f5deac39e45b527a7c4232": {
+      "objectives": [
+        "Eliminate 10 PMCs with AK-12 with the proprietary suppressor and PS-320 scope on Streets of Tarkov, Shoreline, or Ground Zero"
+      ],
+      "maps": [
+        "Streets of Tarkov",
+        "Shoreline",
+        "Ground Zero"
+      ],
+      "obj_struct": [
+        {
+          "type": "shoot",
+          "items": [],
+          "count": 10,
+          "fir": false,
+          "optional": false,
+          "zones": [],
+          "maps": [
+            "Streets of Tarkov",
+            "Shoreline",
+            "Ground Zero"
+          ],
+          "targets": [
+            "AnyPmc"
+          ],
+          "weapon": "Kalashnikov AK-12 5.45x39 assault rifle",
+          "wearing": [],
+          "not_wearing": [],
+          "time": null,
+          "exit": null,
+          "transit": false,
+          "quest_item": null,
+          "marker": null,
+          "shot": "kill",
+          "body": []
+        }
+      ],
+      "note": "Official wiki (https://escapefromtarkov.fandom.com/wiki/Job_for_a_Patriot), verified 2027-01-01: tarkov.dev pvp-season dataset lists 20 PMCs on Customs/Lighthouse/Reserve (while obj_struct.count is already 10). Corrected to 10 PMCs on Streets of Tarkov, Shoreline, or Ground Zero; rewards, rep, and craft unlock remain dataset-sourced."
+    }
   }
 }
