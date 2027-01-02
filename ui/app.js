@@ -128,6 +128,7 @@ let dispatchClusterFilter = null;
 let bgOpen = true;
 let questArtMap = {};
 let questArtLoaded = false;
+let lastQuestArtSig = "";
 const questDetailCache = new Map();
 const dispatchRowCtx = new Map();
 let openQuestDetailKey = null;
@@ -271,8 +272,21 @@ let mapsList = null;
 let mapsListLoaded = false;
 let mapsListLoading = false;
 let mapsListError = "";
+let mapsListSig = "";
+let mapsListStale = false;
 let mapSelectedId = "woods";
 const mapDataCache = new Map();
+const mapDataSigs = new Map();
+const mapDataStaleIds = new Set();
+let lastDispatchStripSig = null;
+let lastDispatchToolbarSig = null;
+let lastDispatchBriefSig = null;
+let lastDispatchRailSig = null;
+let lastDispatchLogsBannerSig = null;
+let lastHealthChipHtml = null;
+let lastMapsSwitcherSig = null;
+let lastMapsPackSig = null;
+let lastMapsLegendSig = null;
 let mapLoadingId = null;
 let mapError = "";
 let mapTraderFilter = "all";
@@ -1204,6 +1218,39 @@ async function fetchSnapshot(url, opts) {
   return data;
 }
 
+function atomicReplaceHtml(el, html) {
+  if (!el) return;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  const prevScroll = el.scrollTop;
+  el.replaceChildren(tpl.content);
+  if (el.scrollTop !== prevScroll) el.scrollTop = prevScroll;
+}
+
+function resetDispatchRenderSigs() {
+  lastDispatchStripSig = null;
+  lastDispatchToolbarSig = null;
+  lastDispatchBriefSig = null;
+  lastDispatchRailSig = null;
+}
+
+function resetMapsRenderSigs() {
+  lastMapsSwitcherSig = null;
+  lastMapsPackSig = null;
+  lastMapsLegendSig = null;
+}
+
+function markMapsCacheStaleAndRevalidate() {
+  dispatchMapMissingIds.clear();
+  mapsListStale = true;
+  for (const id of mapDataCache.keys()) mapDataStaleIds.add(id);
+  if (activeView === "maps") {
+    ensureMapsLoaded(true, { revalidate: true });
+  } else if (activeView === "dispatch" && selectedMap && selectedMap !== STASH_SLATE) {
+    ensureDispatchMapData(selectedMap, { revalidate: true });
+  }
+}
+
 async function load(url = "/api/snapshot", opts) {
   try {
     S = await fetchSnapshot(url, opts);
@@ -1217,14 +1264,7 @@ async function load(url = "/api/snapshot", opts) {
     }
     showError("");
     render();
-    if (activeView === "maps") {
-      ensureMapsLoaded(true);
-    } else {
-      mapsListLoaded = false;
-      mapDataCache.clear();
-      dispatchMapMissingIds.clear();
-      if (activeView === "dispatch") renderDispatch();
-    }
+    markMapsCacheStaleAndRevalidate();
     syncCapturePolling();
   } catch (err) {
     showError(`Failed to load snapshot: ${err.message}`);
@@ -1586,9 +1626,18 @@ function syncStickyOffsets() {
   const watchH = watchVisible ? Math.round(watch.getBoundingClientRect().height) : 0;
   const stripH = strip && activeView === "dispatch" ? Math.round(strip.getBoundingClientRect().height) : 0;
   const toolbarH = toolbar && activeView === "dispatch" ? Math.round(toolbar.getBoundingClientRect().height) : 0;
-  root.style.setProperty("--topbar-h", `${topH}px`);
-  root.style.setProperty("--watch-h", `${watchH}px`);
-  root.style.setProperty("--dispatch-chrome-h", `${topH + stripH + toolbarH || 126}px`);
+  const nextTop = `${topH}px`;
+  const nextWatch = `${watchH}px`;
+  const nextDispatchChrome = `${topH + stripH + toolbarH || 126}px`;
+  if (root.style.getPropertyValue("--topbar-h") !== nextTop) {
+    root.style.setProperty("--topbar-h", nextTop);
+  }
+  if (root.style.getPropertyValue("--watch-h") !== nextWatch) {
+    root.style.setProperty("--watch-h", nextWatch);
+  }
+  if (root.style.getPropertyValue("--dispatch-chrome-h") !== nextDispatchChrome) {
+    root.style.setProperty("--dispatch-chrome-h", nextDispatchChrome);
+  }
 }
 
 function render() {
@@ -1599,7 +1648,7 @@ function render() {
   renderGlobalWatchFor();
   renderPreRaidStrip();
   renderItemVerdict();
-  renderDispatch();
+  if (activeView === "dispatch") renderDispatch();
   renderTasks();
   renderItems();
   renderTargets();
@@ -1703,7 +1752,11 @@ function renderHealthChip() {
   if (lastEv) {
     parts.push(`<span class="hc-item hc-muted" title="${esc(fmtTs(h.last_event_utc))}">last <span class="num">${esc(lastEv)}</span></span>`);
   }
-  el.innerHTML = `<span class="hc-dot ${dotCls}" aria-hidden="true"></span>${parts.join('<span class="hc-sep" aria-hidden="true">·</span>')}`;
+  const nextChipHtml = `<span class="hc-dot ${dotCls}" aria-hidden="true"></span>${parts.join('<span class="hc-sep" aria-hidden="true">·</span>')}`;
+  if (nextChipHtml !== lastHealthChipHtml) {
+    el.innerHTML = nextChipHtml;
+    lastHealthChipHtml = nextChipHtml;
+  }
 }
 
 function renderGlobalWatchFor() {
@@ -3370,7 +3423,13 @@ function applyLogsSuccess(data) {
   logsPickerErr = "";
   logsPickerMsg = data?.message ? String(data.message) : fmtLogsFoundMessage(data);
   mapsListLoaded = false;
+  mapsListSig = "";
+  mapsListStale = false;
   mapDataCache.clear();
+  mapDataSigs.clear();
+  mapDataStaleIds.clear();
+  resetDispatchRenderSigs();
+  resetMapsRenderSigs();
   showError("");
   render();
   if (activeView === "maps") {
@@ -3576,7 +3635,10 @@ function renderDispatchLogsBanner(maps) {
   const fullEmptyState = !found && !hasParsedLogData() && maps.length === 0;
   if (fullEmptyState) {
     el.className = "logs-banner hidden";
-    el.innerHTML = "";
+    if (lastDispatchLogsBannerSig !== "") {
+      el.innerHTML = "";
+      lastDispatchLogsBannerSig = "";
+    }
     return;
   }
   if (!found) {
@@ -3585,8 +3647,7 @@ function renderDispatchLogsBanner(maps) {
     const enterPathBtn = !logsPathFallbackOpen
       ? `<button type="button" class="logs-link-btn" data-logs-fallback-open ${disabled}>Enter path</button>`
       : "";
-    el.className = "logs-banner";
-    el.innerHTML = `<div class="logs-banner-row">
+    const html = `<div class="logs-banner-row">
       <div class="logs-banner-copy">
         <span class="logs-banner-title">No Escape from Tarkov logs folder found</span>
         <span class="logs-banner-sub">Checked saved setting, ${esc(DEFAULT_LOGS_PATH_HINT)}, and LocalAppData — no log_* folders found.</span>
@@ -3597,17 +3658,31 @@ function renderDispatchLogsBanner(maps) {
       </div>
     </div>
     ${renderLogsFeedbackAndFallback(true)}`;
-    wireLogsPickerEvents(el);
+    el.className = "logs-banner";
+    if (html !== lastDispatchLogsBannerSig) {
+      el.innerHTML = html;
+      lastDispatchLogsBannerSig = html;
+      wireLogsPickerEvents(el);
+    }
     return;
   }
   if (logsPickerMsg || logsPickerErr) {
-    el.className = `logs-banner${logsPickerErr ? "" : " is-ok"}`;
-    el.innerHTML = renderLogsFeedbackAndFallback(true);
-    wireLogsPickerEvents(el);
+    const cls = `logs-banner${logsPickerErr ? "" : " is-ok"}`;
+    const html = renderLogsFeedbackAndFallback(true);
+    const sig = `${cls}|${html}`;
+    el.className = cls;
+    if (sig !== lastDispatchLogsBannerSig) {
+      el.innerHTML = html;
+      lastDispatchLogsBannerSig = sig;
+      wireLogsPickerEvents(el);
+    }
     return;
   }
   el.className = "logs-banner hidden";
-  el.innerHTML = "";
+  if (lastDispatchLogsBannerSig !== "") {
+    el.innerHTML = "";
+    lastDispatchLogsBannerSig = "";
+  }
 }
 
 // ---------- v2.25B: Account Pulse ----------
@@ -3781,55 +3856,67 @@ function dispatchMapKnownEntry(mapName) {
   return list.find((m) => m && m.available !== false && canonicalMapNameClient(m.name || "") === canon) || null;
 }
 
-async function ensureDispatchMapData(mapName) {
+async function ensureDispatchMapData(mapName, opts = {}) {
   if (!mapName || mapName === STASH_SLATE) return;
+  const revalidate = !!opts.revalidate;
   // Guard against 404 console errors for maps with no maps-meta entry (e.g. The Labyrinth, The Lab).
-  if (!mapsListLoaded) {
+  if (!mapsListLoaded || (revalidate && mapsListStale)) {
     if (mapsListLoading) return;
     mapsListLoading = true;
     try {
       const listData = await fetchSnapshot("/api/maps");
-      mapsList = listData;
+      const listSig = JSON.stringify(listData);
+      if (listSig !== mapsListSig) {
+        mapsList = listData;
+        mapsListSig = listSig;
+      }
       mapsListLoaded = true;
+      mapsListStale = false;
     } catch {
-      mapsListLoaded = false;
-      return;
+      if (!mapsListLoaded) {
+        mapsListLoaded = false;
+        return;
+      }
+      mapsListStale = false;
     } finally {
       mapsListLoading = false;
     }
   }
   const known = dispatchMapKnownEntry(mapName);
   const mapId = known?.id ? String(known.id) : slugify(canonicalMapNameClient(mapName));
-  if (!mapId || mapDataCache.has(mapId) || dispatchMapLoadingIds.has(mapId) || dispatchMapMissingIds.has(mapId)) {
-    return;
-  }
+  if (!mapId || dispatchMapLoadingIds.has(mapId)) return;
+  const hasCached = mapDataCache.has(mapId);
+  const isStale = mapDataStaleIds.has(mapId);
+  if (hasCached && !isStale && !revalidate) return;
+  if (!hasCached && dispatchMapMissingIds.has(mapId)) return;
   if (!known) {
     dispatchMapMissingIds.add(mapId);
-    if (activeView === "dispatch" && selectedMap === mapName) {
-      const sy = window.scrollY;
+    if (!hasCached && activeView === "dispatch" && selectedMap === mapName) {
       renderDispatch();
-      if (window.scrollY !== sy) window.scrollTo(0, sy);
     }
     return;
   }
-  dispatchMapLoadingIds.add(mapId);
+  // Keep stale data warm during revalidation so Zones never collapses to empty/loading.
+  if (!hasCached) dispatchMapLoadingIds.add(mapId);
   try {
     const r = await fetch(`/api/map?id=${encodeURIComponent(mapId)}`);
     if (!r.ok) {
-      dispatchMapMissingIds.add(mapId);
+      if (!hasCached) dispatchMapMissingIds.add(mapId);
       return;
     }
     const data = await r.json();
+    const nextSig = JSON.stringify(data);
+    const prevSig = mapDataSigs.get(mapId);
+    mapDataStaleIds.delete(mapId);
     mapDataCache.set(mapId, data);
-    if (activeView === "dispatch" && selectedMap === mapName) {
-      const sy = window.scrollY;
+    mapDataSigs.set(mapId, nextSig);
+    if (nextSig !== prevSig && activeView === "dispatch" && selectedMap === mapName) {
       renderDispatch();
-      if (window.scrollY !== sy) window.scrollTo(0, sy);
     }
   } catch {
-    dispatchMapMissingIds.add(mapId);
+    if (!hasCached) dispatchMapMissingIds.add(mapId);
   } finally {
-    dispatchMapLoadingIds.delete(mapId);
+    if (!hasCached) dispatchMapLoadingIds.delete(mapId);
   }
 }
 
@@ -4127,7 +4214,12 @@ function renderDispatchMapStrip(maps, stashTotal) {
     </span>
     <span class="d-map-pill-bar" aria-hidden="true"><span class="d-map-pill-bar-fill" style="width:${stashTotal ? 28 : 0}%"></span></span>
   </button>`;
-  el.innerHTML = `<div class="d-map-strip-inner">${pills}${stashBtn}</div>`;
+  const html = `<div class="d-map-strip-inner">${pills}${stashBtn}</div>`;
+  if (html !== lastDispatchStripSig) {
+    atomicReplaceHtml(el, html);
+    lastDispatchStripSig = html;
+    wireDispatchStripEvents(el);
+  }
 }
 
 function renderWeightsPopoverHtml() {
@@ -4241,9 +4333,10 @@ function renderDispatchToolbar(mapEntry, split) {
     ${weightsOpen ? renderWeightsPopoverHtml() : ""}
   </div>`;
   const openRunHtml = isStash ? "" : `<button type="button" class="d-open-run-btn" data-setup-run="${esc(mapEntry.map)}" title="Open this map's run in the Maps view — full sweep, leverage-ordered">Open run →</button>`;
-  el.innerHTML = `<div class="d-toolbar-left">
+  const agoText = ago ? ` · last ${ago}` : "";
+  const buildToolbarHtml = (agoSlot) => `<div class="d-toolbar-left">
       <h1 class="d-toolbar-title">${esc(title)}</h1>
-      ${!isStash ? `<span class="d-toolbar-meta num">${count} ${count === 1 ? "quest" : "quests"}${ago ? ` · last ${esc(ago)}` : ""}</span>` : `<span class="d-toolbar-meta">no raid needed</span>`}
+      ${!isStash ? `<span class="d-toolbar-meta num">${count} ${count === 1 ? "quest" : "quests"}<span class="d-toolbar-ago">${esc(agoSlot)}</span></span>` : `<span class="d-toolbar-meta">no raid needed</span>`}
       ${lensSeg ? `<span class="d-toolbar-target">${lensSeg}</span>` : ""}
     </div>
     <div class="d-toolbar-right">
@@ -4251,22 +4344,38 @@ function renderDispatchToolbar(mapEntry, split) {
       ${weightsBtnHtml}
       ${openRunHtml}
     </div>`;
+  // Gate toolbar DOM replacement on everything EXCEPT ticking freshness text.
+  const sig = buildToolbarHtml("");
+  if (sig !== lastDispatchToolbarSig) {
+    atomicReplaceHtml(el, buildToolbarHtml(agoText));
+    lastDispatchToolbarSig = sig;
+    wireDispatchToolbarEvents(el);
+  } else if (!isStash) {
+    const agoEl = el.querySelector(".d-toolbar-ago");
+    if (agoEl && agoEl.textContent !== agoText) {
+      agoEl.textContent = agoText;
+    }
+  }
 }
 
-async function fetchQuestArt(force = false) {
+async function fetchQuestArt(force = false, opts = {}) {
   if (questArtLoaded && !force) return questArtMap;
   try {
     const r = await fetch("/api/quest-art", { cache: "no-store" });
     if (r.ok) {
       const data = await r.json();
-      questArtMap = (data && typeof data.images === "object" && data.images) ? data.images : {};
+      const nextMap = (data && typeof data.images === "object" && data.images) ? data.images : {};
+      const nextSig = JSON.stringify(nextMap);
+      const changed = nextSig !== lastQuestArtSig;
+      questArtMap = nextMap;
+      lastQuestArtSig = nextSig;
       questArtLoaded = true;
-      if (activeView === "dispatch" && S) {
-        const sy = window.scrollY;
-        renderDispatch();
-        if (window.scrollY !== sy) window.scrollTo(0, sy);
+      if (changed && !opts.silent) {
+        if (activeView === "dispatch" && S) {
+          renderDispatch();
+        }
+        if (openQuestDetailKey) renderQuestDetailOverlay();
       }
-      if (openQuestDetailKey) renderQuestDetailOverlay();
     }
   } catch {
     // Disk-first art is optional; rows stay crisp with trader-initials tiles.
@@ -4880,6 +4989,15 @@ function renderDispatchBlockedRail(mapEntry) {
   </section>`;
 }
 
+function syncDispatchPackCheckboxes(railEl) {
+  if (!railEl) return;
+  railEl.querySelectorAll("[data-pack]").forEach((cb) => {
+    const checked = packedItems.has(cb.dataset.pack);
+    if (cb.checked !== checked) cb.checked = checked;
+    cb.closest(".d-pack-row")?.classList.toggle("checked", checked);
+  });
+}
+
 function renderDispatch() {
   const maps = computeMaps();
   const stripEl = $("#dispatch-map-strip");
@@ -4895,16 +5013,17 @@ function renderDispatch() {
   ).length;
 
   if (!maps.length && nonTurnInStashTotal === 0) {
-    stripEl.innerHTML = "";
-    toolbarEl.innerHTML = "";
-    railEl.innerHTML = "";
-    if (!logsFound() && !hasParsedLogData()) {
-      briefEl.innerHTML = renderNoLogsCard({ includeFeedback: true });
-      wireLogsPickerEvents(briefEl);
-      syncStickyOffsets();
-      return;
+    if (lastDispatchStripSig !== "") stripEl.innerHTML = "";
+    if (lastDispatchToolbarSig !== "") toolbarEl.innerHTML = "";
+    if (lastDispatchRailSig !== "") railEl.innerHTML = "";
+    resetDispatchRenderSigs();
+    const emptyHtml = (!logsFound() && !hasParsedLogData())
+      ? renderNoLogsCard({ includeFeedback: true })
+      : `<div class="d-empty">No active quests right now.</div>`;
+    if (briefEl.innerHTML !== emptyHtml) {
+      atomicReplaceHtml(briefEl, emptyHtml);
+      if (!logsFound() && !hasParsedLogData()) wireLogsPickerEvents(briefEl);
     }
-    briefEl.innerHTML = `<div class="d-empty">No active quests right now.</div>`;
     syncStickyOffsets();
     return;
   }
@@ -4915,14 +5034,19 @@ function renderDispatch() {
 
   renderDispatchMapStrip(maps, nonTurnInStashTotal);
 
+  let nextBriefHtml = "";
+  let nextRailHtml = "";
+  let nextRailSig = "";
+
   if (selectedMap === STASH_SLATE) {
     renderDispatchToolbar(null, null);
-    briefEl.innerHTML = renderStashBrief();
-    railEl.innerHTML = `<section class="d-rail-sec"><div class="d-rail-head"><span>Stash / Menu</span></div><div class="d-rail-empty">No raid gear required for stash actions.</div></section>`;
+    nextBriefHtml = renderStashBrief();
+    nextRailHtml = `<section class="d-rail-sec"><div class="d-rail-head"><span>Stash / Menu</span></div><div class="d-rail-empty">No raid gear required for stash actions.</div></section>`;
+    nextRailSig = `stash|${nextRailHtml}`;
   } else {
     const cur = maps.find((m) => m.map === selectedMap) || maps[0];
     const mapData = dispatchMapDataForName(cur.map);
-    ensureDispatchMapData(cur.map);
+    if (activeView === "dispatch") ensureDispatchMapData(cur.map);
     const split = sweepSplit(cur);
     renderDispatchToolbar(cur, split);
 
@@ -4961,13 +5085,43 @@ function renderDispatch() {
         </section>`
       : "";
 
-    briefEl.innerHTML = `${listHtml}${rideBandHtml}`;
+    nextBriefHtml = `${listHtml}${rideBandHtml}`;
 
     const prepHtml = renderPrepStrip(cur);
-    railEl.innerHTML = `${renderDispatchBreakdown(split)}${prepHtml ? `<div class="d-rail-prep">${prepHtml}</div>` : ""}${renderDispatchClusters(cur, mapData, split)}${renderDispatchPackRail(cur, split)}${renderDispatchBlockedRail(cur)}${renderUnidentifiedSection("dispatch")}`;
+    const breakdownHtml = renderDispatchBreakdown(split);
+    const clustersHtml = renderDispatchClusters(cur, mapData, split);
+    const packRailHtml = renderDispatchPackRail(cur, split);
+    const blockedRailHtml = renderDispatchBlockedRail(cur);
+    const unidRailHtml = renderUnidentifiedSection("dispatch");
+    nextRailHtml = `${breakdownHtml}${prepHtml ? `<div class="d-rail-prep">${prepHtml}</div>` : ""}${clustersHtml}${packRailHtml}${blockedRailHtml}${unidRailHtml}`;
+    // Exclude volatile checkbox state from the structural signature so checking
+    // a pack row or polling unchanged data never triggers a full rail rebuild.
+    const packSigHtml = packRailHtml.replace(/ checked(?=[\s">])/g, "");
+    nextRailSig = `${cur.map}|${lens}|${breakdownHtml}|${prepHtml}|${clustersHtml}|${packSigHtml}|${blockedRailHtml}|${unidRailHtml}`;
   }
 
-  wireDispatchEvents();
+  const prevWinScroll = window.scrollY;
+  let domChanged = false;
+
+  if (nextBriefHtml !== lastDispatchBriefSig) {
+    atomicReplaceHtml(briefEl, nextBriefHtml);
+    lastDispatchBriefSig = nextBriefHtml;
+    wireDispatchBriefEvents(briefEl);
+    domChanged = true;
+  }
+
+  if (nextRailSig !== lastDispatchRailSig) {
+    atomicReplaceHtml(railEl, nextRailHtml);
+    lastDispatchRailSig = nextRailSig;
+    wireDispatchRailEvents(railEl);
+    domChanged = true;
+  } else {
+    syncDispatchPackCheckboxes(railEl);
+  }
+
+  if (domChanged && window.scrollY !== prevWinScroll) {
+    window.scrollTo(0, prevWinScroll);
+  }
   syncStickyOffsets();
 }
 
@@ -5691,14 +5845,18 @@ function renderRaidBrief(mapEntry) {
   return `${headHtml}${prepHtml}${listHtml}${rideBandHtml}${bgHtml}${renderUnidentifiedSection("dispatch")}`;
 }
 
-function wireDispatchEvents() {
-  const preserveScroll = (fn) => {
-    const sy = window.scrollY;
-    fn();
-    if (window.scrollY !== sy) window.scrollTo(0, sy);
-  };
+function preserveDispatchScroll(fn) {
+  const sy = window.scrollY;
+  const railEl = $("#dispatch-rail-col");
+  const rsy = railEl ? railEl.scrollTop : 0;
+  fn();
+  if (railEl && railEl.scrollTop !== rsy) railEl.scrollTop = rsy;
+  if (window.scrollY !== sy) window.scrollTo(0, sy);
+}
 
-  document.querySelectorAll("#dispatch-map-strip [data-map]").forEach((el) => {
+function wireDispatchStripEvents(stripEl) {
+  if (!stripEl) return;
+  stripEl.querySelectorAll("[data-map]").forEach((el) => {
     el.addEventListener("click", () => {
       selectedMap = el.dataset.map;
       dispatchClusterFilter = null;
@@ -5707,27 +5865,30 @@ function wireDispatchEvents() {
       renderDispatch();
     });
   });
+}
 
-  document.querySelectorAll("#dispatch-toolbar [data-dispatch-lens]").forEach((btn) => {
+function wireDispatchToolbarEvents(toolbarEl) {
+  if (!toolbarEl) return;
+  toolbarEl.querySelectorAll("[data-dispatch-lens]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.dispatchLens;
       if (!next || next === dispatchLens) return;
       dispatchLens = next;
       dispatchClusterFilter = null;
-      preserveScroll(() => renderDispatch());
+      preserveDispatchScroll(() => renderDispatch());
     });
   });
 
-  const weightsBtn = $("#weights-toggle");
+  const weightsBtn = toolbarEl.querySelector("#weights-toggle");
   if (weightsBtn) {
     weightsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       weightsOpen = !weightsOpen;
-      preserveScroll(() => renderDispatch());
+      preserveDispatchScroll(() => renderDispatch());
     });
   }
 
-  document.querySelectorAll("#weights-popover [data-rep-trader]").forEach((btn) => {
+  toolbarEl.querySelectorAll("#weights-popover [data-rep-trader]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const trader = btn.dataset.repTrader;
@@ -5740,20 +5901,23 @@ function wireDispatchEvents() {
     });
   });
 
-  document.querySelectorAll("#weights-popover [data-rep-reset]").forEach((btn) => {
+  toolbarEl.querySelectorAll("#weights-popover [data-rep-reset]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       patchNeedRep(btn.dataset.repReset, null);
     });
   });
 
-  document.querySelectorAll("#dispatch-toolbar [data-setup-run]").forEach((btn) => {
+  toolbarEl.querySelectorAll("[data-setup-run]").forEach((btn) => {
     btn.addEventListener("click", () => {
       setupRun(btn.dataset.setupRun);
     });
   });
+}
 
-  document.querySelectorAll("#raid-brief [data-d-open]").forEach((hit) => {
+function wireDispatchBriefEvents(briefEl) {
+  if (!briefEl) return;
+  briefEl.querySelectorAll("[data-d-open]").forEach((hit) => {
     const open = (e) => {
       if (e.target.closest("a")) return;
       const key = hit.dataset.dOpen;
@@ -5767,8 +5931,12 @@ function wireDispatchEvents() {
       }
     });
   });
+  wireUnidentifiedEvents(briefEl);
+}
 
-  document.querySelectorAll("#dispatch-rail-col [data-d-cluster]").forEach((btn) => {
+function wireDispatchRailEvents(railEl) {
+  if (!railEl) return;
+  railEl.querySelectorAll("[data-d-cluster]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const cid = btn.dataset.dCluster;
       dispatchLens = "zone";
@@ -5779,7 +5947,7 @@ function wireDispatchEvents() {
     });
   });
 
-  document.querySelectorAll("#dispatch-rail-col [data-pack]").forEach((cb) => {
+  railEl.querySelectorAll("[data-pack]").forEach((cb) => {
     cb.addEventListener("change", () => {
       const id = cb.dataset.pack;
       if (cb.checked) packedItems.add(id);
@@ -5788,23 +5956,29 @@ function wireDispatchEvents() {
     });
   });
 
-  document.querySelectorAll("#dispatch-rail-col [data-pack-more]").forEach((btn) => {
+  railEl.querySelectorAll("[data-pack-more]").forEach((btn) => {
     btn.addEventListener("click", () => {
       expandedPackKinds.add(btn.dataset.packMore);
-      preserveScroll(() => renderDispatch());
+      preserveDispatchScroll(() => renderDispatch());
     });
   });
 
-  const bgBtn = $("#bg-toggle");
+  const bgBtn = railEl.querySelector("#bg-toggle");
   if (bgBtn) {
     bgBtn.addEventListener("click", () => {
       bgOpen = !bgOpen;
-      preserveScroll(() => renderDispatch());
+      preserveDispatchScroll(() => renderDispatch());
     });
   }
 
-  wireUnidentifiedEvents($("#dispatch-rail-col"));
-  wireUnidentifiedEvents($("#raid-brief"));
+  wireUnidentifiedEvents(railEl);
+}
+
+function wireDispatchEvents() {
+  wireDispatchStripEvents($("#dispatch-map-strip"));
+  wireDispatchToolbarEvents($("#dispatch-toolbar"));
+  wireDispatchBriefEvents($("#raid-brief"));
+  wireDispatchRailEvents($("#dispatch-rail-col"));
 }
 
 // ---------- Tasks view (v2.20A: dense trader/state ledger) ----------
@@ -7181,7 +7355,12 @@ function renderSettings() {
 // ---------- Maps view (lazy-loaded, zero cost when inactive) ----------
 function invalidateMapsCache() {
   mapsListLoaded = false;
+  mapsListSig = "";
+  mapsListStale = false;
   mapDataCache.clear();
+  mapDataSigs.clear();
+  mapDataStaleIds.clear();
+  resetMapsRenderSigs();
   if (activeView === "maps") {
     ensureMapsLoaded(true);
   }
@@ -7951,17 +8130,23 @@ function wireMapViewportOnce() {
   }
 }
 
-async function ensureMapsLoaded(force = false) {
+async function ensureMapsLoaded(force = false, opts = {}) {
+  const revalidate = !!opts.revalidate;
   wireMapViewportOnce();
   if (!mapsListLoaded || force) {
     if (mapsListLoading) return;
     mapsListLoading = true;
     mapsListError = "";
-    renderMaps();
+    const hadList = mapsListLoaded;
+    if (!(revalidate && hadList)) renderMaps();
     try {
       const data = await fetchSnapshot("/api/maps");
+      const nextListSig = JSON.stringify(data);
+      const listChanged = nextListSig !== mapsListSig;
       mapsList = data;
+      mapsListSig = nextListSig;
       mapsListLoaded = true;
+      mapsListStale = false;
       const list = Array.isArray(data?.maps) ? data.maps : [];
       // v2.20B: resolve a pending Dispatch deep link first.
       if (pendingMapName) {
@@ -7982,8 +8167,9 @@ async function ensureMapsLoaded(force = false) {
       if (!wantedExists) {
         mapSelectedId = data?.default_map || list.find((m) => m.available !== false)?.id || "woods";
       }
+      if (revalidate && hadList && listChanged) renderMaps();
     } catch (err) {
-      mapsListError = `Failed to load maps list: ${err.message}`;
+      if (!hadList) mapsListError = `Failed to load maps list: ${err.message}`;
     } finally {
       mapsListLoading = false;
     }
@@ -7992,12 +8178,15 @@ async function ensureMapsLoaded(force = false) {
     renderMaps();
     return;
   }
-  await ensureMapDataLoaded(mapSelectedId, force);
+  await ensureMapDataLoaded(mapSelectedId, force, opts);
 }
 
-async function ensureMapDataLoaded(mapId, force = false) {
+async function ensureMapDataLoaded(mapId, force = false, opts = {}) {
   if (!mapId) return;
-  if (!force && mapDataCache.has(mapId)) {
+  const revalidate = !!opts.revalidate;
+  const hasCached = mapDataCache.has(mapId);
+  const isStale = mapDataStaleIds.has(mapId);
+  if (!force && hasCached && !isStale) {
     mapError = "";
     renderMaps();
     return;
@@ -8005,26 +8194,37 @@ async function ensureMapDataLoaded(mapId, force = false) {
   if (mapLoadingId === mapId) return;
   mapLoadingId = mapId;
   mapError = "";
-  renderMaps();
+  const silentRevalidate = revalidate && hasCached;
+  if (!silentRevalidate) renderMaps();
+  let changed = true;
   try {
     const data = await fetchSnapshot(`/api/map?id=${encodeURIComponent(mapId)}`);
+    const nextSig = JSON.stringify(data);
+    changed = nextSig !== mapDataSigs.get(mapId);
     mapDataCache.set(mapId, data);
-    // Reset trader filter if the previously chosen trader doesn't appear on this map.
-    const traders = Array.isArray(data?.traders) ? data.traders : [];
-    if (mapTraderFilter !== "all" && !traders.includes(mapTraderFilter)) {
-      mapTraderFilter = "all";
+    mapDataSigs.set(mapId, nextSig);
+    mapDataStaleIds.delete(mapId);
+    if (changed) {
+      // Reset trader filter if the previously chosen trader doesn't appear on this map.
+      const traders = Array.isArray(data?.traders) ? data.traders : [];
+      if (mapTraderFilter !== "all" && !traders.includes(mapTraderFilter)) {
+        mapTraderFilter = "all";
+      }
+      if (!silentRevalidate) {
+        mapSelectedPinKey = null;
+        mapSelectedZoneIdx = 0;
+        mapSelectedExtractId = null;
+        mapSelectedTransitId = null;
+        mapOpenCluster = null;
+        mapViewState.fitted = false;
+      }
     }
-    mapSelectedPinKey = null;
-    mapSelectedZoneIdx = 0;
-    mapSelectedExtractId = null;
-    mapSelectedTransitId = null;
-    mapOpenCluster = null;
-    mapViewState.fitted = false;
   } catch (err) {
-    mapError = `Failed to load map "${mapId}": ${err.message}`;
+    if (!silentRevalidate) mapError = `Failed to load map "${mapId}": ${err.message}`;
+    changed = !silentRevalidate;
   } finally {
     mapLoadingId = null;
-    renderMaps();
+    if (!silentRevalidate || changed) renderMaps();
   }
 }
 
@@ -8152,7 +8352,10 @@ function renderMapsSwitcher() {
     const name = String(m.name || m.id);
     return `<span class="map-pill is-unavailable" title="${esc(name)} — coming soon"><span class="map-pill-name">${esc(shortMapName(name))}</span><span class="map-soon-tag">Soon</span></span>`;
   }).join("");
-  el.innerHTML = pillHtml + soonHtml;
+  const switcherHtml = pillHtml + soonHtml;
+  if (switcherHtml === lastMapsSwitcherSig) return;
+  atomicReplaceHtml(el, switcherHtml);
+  lastMapsSwitcherSig = switcherHtml;
 
   el.querySelectorAll("[data-select-map]").forEach((btn) => {
     btn.addEventListener("click", () => selectMap(btn.dataset.selectMap));
@@ -8199,20 +8402,26 @@ function renderMapsPack() {
   const name = String(data?.map?.name || "");
   const entry = name ? computeMaps().find((m) => m.map === name) : null;
   if (!entry || !entry.runnable.length) {
-    el.innerHTML = "";
+    if (lastMapsPackSig !== "") {
+      el.innerHTML = "";
+      lastMapsPackSig = "";
+    }
     return;
   }
   // v2.29: BRING derives from the run — one scope, always.
   const plan = mapRunPlan(name);
-  if (!mapsBringOpen) {
-    el.innerHTML = renderMapsPackSummary(entry, plan);
-  } else {
-    el.innerHTML = renderPackStrip(entry, {
-      variant: "maps",
-      quests: plan.split.bringQuests,
-      obtainQuests: plan.split.runQuests,
-      scopeLabel: `Full sweep · ${plan.split.runQuests.length} ${plan.split.runQuests.length === 1 ? "quest" : "quests"}${plan.split.skipped.length ? ` · ${plan.split.skipped.length} skipped` : ""}`,
-    });
+  const packHtml = !mapsBringOpen
+    ? renderMapsPackSummary(entry, plan)
+    : renderPackStrip(entry, {
+        variant: "maps",
+        quests: plan.split.bringQuests,
+        obtainQuests: plan.split.runQuests,
+        scopeLabel: `Full sweep · ${plan.split.runQuests.length} ${plan.split.runQuests.length === 1 ? "quest" : "quests"}${plan.split.skipped.length ? ` · ${plan.split.skipped.length} skipped` : ""}`,
+      });
+  if (packHtml === lastMapsPackSig) return;
+  atomicReplaceHtml(el, packHtml);
+  lastMapsPackSig = packHtml;
+  if (mapsBringOpen) {
     el.querySelectorAll("[data-map-pack-key]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const label = btn.dataset.mapPackKey;
@@ -8814,7 +9023,11 @@ function renderMapsLegend(data) {
   const el = $("#maps-legend-panel");
   if (!el) return;
   if (!data) {
-    el.innerHTML = `<div class="legend-empty">${mapError ? esc(mapError) : "Loading legend…"}</div>`;
+    const emptyHtml = `<div class="legend-empty">${mapError ? esc(mapError) : "Loading legend…"}</div>`;
+    if (lastMapsLegendSig !== emptyHtml) {
+      el.innerHTML = emptyHtml;
+      lastMapsLegendSig = emptyHtml;
+    }
     return;
   }
 
@@ -9205,7 +9418,8 @@ function renderMapsLegend(data) {
     : "";
 
   const runCount = split ? split.runQuests.length : 0;
-  el.innerHTML = `<section class="legend-section">
+  const metaFootText = metaParts.join(" · ");
+  const buildLegendHtml = (footText) => `<section class="legend-section">
       <div class="legend-head">
         <span>Run · <span class="num">${runCount}</span> ${runCount === 1 ? "quest" : "quests"}${skippedList.length ? ` · <span class="num">${skippedList.length}</span> skipped` : ""}</span>
         <span class="num">${mapShowQuests ? questGroups.length : 0}</span>
@@ -9228,7 +9442,20 @@ function renderMapsLegend(data) {
     ${rideSection}
     ${extractsSection}
     ${transitsSection}
-    ${metaParts.length ? `<div class="legend-meta-foot">${esc(metaParts.join(" · "))}</div>` : ""}`;
+    ${metaParts.length ? `<div class="legend-meta-foot">${esc(footText)}</div>` : ""}`;
+  // Gate legend DOM replacement on content, excluding ticking "fetched Xm ago" text.
+  const legendSig = buildLegendHtml("");
+  if (legendSig === lastMapsLegendSig) {
+    if (metaParts.length) {
+      const footEl = el.querySelector(".legend-meta-foot");
+      if (footEl && footEl.textContent !== metaFootText) {
+        footEl.textContent = metaFootText;
+      }
+    }
+    return;
+  }
+  atomicReplaceHtml(el, buildLegendHtml(metaFootText));
+  lastMapsLegendSig = legendSig;
 
   el.querySelectorAll(".legend-target-row").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -9593,7 +9820,7 @@ $("#refresh").addEventListener("click", async () => {
   try {
     S = await fetchSnapshot("/api/refresh", { method: "POST" });
     questDetailCache.clear();
-    await fetchQuestArt(true);
+    await fetchQuestArt(true, { silent: true });
     if (S?.capture && typeof S.capture === "object") {
       captureStatus = S.capture;
     }
@@ -9603,14 +9830,7 @@ $("#refresh").addEventListener("click", async () => {
     }
     showError("");
     render();
-    if (activeView === "maps") {
-      ensureMapsLoaded(true);
-    } else {
-      mapsListLoaded = false;
-      mapDataCache.clear();
-      dispatchMapMissingIds.clear();
-      if (activeView === "dispatch") renderDispatch();
-    }
+    markMapsCacheStaleAndRevalidate();
     syncCapturePolling();
   } catch (err) {
     showError(`Refresh failed: ${err.message}`);
