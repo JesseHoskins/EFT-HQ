@@ -206,6 +206,10 @@ pub struct ObjStruct {
     pub shot: Option<String>,
     #[serde(default)]
     pub body: Vec<String>,
+    /// Shared non-root category name from the items dataset when `items`
+    /// enumerates more than 8 alternatives (built by fetch_meta.py).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_category: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Default)]

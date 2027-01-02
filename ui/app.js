@@ -3850,6 +3850,58 @@ function stepsForQuestOnMap(q, mapName, mapData) {
   });
 }
 
+const MEGA_ITEM_LIST_THRESHOLD = 8;
+
+function megaItemSummaryText(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  const count = Number(obj.count) > 0 ? Number(obj.count) : 1;
+  const verb = obj.type === "giveItem" ? "Hand over" : (obj.type === "findItem" ? "Find" : "");
+  const cat = typeof obj.item_category === "string" ? obj.item_category.trim() : "";
+  const n = Array.isArray(obj.items) ? obj.items.length : 0;
+  const body = cat ? `${count}× any ${cat}` : `${count}× any of ${n} items`;
+  const fir = obj.fir ? " (FiR)" : "";
+  return `${verb ? `${verb} ` : ""}${body}${fir}`;
+}
+
+function isMegaItemObj(obj) {
+  return !!obj && (obj.type === "findItem" || obj.type === "giveItem")
+    && Array.isArray(obj.items) && obj.items.length > MEGA_ITEM_LIST_THRESHOLD;
+}
+
+function renderMegaItemGroupHtml(obj, labelText) {
+  const items = Array.isArray(obj?.items) ? obj.items : [];
+  const heading = labelText || megaItemSummaryText(obj);
+  const cat = typeof obj?.item_category === "string" ? obj.item_category.trim() : "";
+  return `<div class="mega-item-group">
+    <div class="mega-item-head">
+      <span class="mega-item-title">${esc(heading)}</span>
+      <span class="mega-item-count num">${items.length} ${cat ? "eligible" : "items"}</span>
+    </div>
+    <div class="mega-item-list">${items.map((nm) => `<span class="mega-item-chip">${esc(nm)}</span>`).join("")}</div>
+  </div>`;
+}
+
+function renderObjectiveDetailItemsHtml(q, fallbackObjs) {
+  const objs = Array.isArray(fallbackObjs) ? fallbackObjs : [];
+  const structs = Array.isArray(q?.obj_struct) ? q.obj_struct : [];
+  if (!objs.length && !structs.length) {
+    return `<div class="empty-msg" style="padding:4px 0">No objective details listed.</div>`;
+  }
+  const count = Math.max(objs.length, structs.length);
+  const items = [];
+  for (let i = 0; i < count; i++) {
+    const st = structs[i];
+    if (isMegaItemObj(st)) {
+      items.push(`<li class="is-mega-group">${renderMegaItemGroupHtml(st, megaItemSummaryText(st))}${st.optional ? ` <span class="d-row-obj-opt">(opt)</span>` : ""}</li>`);
+    } else if (objs[i]) {
+      items.push(`<li>${esc(objs[i])}</li>`);
+    }
+  }
+  return items.length
+    ? `<ul class="hl-objs">${items.join("")}</ul>`
+    : `<div class="empty-msg" style="padding:4px 0">No objective details listed.</div>`;
+}
+
 function collapsedObjectivesForQuest(q) {
   if (Array.isArray(q?.collapsed_objectives) && q.collapsed_objectives.length) {
     return q.collapsed_objectives;
@@ -4254,8 +4306,17 @@ function renderDispatchQuestRow(q, opts = {}) {
   let detailHtml = "";
   if (isExp) {
     const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
+    const structs = Array.isArray(q.obj_struct) ? q.obj_struct : [];
     const stepsHtml = steps.length
-      ? `<ul class="d-steps">${steps.map((s) => `<li class="${s.off_map ? "is-off-map" : ""}">${s.off_map && s.map_tag ? `<span class="d-step-map-tag">${esc(s.map_tag)}</span> ` : ""}${esc(s.text || "")}${s.optional ? ` <span class="d-row-obj-opt">(opt)</span>` : ""}</li>`).join("")}</ul>`
+      ? `<ul class="d-steps">${steps.map((s) => {
+          const stObj = Number.isInteger(s.index) ? structs[s.index] : null;
+          const offPrefix = s.off_map && s.map_tag ? `<span class="d-step-map-tag">${esc(s.map_tag)}</span> ` : "";
+          const optSuffix = s.optional ? ` <span class="d-row-obj-opt">(opt)</span>` : "";
+          if (isMegaItemObj(stObj)) {
+            return `<li class="is-mega-group${s.off_map ? " is-off-map" : ""}">${offPrefix}${renderMegaItemGroupHtml(stObj, s.text || megaItemSummaryText(stObj))}${optSuffix}</li>`;
+          }
+          return `<li class="${s.off_map ? "is-off-map" : ""}">${offPrefix}${esc(s.text || "")}${optSuffix}</li>`;
+        }).join("")}</ul>`
       : "";
     const packDetailHtml = pack.length
       ? `<div class="d-detail-pack"><span class="d-detail-label">Pack</span>${pack.map((p) => {
@@ -4869,7 +4930,7 @@ function oppDetailHtml(q) {
   const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
   return `<div class="opp-detail">
         ${whyText ? `<div class="hl-why">${esc(whyText)}</div>` : ""}
-        ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="empty-msg" style="padding:4px 0">No objective details listed.</div>`}
+        ${renderObjectiveDetailItemsHtml(q, objs)}
         ${renderQuestBringLine(q)}
         ${keys.length || markers.length || firs.length ? `<div class="hl-prep">
           ${keys.length ? `<span class="prep-alert">Key needed: ${keys.map(esc).join(", ")}</span>` : ""}
@@ -5439,7 +5500,7 @@ function renderTaskLedgerRow(q) {
       : "";
     detailHtml = `<div class="ledger-detail">
       ${q.why ? `<div class="task-why">${esc(q.why)}</div>` : ""}
-      ${objs.length ? `<ul class="hl-objs">${objs.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : `<div class="empty-msg" style="padding:2px 0">No objective details listed.</div>`}
+      ${renderObjectiveDetailItemsHtml(q, objs)}
       ${q.state !== "completed" ? renderQuestBringLine(q) : ""}
       ${q.note ? `<div class="task-note">${esc(q.note)}</div>` : ""}
       <div class="ledger-detail-controls">

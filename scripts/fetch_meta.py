@@ -166,6 +166,56 @@ def main():
             return None
         return items_en.get(it.get("name"), it.get("normalizedName") or iid)
 
+    # Category ancestry helpers (used for both shared item-category labels
+    # on large alternative-item objectives and item_market pricing below).
+    cat_norm = {cid: (c.get("normalizedName") or "") for cid, c in item_categories.items()}
+    cat_ancestors = {}
+    cat_depth = {}
+    for cid in item_categories:
+        seen_c = set()
+        cur = cid
+        d = 0
+        while cur and cur not in seen_c:
+            seen_c.add(cur)
+            d += 1
+            cobj = item_categories.get(cur)
+            cur = cobj.get("parent") if isinstance(cobj, dict) else None
+        cat_ancestors[cid] = seen_c
+        cat_depth[cid] = d
+
+    def cat_display_name(cid):
+        cobj = item_categories.get(cid)
+        if not isinstance(cobj, dict):
+            return None
+        return items_en.get(cobj.get("name"), cobj.get("normalizedName") or cid)
+
+    GENERIC_ROOT_CATS = {"item", "compound-item", "stackable-item"}
+
+    def shared_item_category(item_ids):
+        """Return the deepest shared non-root category name from the items
+        dataset for `item_ids`, or None if no shared category exists."""
+        if not item_ids:
+            return None
+        common = None
+        for iid in item_ids:
+            it = items.get(iid)
+            if not it:
+                return None
+            all_c = set()
+            for cid in (it.get("categories") or []):
+                all_c.update(cat_ancestors.get(cid, {cid}))
+            if common is None:
+                common = all_c
+            else:
+                common &= all_c
+            if not common:
+                return None
+        candidates = [c for c in common if cat_norm.get(c, "") not in GENERIC_ROOT_CATS]
+        if not candidates:
+            return None
+        best = max(candidates, key=lambda c: (cat_depth.get(c, 0), cat_norm.get(c, "")))
+        return cat_display_name(best)
+
     def trader_name(tid):
         t = traders.get(tid)
         return traders_en.get(t.get("name"), t.get("normalizedName")) if t else None
@@ -338,7 +388,7 @@ def main():
                 exit_status = [str(x) for x in (o.get("exitStatus") or [])]
                 t_from = o.get("timeFromHour") or 0
                 t_until = o.get("timeUntilHour") or 0
-                obj_struct.append({
+                obj_entry = {
                     "type": otype,
                     "items": names,
                     "count": cnt,
@@ -357,7 +407,13 @@ def main():
                     "marker": item_name(marker_id) if isinstance(marker_id, str) and marker_id else None,
                     "shot": o.get("shotType") if isinstance(o.get("shotType"), str) and o.get("shotType") else None,
                     "body": [str(b).rsplit("/", 1)[-1] for b in (o.get("bodyParts") or []) if b],
-                })
+                }
+                if len(names) > 8:
+                    resolved_ids = [x for x in its if item_name(x)]
+                    shared_cat = shared_item_category(resolved_ids)
+                    if shared_cat:
+                        obj_entry["item_category"] = shared_cat
+                obj_struct.append(obj_entry)
         # v2.27: emit the deduped quest-item entries (first-seen order).
         for _qid in qi_order:
             quest_items.append(qi_best[_qid][1])

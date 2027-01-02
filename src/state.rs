@@ -2702,10 +2702,17 @@ pub fn build_quest_steps(
         .iter()
         .enumerate()
         .map(|(i, o)| {
-            let text = objective_texts
-                .get(i)
-                .map(|s| s.trim())
-                .unwrap_or("");
+            let text = if (o.otype == "findItem" || o.otype == "giveItem")
+                && o.items.len() > MEGA_ITEM_LIST_THRESHOLD
+            {
+                format_item_list_summary(o)
+            } else {
+                objective_texts
+                    .get(i)
+                    .map(|s| s.trim())
+                    .unwrap_or("")
+                    .to_string()
+            };
             let maps = canonical_unique_maps(&o.maps);
             json!({
                 "index": i,
@@ -2723,6 +2730,34 @@ pub fn build_quest_steps(
         Some(am) if !am.trim().is_empty() => annotate_steps_for_map(&raw, am),
         _ => raw,
     }
+}
+
+/// Objectives enumerating more than this many alternative items collapse in
+/// digests and collapsed objective lines to a shared category summary (or an
+/// item-count fallback when no shared category is known).
+const MEGA_ITEM_LIST_THRESHOLD: usize = 8;
+
+fn format_item_list_summary(o: &ObjStruct) -> String {
+    let count = o.count.max(1);
+    let verb = if o.otype == "giveItem" {
+        "Hand over"
+    } else {
+        "Find"
+    };
+    let mut text = if let Some(cat) = o
+        .item_category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        format!("{} {}× any {}", verb, count, cat)
+    } else {
+        format!("{} {}× any of {} items", verb, count, o.items.len())
+    };
+    if o.fir {
+        text.push_str(" (FiR)");
+    }
+    text
 }
 
 struct CollapsedPart {
@@ -2789,12 +2824,29 @@ fn build_collapsed_parts(objs: &[ObjStruct], objective_texts: &[String]) -> Vec<
                 {
                     continue;
                 }
-                let mut text = format!("{}× {}", o.count.max(1), o.items.join(" + "));
-                if o.fir {
-                    text.push_str(" (FIR)");
-                }
+                let is_mega = o.items.len() > MEGA_ITEM_LIST_THRESHOLD;
+                let text = if is_mega {
+                    format_item_list_summary(o)
+                } else {
+                    let mut t = format!("{}× {}", o.count.max(1), o.items.join(" + "));
+                    if o.fir {
+                        t.push_str(" (FIR)");
+                    }
+                    t
+                };
+                let stem = if is_mega {
+                    format!(
+                        "item-cat:{}:{}:{}:{}",
+                        o.otype,
+                        o.item_category.as_deref().unwrap_or(""),
+                        o.items.len(),
+                        o.fir
+                    )
+                } else {
+                    format!("item:{}", o.items.join("|"))
+                };
                 push_part(
-                    format!("item:{}", o.items.join("|")),
+                    stem,
                     if o.otype == "giveItem" { "hand_over" } else { "find" },
                     text,
                     o.optional,
@@ -10959,5 +11011,86 @@ mod tests {
         }
         assert_eq!(hash_after, hash_before, "other quests' objectives/maps drifted");
         assert!(ids.len() > 500, "expected full dataset join, got {} quests", ids.len());
+    }
+
+    #[test]
+    fn mega_item_list_collapses_above_threshold_and_preserves_small_lists() {
+        let small = ObjStruct {
+            otype: "giveItem".into(),
+            items: (1..=8).map(|i| format!("Item {i}")).collect(),
+            count: 2,
+            fir: true,
+            item_category: Some("Ignored Category".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_quest_digest(&[small.clone()], &[]),
+            "2× Item 1 + Item 2 + Item 3 + Item 4 + Item 5 + Item 6 + Item 7 + Item 8 (FIR)"
+        );
+        let small_steps = build_quest_steps(&[small], &["Hand over 8 items".into()], None);
+        assert_eq!(small_steps[0]["text"], "Hand over 8 items");
+
+        let large_cat = ObjStruct {
+            otype: "giveItem".into(),
+            items: (1..=12).map(|i| format!("Balaclava {i}")).collect(),
+            count: 15,
+            fir: true,
+            item_category: Some("Face Cover".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_quest_digest(&[large_cat.clone()], &[]),
+            "Hand over 15× any Face Cover (FiR)"
+        );
+        let cat_steps = build_quest_steps(&[large_cat], &["truncated…".into()], None);
+        assert_eq!(cat_steps[0]["text"], "Hand over 15× any Face Cover (FiR)");
+
+        let large_nocat = ObjStruct {
+            otype: "findItem".into(),
+            items: (1..=9).map(|i| format!("Grenade {i}")).collect(),
+            count: 10,
+            fir: false,
+            item_category: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            build_quest_digest(&[large_nocat], &[]),
+            "Find 10× any of 9 items"
+        );
+    }
+
+    #[test]
+    fn scavenger_digest_and_full_item_lists_real_data() {
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+        if !data_dir.join("tarkov-meta.json").exists() {
+            return;
+        }
+        let meta = Meta::load(&data_dir);
+        let q = meta
+            .resolve_quest(Some("5c112d7e86f7740d6f647486"), "5c112d7e86f7740d6f647486")
+            .expect("Scavenger present in tarkov-meta.json");
+        assert_eq!(q.obj_struct.len(), 5);
+        let expected_counts = [110, 88, 28, 43, 49];
+        for (i, &n) in expected_counts.iter().enumerate() {
+            assert_eq!(q.obj_struct[i].items.len(), n, "Scavenger obj[{i}] item count");
+            assert_eq!(q.obj_struct[i].count, 15);
+            assert!(q.obj_struct[i].fir);
+            assert!(
+                q.obj_struct[i].item_category.is_some(),
+                "Scavenger obj[{i}] should carry shared item_category"
+            );
+        }
+        let collapsed = build_collapsed_objectives(&q.obj_struct, &q.objectives);
+        assert_eq!(collapsed.len(), 5);
+        for c in &collapsed {
+            let t = c["text"].as_str().unwrap();
+            assert!(t.starts_with("Hand over 15× any "), "unexpected collapsed line: {t}");
+            assert!(t.ends_with(" (FiR)"), "FiR marker missing: {t}");
+            assert!(t.len() < 60, "collapsed line too long: {t}");
+        }
+        let digest = build_quest_digest(&q.obj_struct, &q.objectives);
+        assert!(digest.len() < 120, "Scavenger digest too long: {digest}");
+        assert!(digest.contains("15× any "), "digest missing count/summary: {digest}");
+        assert!(digest.contains("(FiR)"), "digest missing FiR: {digest}");
     }
 }
