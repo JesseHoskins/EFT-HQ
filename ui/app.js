@@ -248,6 +248,10 @@ let healthUnrecognizedOpen = false;
 let searchOpen = false;
 let searchActiveIdx = -1;
 let searchLastMatches = [];
+let searchNavEntries = [];
+let questUniverseRaw = [];
+let questUniverseLoaded = false;
+let questSearchIndex = [];
 let errorTimer = null;
 let captureStatus = null;
 let capturePending = false;
@@ -1092,6 +1096,138 @@ function searchItemIndex(query) {
   return hits.slice(0, 8).map((h) => h.item);
 }
 
+function buildQuestSearchIndex() {
+  const byId = new Map();
+  const byKey = new Map();
+  if (Array.isArray(S?.quests)) {
+    for (const q of S.quests) {
+      if (!q) continue;
+      if (q.id) byId.set(String(q.id), q);
+      if (q.key) byKey.set(String(q.key).toLowerCase(), q);
+    }
+  }
+  const idx = [];
+  for (const raw of questUniverseRaw) {
+    if (!raw || !raw.name) continue;
+    const id = raw.id ? String(raw.id) : "";
+    const key = raw.key ? String(raw.key) : slugify(raw.name);
+    const sq = (id && byId.get(id)) || (key && byKey.get(key.toLowerCase())) || null;
+    let status = "";
+    if (sq?.state === "active") status = "Active";
+    else if (sq?.state === "completed") status = "Done";
+    const maps = Array.isArray(raw.maps) ? raw.maps.filter((m) => typeof m === "string" && m) : [];
+    const map = (typeof raw.map === "string" && raw.map) ? raw.map : (maps[0] || "");
+    idx.push({
+      id,
+      key,
+      name: String(raw.name),
+      nameLow: String(raw.name).toLowerCase(),
+      trader: raw.trader ? String(raw.trader) : "",
+      map,
+      maps,
+      wiki: raw.wiki ? String(raw.wiki) : "",
+      kappa_required: raw.kappa_required === true,
+      lightkeeper_required: raw.lightkeeper_required === true,
+      status,
+    });
+  }
+  questSearchIndex = idx;
+}
+
+async function fetchQuestIndex(force = false) {
+  if (questUniverseLoaded && !force) return questUniverseRaw;
+  try {
+    const r = await fetch("/api/quest-index");
+    if (r.ok) {
+      const data = await r.json();
+      questUniverseRaw = Array.isArray(data?.quests) ? data.quests : [];
+      questUniverseLoaded = true;
+      buildQuestSearchIndex();
+      if (searchOpen && $("#item-check")?.value.trim()) {
+        renderItemVerdict({ open: true });
+      }
+    }
+  } catch {
+    // Optional; item search continues working unchanged.
+  }
+  return questUniverseRaw;
+}
+
+function searchQuestIndex(query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q || !questSearchIndex.length) return [];
+  const hits = [];
+  for (const entry of questSearchIndex) {
+    const idx = entry.nameLow.indexOf(q);
+    if (idx === -1) continue;
+    const rank = entry.nameLow === q ? 0 : (idx === 0 ? 1 : 2);
+    hits.push({ entry, rank });
+  }
+  hits.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    return a.entry.name.localeCompare(b.entry.name);
+  });
+  return hits.slice(0, 8).map((h) => h.entry);
+}
+
+function renderSearchQuestThumb(entry) {
+  const file = questArtFileFor(entry);
+  const init = traderInitialsFor(entry?.trader);
+  const color = TRADER_META[entry?.trader]?.color || "#3a3f4a";
+  if (file) {
+    return `<span class="search-q-thumb has-art" style="--thumb-accent:${color}" data-trader-init="${esc(init)}" aria-hidden="true"><img class="d-row-thumb-img" src="/data/${esc(file)}" alt="" loading="lazy" decoding="async"></span>`;
+  }
+  return `<span class="search-q-thumb is-fallback" style="--thumb-accent:${color}" data-trader-init="${esc(init)}" aria-hidden="true"><span class="d-row-thumb-fallback">${esc(init)}</span></span>`;
+}
+
+function openQuestFromSearch(entry) {
+  if (!entry) return;
+  closeItemResults();
+  const liveQ = Array.isArray(S?.quests)
+    ? S.quests.find((q) => (entry.id && q.id && String(q.id) === String(entry.id)) || (entry.key && q.key === entry.key))
+    : null;
+  if (liveQ && isLiveQuest(liveQ)) {
+    const stored = dispatchRowCtx.get(liveQ.key);
+    if (stored) {
+      openQuestDetail(liveQ.key);
+    } else {
+      const isRide = questClass(liveQ) === "ridealong";
+      const isSt = questClass(liveQ) === "stash";
+      const primaryMap = entry.map || (entry.maps && entry.maps[0]) || null;
+      openQuestDetail(liveQ.key, {
+        mapName: (isRide || isSt) ? null : primaryMap,
+        rideAlong: isRide,
+        isStash: isSt,
+        conflict: primaryMap ? questConflict(liveQ, primaryMap) : null,
+      });
+    }
+    return;
+  }
+  const qKey = liveQ?.key || entry.key || entry.id;
+  if (!qKey) return;
+  const primaryMap = entry.map || (entry.maps && entry.maps[0]) || null;
+  openQuestDetailKey = qKey;
+  openQuestDetailCtx = {
+    mapName: primaryMap,
+    nonActive: true,
+    searchEntry: entry,
+    statusLabel: entry.status || "",
+  };
+  const mySeq = ++openQuestDetailSeq;
+  renderQuestDetailOverlay();
+  document.querySelectorAll("#raid-brief .d-row.is-selected").forEach((el) => el.classList.remove("is-selected"));
+  const detailArg = { id: entry.id || liveQ?.id || "", key: qKey };
+  fetchQuestDetail(detailArg).then(() => {
+    if (mySeq !== openQuestDetailSeq || openQuestDetailKey !== qKey) return;
+    renderQuestDetailOverlay();
+  });
+  if (primaryMap && primaryMap !== STASH_SLATE && !dispatchMapDataForName(primaryMap)) {
+    ensureDispatchMapData(primaryMap).then(() => {
+      if (mySeq === openQuestDetailSeq && openQuestDetailKey === qKey) renderQuestDetailOverlay();
+    });
+  }
+}
+
 function closeItemResults() {
   searchOpen = false;
   searchActiveIdx = -1;
@@ -1119,18 +1255,29 @@ function renderItemVerdict(options = {}) {
     out.textContent = "";
     out.className = "verdict";
     searchLastMatches = [];
+    searchNavEntries = [];
     closeItemResults();
     if (list) list.innerHTML = "";
     return;
   }
 
   const matches = searchItemIndex(query);
+  const questMatches = searchQuestIndex(query);
   searchLastMatches = matches;
-  if (searchActiveIdx >= matches.length) searchActiveIdx = -1;
+  searchNavEntries = [
+    ...matches.map((item) => ({ kind: "item", item })),
+    ...questMatches.map((quest) => ({ kind: "quest", quest })),
+  ];
+  if (searchActiveIdx >= searchNavEntries.length) searchActiveIdx = -1;
 
   if (!matches.length) {
-    out.textContent = "No matching item";
-    out.className = "verdict none";
+    if (questMatches.length > 0) {
+      out.textContent = "";
+      out.className = "verdict";
+    } else {
+      out.textContent = "No matching item";
+      out.className = "verdict none";
+    }
   } else {
     const top = matches[0];
     const vText = formatItemVerdictText(top);
@@ -1152,50 +1299,90 @@ function renderItemVerdict(options = {}) {
   input.setAttribute("aria-expanded", "true");
   list.classList.remove("hidden");
 
-  if (!matches.length) {
-    list.innerHTML = `<div class="item-result-empty" role="option" aria-selected="false">No matching item</div>`;
+  if (!matches.length && !questMatches.length) {
+    list.innerHTML = `<div class="item-result-empty" role="option" aria-selected="false">No matching items or quests</div>`;
     return;
   }
 
-  list.innerHTML = matches.map((item, idx) => {
-    const { activeNeeds, hideoutNeeds, futureNeeds } = splitItemQuestNeeds(item);
-    const lines = [];
-    if (activeNeeds.length > 0) {
-      const qText = `KEEP FOR QUEST — ${activeNeeds.map((n) => `${n.count} for ${n.quest}`).join(", ")}`;
-      lines.push(`<span class="item-result-verdict keep">${esc(qText)}</span>`);
-    }
-    if (hideoutNeeds.length > 0) {
-      for (const h of hideoutNeeds) {
-        lines.push(`<span class="item-result-verdict hideout">${esc(`KEEP FOR HIDEOUT — ${formatHideoutNeedLine(h)}`)}</span>`);
+  const sections = [];
+  if (matches.length) {
+    const itemRows = matches.map((item, idx) => {
+      const { activeNeeds, hideoutNeeds, futureNeeds } = splitItemQuestNeeds(item);
+      const lines = [];
+      if (activeNeeds.length > 0) {
+        const qText = `KEEP FOR QUEST — ${activeNeeds.map((n) => `${n.count} for ${n.quest}`).join(", ")}`;
+        lines.push(`<span class="item-result-verdict keep">${esc(qText)}</span>`);
       }
-    }
-    if (futureNeeds.length > 0) {
-      const fText = futureNeeds.slice(0, 3).map((n) => {
-        const d = n.distance != null ? (n.distance <= 1 ? " (next)" : ` (+${n.distance})`) : "";
-        return `${n.quest}${n.count > 1 ? ` ×${n.count}` : ""}${d}`;
-      }).join(", ");
-      lines.push(`<span class="item-result-verdict future">${esc(`KEEP FOR FUTURE — ${fText}`)}</span>`);
-    }
-    if (!activeNeeds.length && !hideoutNeeds.length && !futureNeeds.length) {
-      lines.push(`<span class="item-result-verdict sell">SAFE TO SELL</span>`);
-    }
-    const activeCls = idx === searchActiveIdx ? " active" : "";
-    return `<div class="item-result-row${activeCls}" role="option" aria-selected="${idx === searchActiveIdx ? "true" : "false"}" data-item-idx="${idx}">
-      ${renderItemResultIcon(item.icon)}
-      <span class="item-result-name">${esc(item.name)}</span>
-      <span class="item-result-verdicts">${lines.join("")}</span>
-    </div>`;
-  }).join("");
+      if (hideoutNeeds.length > 0) {
+        for (const h of hideoutNeeds) {
+          lines.push(`<span class="item-result-verdict hideout">${esc(`KEEP FOR HIDEOUT — ${formatHideoutNeedLine(h)}`)}</span>`);
+        }
+      }
+      if (futureNeeds.length > 0) {
+        const fText = futureNeeds.slice(0, 3).map((n) => {
+          const d = n.distance != null ? (n.distance <= 1 ? " (next)" : ` (+${n.distance})`) : "";
+          return `${n.quest}${n.count > 1 ? ` ×${n.count}` : ""}${d}`;
+        }).join(", ");
+        lines.push(`<span class="item-result-verdict future">${esc(`KEEP FOR FUTURE — ${fText}`)}</span>`);
+      }
+      if (!activeNeeds.length && !hideoutNeeds.length && !futureNeeds.length) {
+        lines.push(`<span class="item-result-verdict sell">SAFE TO SELL</span>`);
+      }
+      const activeCls = idx === searchActiveIdx ? " active" : "";
+      return `<div class="item-result-row${activeCls}" role="option" aria-selected="${idx === searchActiveIdx ? "true" : "false"}" data-nav-idx="${idx}" data-item-idx="${idx}">
+        ${renderItemResultIcon(item.icon)}
+        <span class="item-result-name">${esc(item.name)}</span>
+        <span class="item-result-verdicts">${lines.join("")}</span>
+      </div>`;
+    }).join("");
+    sections.push(`<div class="search-group"><div class="search-group-hdr" role="presentation">Items</div>${itemRows}</div>`);
+  }
 
-  list.querySelectorAll("[data-item-idx]").forEach((row) => {
+  if (questMatches.length) {
+    const baseIdx = matches.length;
+    const questRows = questMatches.map((entry, qi) => {
+      const navIdx = baseIdx + qi;
+      const activeCls = navIdx === searchActiveIdx ? " active" : "";
+      const metaParts = [];
+      if (entry.trader) metaParts.push(esc(entry.trader));
+      if (entry.map) metaParts.push(esc(entry.map));
+      const statusHtml = entry.status
+        ? `<span class="search-q-status ${entry.status === "Active" ? "is-active" : "is-done"}">${esc(entry.status)}</span>`
+        : "";
+      return `<div class="search-q-row${activeCls}" role="option" aria-selected="${navIdx === searchActiveIdx ? "true" : "false"}" data-nav-idx="${navIdx}" data-quest-idx="${qi}">
+        ${renderSearchQuestThumb(entry)}
+        <span class="search-q-body">
+          <span class="search-q-top">
+            <span class="search-q-name">${esc(entry.name)}</span>
+            ${statusHtml}
+          </span>
+          ${metaParts.length ? `<span class="search-q-meta">${metaParts.join(" · ")}</span>` : ""}
+        </span>
+      </div>`;
+    }).join("");
+    sections.push(`<div class="search-group"><div class="search-group-hdr" role="presentation">Quests</div>${questRows}</div>`);
+  }
+
+  list.innerHTML = sections.join("");
+
+  if (searchActiveIdx >= 0) {
+    const activeEl = list.querySelector(`[data-nav-idx="${searchActiveIdx}"]`);
+    if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+  }
+
+  list.querySelectorAll("[data-nav-idx]").forEach((row) => {
     row.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      const idx = Number(row.dataset.itemIdx);
-      const picked = searchLastMatches[idx];
+      const navIdx = Number(row.dataset.navIdx);
+      const picked = searchNavEntries[navIdx];
       if (!picked) return;
-      input.value = picked.name;
-      searchActiveIdx = -1;
-      renderItemVerdict({ open: false });
+      if (picked.kind === "item") {
+        input.value = picked.item.name;
+        searchActiveIdx = -1;
+        renderItemVerdict({ open: false });
+      } else if (picked.kind === "quest") {
+        openQuestFromSearch(picked.quest);
+      }
     });
   });
 }
@@ -1255,6 +1442,8 @@ async function load(url = "/api/snapshot", opts) {
   try {
     S = await fetchSnapshot(url, opts);
     if (!questArtLoaded) fetchQuestArt();
+    if (!questUniverseLoaded) fetchQuestIndex();
+    else buildQuestSearchIndex();
     if (S?.capture && typeof S.capture === "object") {
       captureStatus = S.capture;
     }
@@ -4503,8 +4692,16 @@ function renderDispatchQuestRow(q, opts = {}) {
 }
 
 function questForDetailKey(key) {
-  if (!key || !Array.isArray(S?.quests)) return null;
-  return S.quests.find((q) => q.key === key || (q.id && String(q.id) === String(key))) || null;
+  if (!key) return null;
+  if (Array.isArray(S?.quests)) {
+    const found = S.quests.find((q) => q.key === key || (q.id && String(q.id) === String(key)));
+    if (found) return found;
+  }
+  const se = openQuestDetailCtx?.searchEntry;
+  if (se && (se.key === key || (se.id && String(se.id) === String(key)))) {
+    return se;
+  }
+  return null;
 }
 
 function findActiveQuestForLink(link) {
@@ -4702,32 +4899,37 @@ function renderQuestDetailOverlay() {
     return;
   }
   const ctx = openQuestDetailCtx || {};
+  const isNonActive = ctx.nonActive === true;
   const detail = questDetailCache.get(String(q.id || q.key || "")) || null;
   const mapName = ctx.rideAlong || ctx.isStash ? null : (ctx.mapName || null);
   const mapData = mapName ? dispatchMapDataForName(mapName) : null;
 
   const isMs = matchesLens(q);
   const msType = questMilestone(q);
-  const hasLev = hasLeverageScore(q);
+  const hasLev = !isNonActive && hasLeverageScore(q);
   const levVal = Number(q.leverage) || 0;
   const levPct = hasLev ? Math.max(4, Math.min(100, Math.round(levVal))) : 0;
   const levFillCls = isMs ? "is-amber" : "is-emerald";
+  const qTrader = q.trader || detail?.trader || "";
   const displayName = questDisplayName(q);
-  const wikiUrl = safeUrl(q.wiki);
+  const wikiUrl = safeUrl(q.wiki || detail?.wiki);
 
   const tags = [];
+  if (isNonActive && ctx.statusLabel === "Done") tags.push(`<span class="d-tag d-tag-muted">Done</span>`);
   if (ctx.undoc) tags.push(`<span class="d-tag d-tag-amber">Undocumented</span>`);
   if (msType) tags.push(`<span class="d-tag ${isMs ? "d-tag-amber" : "d-tag-muted"}">${msType === "kappa" ? "Kappa" : "Lightkeeper"}</span>`);
-  if (q.time_gated === true) tags.push(`<span class="d-tag d-tag-amber">Timer</span>`);
-  if (questRequiresNight(q)) tags.push(`<span class="d-tag d-tag-muted">Night only</span>`);
+  if (!isNonActive && q.time_gated === true) tags.push(`<span class="d-tag d-tag-amber">Timer</span>`);
+  if (!isNonActive && questRequiresNight(q)) tags.push(`<span class="d-tag d-tag-muted">Night only</span>`);
   if (ctx.conflict) tags.push(`<span class="d-tag d-tag-crimson">${esc(ctx.conflict)}</span>`);
   if (ctx.armed) tags.push(`<span class="d-tag d-tag-emerald">Armed</span>`);
   if (ctx.skipped) tags.push(`<span class="d-tag d-tag-skipped">Skipped</span>`);
   if (ctx.rideAlong) tags.push(`<span class="d-tag d-tag-muted">Ride-along</span>`);
   if (ctx.isStash) tags.push(`<span class="d-tag d-tag-muted">Stash / Menu</span>`);
 
-  const whyText = q.why ? String(q.why) : (buildUnlockChain(q) || "");
-  const steps = mapName ? stepsForQuestOnMap(q, mapName, mapData) : stepsForQuestOnMap(q, "", null);
+  const whyText = !isNonActive ? (q.why ? String(q.why) : (buildUnlockChain(q) || "")) : "";
+  const steps = !isNonActive
+    ? (mapName ? stepsForQuestOnMap(q, mapName, mapData) : stepsForQuestOnMap(q, "", null))
+    : [];
   const structs = (Array.isArray(detail?.obj_struct) && detail.obj_struct.length)
     ? detail.obj_struct
     : (Array.isArray(q.obj_struct) ? q.obj_struct : []);
@@ -4774,27 +4976,30 @@ function renderQuestDetailOverlay() {
     ? `<div class="d-detail-meta"><span class="d-detail-label">Stash</span>${stashArr.map((f) => f.kind === "buildWeapon" ? `Build ${esc(f.name)}` : `${Number(f.count) > 0 ? Number(f.count) : 1}× ${esc(f.name)}${f.fir ? " (FiR)" : ""}`).join(", ")}</div>`
     : "";
 
+  const noteText = q.note || detail?.note || "";
   const miniMapHtml = renderQuestMiniMapHtml(q, mapName, mapData);
   const rewardsHtml = renderQuestRewardsStripHtml(detail);
   const chainHtml = renderQuestChainSectionHtml(detail, mapName);
+  const heroArtQ = { ...q, trader: qTrader };
 
   ov.innerHTML = `<div class="qd-backdrop" data-qd-close></div>
     <div class="qd-dialog" role="document">
       <div class="qd-header">
         <div class="qd-header-main">
-          <div class="d-lev-col qd-lev" title="${hasLev ? `Leverage ${fmtLeverage(q)}` : "Unmapped seasonal"}">
+          ${!isNonActive ? `<div class="d-lev-col qd-lev" title="${hasLev ? `Leverage ${fmtLeverage(q)}` : "Unmapped seasonal"}">
             <span class="d-lev-num num">${hasLev ? esc(fmtLeverage(q)) : "—"}</span>
             <span class="d-lev-bar" aria-hidden="true">${hasLev ? `<span class="d-lev-bar-fill ${levFillCls}" style="width:${levPct}%"></span>` : ""}</span>
-          </div>
+          </div>` : ""}
           <div class="qd-title-wrap">
             <div class="qd-title-row">
-              ${q.trader ? renderTraderDot(q.trader) : ""}
+              ${qTrader ? renderTraderDot(qTrader) : ""}
               <h2 id="qd-title" class="qd-title">${esc(displayName)}</h2>
               ${tags.join("")}
             </div>
             <div class="qd-sub-meta">
-              ${q.trader ? `<span>${esc(q.trader)}</span>` : ""}
-              ${q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
+              ${qTrader ? `<span>${esc(qTrader)}</span>` : ""}
+              ${isNonActive && mapName ? `<span>${esc(mapName)}</span>` : ""}
+              ${!isNonActive && q.pct != null ? `<span class="num">${esc(q.pct)}%</span>` : ""}
               ${wikiUrl ? `<a class="qd-wiki" href="${esc(wikiUrl)}" target="_blank" rel="noopener noreferrer">Wiki ↗</a>` : ""}
             </div>
           </div>
@@ -4803,7 +5008,7 @@ function renderQuestDetailOverlay() {
       </div>
       <div class="qd-body">
         <div class="qd-media-col">
-          ${renderQuestArtTile(q, "hero")}
+          ${renderQuestArtTile(heroArtQ, "hero")}
           ${miniMapHtml}
         </div>
         <div class="qd-info-col">
@@ -4812,7 +5017,7 @@ function renderQuestDetailOverlay() {
           ${rewardsHtml}
           ${stepsHtml ? `<section class="qd-section" aria-label="Objectives"><div class="qd-sec-label">Objectives</div>${stepsHtml}</section>` : ""}
           ${(packDetailHtml || grabDetailHtml || stashHtml) ? `<section class="qd-section qd-bring-sec" aria-label="Pack and grab">${packDetailHtml}${grabDetailHtml}${stashHtml}</section>` : ""}
-          ${q.note ? `<div class="d-detail-note qd-note"><span class="d-detail-label">Note</span>${esc(q.note)}</div>` : ""}
+          ${noteText ? `<div class="d-detail-note qd-note"><span class="d-detail-label">Note</span>${esc(noteText)}</div>` : ""}
           ${chainHtml}
         </div>
       </div>
@@ -9793,22 +9998,24 @@ itemCheckEl.addEventListener("keydown", (e) => {
     closeItemResults();
     return;
   }
-  if (!searchOpen || !searchLastMatches.length) return;
+  if (!searchOpen || !searchNavEntries.length) return;
   if (e.key === "ArrowDown") {
     e.preventDefault();
-    searchActiveIdx = (searchActiveIdx + 1) % searchLastMatches.length;
+    searchActiveIdx = (searchActiveIdx + 1) % searchNavEntries.length;
     renderItemVerdict({ open: true });
   } else if (e.key === "ArrowUp") {
     e.preventDefault();
-    searchActiveIdx = (searchActiveIdx - 1 + searchLastMatches.length) % searchLastMatches.length;
+    searchActiveIdx = (searchActiveIdx - 1 + searchNavEntries.length) % searchNavEntries.length;
     renderItemVerdict({ open: true });
   } else if (e.key === "Enter" && searchActiveIdx >= 0) {
     e.preventDefault();
-    const picked = searchLastMatches[searchActiveIdx];
-    if (picked) {
-      itemCheckEl.value = picked.name;
+    const picked = searchNavEntries[searchActiveIdx];
+    if (picked?.kind === "item") {
+      itemCheckEl.value = picked.item.name;
       searchActiveIdx = -1;
       renderItemVerdict({ open: false });
+    } else if (picked?.kind === "quest") {
+      openQuestFromSearch(picked.quest);
     }
   }
 });
@@ -9821,6 +10028,7 @@ $("#refresh").addEventListener("click", async () => {
     S = await fetchSnapshot("/api/refresh", { method: "POST" });
     questDetailCache.clear();
     await fetchQuestArt(true, { silent: true });
+    await fetchQuestIndex(true);
     if (S?.capture && typeof S.capture === "object") {
       captureStatus = S.capture;
     }

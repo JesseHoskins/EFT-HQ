@@ -1100,6 +1100,38 @@ impl CachedMeta {
     }
 }
 
+fn build_quest_index(meta: &Meta) -> Value {
+    let mut items: Vec<(String, String, Value)> = meta
+        .all_quests()
+        .map(|(qid, qm)| {
+            let primary_map = qm
+                .map
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| qm.maps.first().cloned());
+            let key = crate::state::slugify(&qm.name);
+            let entry = json!({
+                "id": qid,
+                "key": key,
+                "name": qm.name,
+                "trader": qm.trader,
+                "map": primary_map,
+                "maps": qm.maps,
+                "wiki": qm.wiki,
+                "kappa_required": qm.kappa_required,
+                "lightkeeper_required": qm.lightkeeper_required,
+            });
+            (qm.name.to_ascii_lowercase(), qid.clone(), entry)
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let quests: Vec<Value> = items.into_iter().map(|(_, _, v)| v).collect();
+    json!({
+        "quests": quests,
+    })
+}
+
 fn build_quest_detail(meta: &Meta, data_dir: &Path, id_opt: Option<&str>, key_opt: Option<&str>) -> Option<Value> {
     let id_clean = id_opt.map(str::trim).filter(|s| !s.is_empty());
     let key_clean = key_opt
@@ -1235,9 +1267,24 @@ fn build_quest_detail(meta: &Meta, data_dir: &Path, id_opt: Option<&str>, key_op
             .map(str::to_string)
     });
 
+    let primary_map = qm
+        .map
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| qm.maps.first().cloned());
+
     Some(json!({
         "id": resolved_id,
         "name": qm.name,
+        "trader": qm.trader,
+        "map": primary_map,
+        "maps": qm.maps,
+        "wiki": qm.wiki,
+        "min_level": qm.min_level,
+        "kappa_required": qm.kappa_required,
+        "lightkeeper_required": qm.lightkeeper_required,
+        "note": qm.note,
         "experience": qm.experience,
         "rep_rewards": qm.rep_rewards,
         "item_rewards": item_rewards,
@@ -1819,6 +1866,10 @@ pub fn serve_with_config(cfg: Config, config_path: PathBuf) -> Result<(), String
             (Method::Get, "/api/quest-art") => {
                 json_response(200, &load_quest_art_manifest(&cfg.data_dir))
             }
+            (Method::Get, "/api/quest-index") => {
+                let meta = meta_cache.get(&cfg.data_dir);
+                json_response(200, &build_quest_index(&meta))
+            }
             (Method::Get, "/api/quest-detail") => {
                 let id_opt = query_param(&raw_url, "id");
                 let key_opt = query_param(&raw_url, "key");
@@ -2251,6 +2302,7 @@ mod tests {
 
         let meta = Meta::load(&data_dir);
         let detail = build_quest_detail(&meta, &data_dir, Some("qb"), None).unwrap();
+        assert_eq!(detail["trader"], "Prapor");
         assert_eq!(detail["experience"], 2500);
         assert_eq!(detail["rep_rewards"][0]["standing"], 0.03);
         assert_eq!(detail["item_rewards"][0]["count"], 2);
@@ -2259,6 +2311,14 @@ mod tests {
         assert_eq!(detail["prev"][0]["id"], "qa");
         assert_eq!(detail["next"][0]["id"], "qc");
         assert!(build_quest_detail(&meta, &data_dir, Some("nonexistent"), None).is_none());
+
+        let idx = build_quest_index(&meta);
+        let qs = idx["quests"].as_array().unwrap();
+        assert_eq!(qs.len(), 3);
+        assert_eq!(qs[0]["name"], "Alpha Task");
+        assert_eq!(qs[0]["trader"], "Prapor");
+        assert_eq!(qs[1]["name"], "Beta Task");
+        assert_eq!(qs[2]["name"], "Gamma Task");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
